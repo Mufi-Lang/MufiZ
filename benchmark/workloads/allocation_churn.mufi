@@ -1,0 +1,11 @@
+// Create and discard collections and their string payloads each iteration.
+import collections;
+import types;
+var checksum = 0;
+for (var i = 0; i < 25000; i = i + 1) {
+    var items = linked_list();
+    push(items, "left-" + str(i));
+    push(items, "right-" + str(i));
+    checksum = checksum + len(items);
+}
+print(checksum);

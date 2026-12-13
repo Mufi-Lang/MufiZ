@@ -195,93 +195,8 @@ pub fn recordQuick(opcode: u8, stack_depth: usize) void {
 
 /// Get opcode name string
 fn getOpcodeName(opcode: u8) []const u8 {
-    return switch (opcode) {
-        0 => "OP_CONSTANT",
-        1 => "OP_NIL",
-        2 => "OP_TRUE",
-        3 => "OP_FALSE",
-        4 => "OP_POP",
-        5 => "OP_GET_LOCAL",
-        6 => "OP_SET_LOCAL",
-        7 => "OP_GET_GLOBAL",
-        8 => "OP_DEFINE_GLOBAL",
-        9 => "OP_DEFINE_CONST_GLOBAL",
-        10 => "OP_SET_GLOBAL",
-        11 => "OP_GET_UPVALUE",
-        12 => "OP_SET_UPVALUE",
-        13 => "OP_GET_PROPERTY",
-        14 => "OP_SET_PROPERTY",
-        15 => "OP_GET_SUPER",
-        16 => "OP_EQUAL",
-        17 => "OP_GREATER",
-        18 => "OP_LESS",
-        19 => "OP_GREATER_EQUAL",
-        20 => "OP_ADD",
-        21 => "OP_SUBTRACT",
-        22 => "OP_MULTIPLY",
-        23 => "OP_DIVIDE",
-        24 => "OP_MODULO",
-        25 => "OP_EXPONENT",
-        26 => "OP_NOT",
-        27 => "OP_NEGATE",
-        28 => "OP_PRINT",
-        29 => "OP_JUMP",
-        30 => "OP_JUMP_IF_FALSE",
-        31 => "OP_LOOP",
-        32 => "OP_CALL",
-        33 => "OP_TAIL_CALL",
-        34 => "OP_INVOKE",
-        35 => "OP_SUPER_INVOKE",
-        36 => "OP_CLOSURE",
-        37 => "OP_CLOSE_UPVALUE",
-        38 => "OP_RETURN",
-        39 => "OP_CLASS",
-        40 => "OP_INHERIT",
-        41 => "OP_METHOD",
-        42 => "OP_LENGTH",
-        43 => "OP_GET_INDEX",
-        44 => "OP_SLICE",
-        45 => "OP_RANGE",
-        46 => "OP_RANGE_INCLUSIVE",
-        47 => "OP_PAIR",
-        48 => "OP_CHECK_RANGE",
-        49 => "OP_IS_RANGE",
-        50 => "OP_GET_RANGE_LENGTH",
-        51 => "OP_SET_INDEX",
-        52 => "OP_DUP",
-        53 => "OP_INT",
-        54 => "OP_HASH_TABLE",
-        55 => "OP_ADD_ENTRY",
-        56 => "OP_TO_STRING",
-        57 => "OP_BREAK",
-        58 => "OP_CONTINUE",
-        59 => "OP_FVECTOR",
-        60 => "OP_MATRIX",
-        61 => "OP_GET_MATRIX_FLAT",
-        62 => "OP_IMPORT_MODULE",
-        63 => "OP_IMPORT_FILE",
-        64 => "OP_IMPORT_SPECIFIC",
-        65 => "OP_IMPORT_MODULE_AS",
-        66 => "OP_GET_MODULE_MEMBER",
-        67...82 => "OP_CONSTANT_N",
-        83...90 => "OP_GET/SET_LOCAL_N",
-        91...93 => "OP_JUMP_SHORT",
-        100 => "OP_DEFINE_GLOBAL_CONST",
-        101 => "OP_SET_GLOBAL_CONST",
-        110 => "OP_GET_GLOBAL_ADD",
-        111 => "OP_GET_GLOBAL_SUBTRACT",
-        112 => "OP_GET_GLOBAL_MULTIPLY",
-        113 => "OP_GET_GLOBAL_DIVIDE",
-        114 => "OP_GET_LOCAL_ADD",
-        120 => "OP_GET_GLOBAL_GLOBAL",
-        121 => "OP_GET_LOCAL_LOCAL",
-        122 => "OP_GET_GLOBAL_LOCAL",
-        123 => "OP_GET_LOCAL_GLOBAL",
-        130 => "OP_CONSTANT_CONSTANT",
-        131 => "OP_CONSTANT_ADD",
-        132 => "OP_CONSTANT_MULTIPLY",
-        else => "UNKNOWN",
-    };
+    const instruction = std.enums.fromInt(chunk_h.OpCode, opcode) orelse return "UNKNOWN";
+    return @tagName(instruction);
 }
 
 /// Print trace report to stdout
@@ -320,7 +235,7 @@ pub fn printReport() void {
     }.lessThan);
 
     // Print top instruction pairs
-    output.print("🔥 Top Instruction Pairs (Superinstruction Candidates):\n", .{});
+    output.print("🔥 Top Instruction Pairs:\n", .{});
     output.print("───────────────────────────────────────────────────────────\n", .{});
 
     const max_pairs = @min(30, pairs.items.len);
@@ -395,24 +310,4 @@ pub fn exportToFile(filename: []const u8) !void {
         defer allocator.free(line);
         try file.writeStreamingAll(system.global_io, line);
     }
-}
-
-/// Check if a specific pair would benefit from superinstruction
-/// Returns true if count is above threshold and pattern is safe
-pub fn shouldOptimizePair(first: u8, second: u8, threshold: usize) bool {
-    if (!pair_map_initialized) return false;
-
-    const pair = InstructionPair{
-        .first = first,
-        .second = second,
-        .first_operand = 0,
-        .second_operand = 0,
-    };
-
-    const pair_hash = pair.hash();
-    if (pair_map.get(pair_hash)) |found| {
-        return found.count >= threshold;
-    }
-
-    return false;
 }

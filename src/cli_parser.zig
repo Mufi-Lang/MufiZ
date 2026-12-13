@@ -99,7 +99,7 @@ pub fn printHelp() void {
         \\    --docs                       Standard Library Documentation
         \\    --fmt <str>                  Formats a Mufi Script
         \\    --test-gen                   Generates synthetic Mufi tests
-        \\    --analyze-bytecode <str>     Analyze bytecode and show optimization opportunities
+        \\    --analyze-bytecode <str>     Report bytecode size and instruction frequencies
         \\    --trace-sequences <str>      Trace instruction sequences for optimization analysis
         \\    --output-file <path>         Write script output and opcode traces to a file
         \\    --full-stdlib                Initialize all standard library modules (compat mode)

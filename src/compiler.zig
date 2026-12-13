@@ -6,6 +6,7 @@ const std = @import("std");
 const print = std.debug.print;
 
 const debug_opts = @import("debug");
+const features = @import("features");
 
 const chunk_h = @import("chunk.zig");
 const Chunk = chunk_h.Chunk;
@@ -25,7 +26,6 @@ const value_h = @import("value.zig");
 const Value = value_h.Value;
 const Complex = value_h.Complex;
 const vm_h = @import("vm.zig");
-const bytecode_optimizer = @import("bytecode_optimizer.zig");
 const type_system = @import("type_system.zig");
 const type_checker = @import("type_checker.zig");
 const type_annotations = @import("type_annotations.zig");
@@ -1086,7 +1086,7 @@ pub fn binary(canAssign: bool) void {
         else => {},
     }
 
-    _ = foldBinary(operatorType);
+    if (features.constant_folding) _ = foldBinary(operatorType);
 }
 pub fn call(canAssign: bool) void {
     _ = canAssign;
@@ -1905,7 +1905,7 @@ pub fn unary(canAssign: bool) void {
         else => {},
     }
 
-    _ = foldUnary(operatorType);
+    if (features.constant_folding) _ = foldUnary(operatorType);
 }
 
 pub fn block() void {
@@ -2945,11 +2945,5 @@ pub fn compile(source: [*]const u8, file_path: ?[]const u8) ?*ObjFunction {
         declaration();
     }
     const function_1 = endCompiler();
-
-    // Optimize the compiled bytecode
-    if (!parser.hadError) {
-        _ = bytecode_optimizer.optimize(&function_1.chunk, bytecode_optimizer.OptimizerConfig.disabled());
-    }
-
     return if (parser.hadError) null else function_1;
 }

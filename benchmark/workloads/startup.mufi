@@ -1,0 +1,2 @@
+// CLI startup, core initialization, and one print.
+print(42);

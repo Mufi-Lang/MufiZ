@@ -1,0 +1,9 @@
+// Exercise fusion in a straight-line function that loads two locals.
+fun combine(a, b) {
+    return (a + b) + (a - b) + (a * b);
+}
+var total = 0;
+for (var i = 0; i < 100000; i = i + 1) {
+    total = total + combine(i % 23, i % 11);
+}
+print(total);

@@ -1,0 +1,6 @@
+// Measure loop dispatch and integer arithmetic with little allocation.
+var checksum = 0;
+for (var i = 0; i < 500000; i = i + 1) {
+    checksum = (checksum + (i % 97) * 3) % 1000003;
+}
+print(checksum);

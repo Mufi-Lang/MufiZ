@@ -1,0 +1,10 @@
+// Repeatedly execute arithmetic that the compiler can fold into a literal.
+fun constant_value() {
+    return (6 + 7) * (9 - 4) + -3;
+}
+
+var checksum = 0;
+for (var i = 0; i < 150000; i = i + 1) {
+    checksum = checksum + constant_value();
+}
+print(checksum);

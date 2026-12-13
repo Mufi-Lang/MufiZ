@@ -120,6 +120,40 @@ display writes to stdout (file descriptor 1) in the output panel. Capture stderr
 (file descriptor 2) for diagnostics. If you pass `--output-file log.txt`, read that
 file from the virtual filesystem after the run. Start a fresh instance for each run.
 
+## Performance benchmark
+
+```sh
+python3 benchmark/bytecode_benchmark.py
+python3 benchmark/bytecode_benchmark.py --runs 15 --memory-runs 5 --script test_suite/frame_stack_growth_test.mufi
+```
+
+The runner compares two native ReleaseSafe builds from the current checkout
+with compiler constant folding off and on. It checks output parity and
+verifies the expected result for each built-in workload. Wall time includes process
+startup, full standard library initialization, compilation, and execution.
+On macOS and Linux, separate runs report the median per-process peak RSS in MiB.
+
+| Workload | What it exercises |
+| --- | --- |
+| `startup.mufi` | CLI startup and one print |
+| `large_source.mufi` | Compilation of 100 function bodies, with one call |
+| `arithmetic_loop.mufi` | Integer arithmetic and loop dispatch |
+| `constant_expressions.mufi` | Repeated calls to a function whose arithmetic can fold into one literal |
+| `straight_line_calls.mufi` | Repeated calls to a straight-line arithmetic function |
+| `branching_calls.mufi` | Repeated calls to a function with branches |
+| `allocation_churn.mufi` | Short-lived linked lists and strings |
+| `retained_collections.mufi` | A growing linked list with retained string payloads |
+| `deep_recursion.mufi` | Repeated non-tail recursion to 512 levels |
+
+Run an individual workload directly:
+
+```sh
+./zig-out/bin/mufiz --full-stdlib -r benchmark/workloads/deep_recursion.mufi
+```
+
+Regular builds enable constant folding during bytecode emission. Use
+`zig build -Dconstant-folding=false` to disable it.
+
 ## Recent Updates
 
 - **Library/Executable Split**: MufiZ is now structured as a reusable library with a separate executable interface

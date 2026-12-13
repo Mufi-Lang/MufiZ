@@ -1,0 +1,8 @@
+// Keep a growing collection and its payloads alive until the end.
+import collections;
+import types;
+var items = linked_list();
+for (var i = 0; i < 25000; i = i + 1) {
+    push(items, "retained-" + str(i));
+}
+print(len(items));

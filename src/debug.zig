@@ -152,39 +152,6 @@ pub fn disassembleInstruction(chunk: *chunk_h.Chunk, offset: i32) i32 {
         65 => return constantInstruction("OP_IMPORT_MODULE_AS", chunk, offset),
         66 => return constantInstruction("OP_GET_MODULE_MEMBER", chunk, offset),
 
-        // Phase 2: Small constant opcodes (67-82)
-        67 => return smallConstantInstruction("OP_CONSTANT_0", chunk, 0, offset),
-        68 => return smallConstantInstruction("OP_CONSTANT_1", chunk, 1, offset),
-        69 => return smallConstantInstruction("OP_CONSTANT_2", chunk, 2, offset),
-        70 => return smallConstantInstruction("OP_CONSTANT_3", chunk, 3, offset),
-        71 => return smallConstantInstruction("OP_CONSTANT_4", chunk, 4, offset),
-        72 => return smallConstantInstruction("OP_CONSTANT_5", chunk, 5, offset),
-        73 => return smallConstantInstruction("OP_CONSTANT_6", chunk, 6, offset),
-        74 => return smallConstantInstruction("OP_CONSTANT_7", chunk, 7, offset),
-        75 => return smallConstantInstruction("OP_CONSTANT_8", chunk, 8, offset),
-        76 => return smallConstantInstruction("OP_CONSTANT_9", chunk, 9, offset),
-        77 => return smallConstantInstruction("OP_CONSTANT_10", chunk, 10, offset),
-        78 => return smallConstantInstruction("OP_CONSTANT_11", chunk, 11, offset),
-        79 => return smallConstantInstruction("OP_CONSTANT_12", chunk, 12, offset),
-        80 => return smallConstantInstruction("OP_CONSTANT_13", chunk, 13, offset),
-        81 => return smallConstantInstruction("OP_CONSTANT_14", chunk, 14, offset),
-        82 => return smallConstantInstruction("OP_CONSTANT_15", chunk, 15, offset),
-
-        // Phase 2.2: Small local opcodes (83-90)
-        83 => return simpleInstruction("OP_GET_LOCAL_0", offset),
-        84 => return simpleInstruction("OP_GET_LOCAL_1", offset),
-        85 => return simpleInstruction("OP_GET_LOCAL_2", offset),
-        86 => return simpleInstruction("OP_GET_LOCAL_3", offset),
-        87 => return simpleInstruction("OP_SET_LOCAL_0", offset),
-        88 => return simpleInstruction("OP_SET_LOCAL_1", offset),
-        89 => return simpleInstruction("OP_SET_LOCAL_2", offset),
-        90 => return simpleInstruction("OP_SET_LOCAL_3", offset),
-
-        // Phase 2.3: Short jump opcodes (91-93)
-        91 => return shortJumpInstruction("OP_JUMP_SHORT", 1, chunk, offset),
-        92 => return shortJumpInstruction("OP_JUMP_IF_FALSE_SHORT", 1, chunk, offset),
-        93 => return shortJumpInstruction("OP_LOOP_SHORT", -1, chunk, offset),
-
         // Visibility opcodes (94-97)
         94 => return constantInstruction("OP_DEFINE_PUBLIC_GLOBAL", chunk, offset),
         95 => return constantInstruction("OP_DEFINE_PUBLIC_CONST_GLOBAL", chunk, offset),
@@ -203,35 +170,9 @@ pub fn disassembleInstruction(chunk: *chunk_h.Chunk, offset: i32) i32 {
             return offset + 3;
         },
 
-        // Phase 3: Superinstructions (100-191)
-        100 => return superinstructionTwoOp("OP_DEFINE_GLOBAL_CONST", chunk, offset),
-        101 => return superinstructionTwoOp("OP_SET_GLOBAL_CONST", chunk, offset),
-        110 => return superinstructionOneOp("OP_GET_GLOBAL_ADD", chunk, offset),
-        111 => return superinstructionOneOp("OP_GET_GLOBAL_SUBTRACT", chunk, offset),
-        112 => return superinstructionOneOp("OP_GET_GLOBAL_MULTIPLY", chunk, offset),
-        113 => return superinstructionOneOp("OP_GET_GLOBAL_DIVIDE", chunk, offset),
-        114 => return superinstructionOneOp("OP_GET_LOCAL_ADD", chunk, offset),
-        120 => return superinstructionTwoOp("OP_GET_GLOBAL_GLOBAL", chunk, offset),
-        121 => return superinstructionTwoOp("OP_GET_LOCAL_LOCAL", chunk, offset),
-        122 => return superinstructionTwoOp("OP_GET_GLOBAL_LOCAL", chunk, offset),
-        123 => return superinstructionTwoOp("OP_GET_LOCAL_GLOBAL", chunk, offset),
-        130 => return superinstructionTwoOp("OP_CONSTANT_CONSTANT", chunk, offset),
-        131 => return superinstructionOneOp("OP_CONSTANT_ADD", chunk, offset),
-        132 => return superinstructionOneOp("OP_CONSTANT_MULTIPLY", chunk, offset),
-        140 => return jumpInstruction("OP_LESS_JUMP_IF_FALSE", 1, chunk, offset),
-        150 => return superinstructionTwoOp("OP_GET_LOCAL_CONSTANT", chunk, offset),
-        151 => return superinstructionOneOp("OP_ADD_SET_LOCAL", chunk, offset),
-        152 => return superinstructionOneOp("OP_SET_LOCAL_POP", chunk, offset),
-        192 => return superinstructionThreeOp("OP_ADD_REG", chunk, offset),
-        193 => return superinstructionThreeOp("OP_SUB_REG", chunk, offset),
-        194 => return superinstructionThreeOp("OP_MUL_REG", chunk, offset),
-        195 => return superinstructionThreeOp("OP_DIV_REG", chunk, offset),
         196 => return byteInstruction("OP_GET_GLOBAL_SLOT", chunk, offset),
         197 => return byteInstruction("OP_SET_GLOBAL_SLOT", chunk, offset),
         198 => return byteInstruction("OP_SET_GLOBAL_SLOT_KEEP", chunk, offset),
-        199 => return jumpInstruction("OP_LOOP_COUNT", -1, chunk, offset),
-        200 => return superinstructionTwoOp("OP_GET_LOCAL_LESS", chunk, offset),
-
         else => {
             print("Unknown opcode {d}\n", .{instruction});
             return offset + 1;
@@ -245,14 +186,6 @@ fn constantInstruction(name: []const u8, chunk: *chunk_h.Chunk, offset: i32) i32
     value_h.printValue(chunk.*.constants.values[constant]);
     print("'\n", .{});
     return offset + 2;
-}
-
-// Phase 2: Small constant instruction (single-byte, no operand)
-fn smallConstantInstruction(name: []const u8, chunk: *chunk_h.Chunk, constant_idx: u8, offset: i32) i32 {
-    print("{s: <16} (idx={d:2}) '", .{ name, constant_idx });
-    value_h.printValue(chunk.*.constants.values[constant_idx]);
-    print("'\n", .{});
-    return offset + 1; // Only 1 byte (no operand)
 }
 
 fn invokeInstruction(name: [*]const u8, chunk: *chunk_h.Chunk, offset: i32) i32 {
@@ -295,40 +228,4 @@ fn twoByteInstruction(name: [*]const u8, chunk: *chunk_h.Chunk, offset: i32) i32
     const byte2: u8 = getByte(chunk, offset + 2);
     print("{s: <16} {d:4} {d:4}\n", .{ nameSlice, byte1, byte2 });
     return offset + 3;
-}
-
-// Phase 2.3: Short jump instruction (single-byte i8 offset)
-fn shortJumpInstruction(name: [*]const u8, sign: i32, chunk: *chunk_h.Chunk, offset: i32) i32 {
-    const nameSlice = std.mem.span(@as([*:0]const u8, @ptrCast(name)));
-    const jumpOffset: i8 = @bitCast(getByte(chunk, offset + 1));
-    const jumpTarget = (offset + 2) + (sign * @as(i32, jumpOffset));
-    print("{s: <16} {d:4} -> {d}\n", .{ nameSlice, offset, jumpTarget });
-    return offset + 2; // Only 2 bytes total (opcode + i8 offset)
-}
-
-// Phase 3: Superinstruction with one operand
-fn superinstructionOneOp(name: [*]const u8, chunk: *chunk_h.Chunk, offset: i32) i32 {
-    const nameSlice = std.mem.span(@as([*:0]const u8, @ptrCast(name)));
-    const operand: u8 = getByte(chunk, offset + 1);
-    print("{s: <16} {d:4}\n", .{ nameSlice, operand });
-    return offset + 2;
-}
-
-// Phase 3: Superinstruction with two operands
-fn superinstructionTwoOp(name: [*]const u8, chunk: *chunk_h.Chunk, offset: i32) i32 {
-    const nameSlice = std.mem.span(@as([*:0]const u8, @ptrCast(name)));
-    const operand1: u8 = getByte(chunk, offset + 1);
-    const operand2: u8 = getByte(chunk, offset + 2);
-    print("{s: <16} {d:4} {d:4}\n", .{ nameSlice, operand1, operand2 });
-    return offset + 3;
-}
-
-// Phase 4: Superinstruction with three operands
-fn superinstructionThreeOp(name: [*]const u8, chunk: *chunk_h.Chunk, offset: i32) i32 {
-    const nameSlice = std.mem.span(@as([*:0]const u8, @ptrCast(name)));
-    const operand1: u8 = getByte(chunk, offset + 1);
-    const operand2: u8 = getByte(chunk, offset + 2);
-    const operand3: u8 = getByte(chunk, offset + 3);
-    print("{s: <16} {d:4} {d:4} {d:4}\n", .{ nameSlice, operand1, operand2, operand3 });
-    return offset + 4;
 }
