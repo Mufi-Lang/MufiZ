@@ -1,5 +1,6 @@
 .zig-cache
 zig-out
+zig-pkg
 m.zig
 fpm.txt
 core/t.zig
@@ -21,3 +22,5 @@ dist/
 Gemfile
 Gemfile.lock
 tree-sitter-mufiz
+pm_test
+Epoch1

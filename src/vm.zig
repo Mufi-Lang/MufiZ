@@ -1,5 +1,15 @@
+/// MufiZ Virtual Machine Module
+/// This module implements the bytecode interpreter for the MufiZ language.
+/// It executes compiled bytecode using a stack-based virtual machine architecture.
+/// Features include:
+/// - Stack-based execution model
+/// - Garbage collection with generational GC
+/// - Native function integration
+/// - REPL mode with echo control
+/// - Complex number support
 const std = @import("std");
-const print = std.debug.print;
+const system = @import("system.zig");
+const print = @import("output.zig").print;
 const sqrt = std.math.sqrt;
 const atan2 = std.math.atan2;
 const cos = std.math.cos;
@@ -28,6 +38,7 @@ const ObjNative = object_h.ObjNative;
 const isObjType = object_h.isObjType;
 const newUpvalue = object_h.newUpvalue;
 const newBoundMethod = object_h.newBoundMethod;
+const String = @import("objects/string.zig").String;
 const conv = @import("conv.zig");
 const ObjInstance = object_h.ObjInstance;
 const Instance = object_h.Instance;
@@ -44,12 +55,11 @@ const FloatVector = fvec.FloatVector;
 const Matrix = object_h.Matrix;
 const obj_range = @import("objects/range.zig");
 const ObjRange = obj_range.ObjRange;
-const simd_string = @import("simd_string.zig");
-const SIMDString = simd_string.SIMDString;
 const utils = @import("stdlib/utils.zig");
 const table_h = @import("table.zig");
 const tableGet = table_h.tableGet;
 const tableSet = table_h.tableSet;
+const tableSetProtected = table_h.tableSetProtected;
 const tableDelete = table_h.tableDelete;
 const Table = table_h.Table;
 const initTable = table_h.initTable;
@@ -60,9 +70,6 @@ const valuesEqual = value_h.valuesEqual;
 const Value = value_h.Value;
 const Complex = value_h.Complex;
 
-// const memcpy = @cImport(@cInclude("string.h")).memcpy;
-// const strlen = @cImport(@cInclude("string.h")).strlen
-// printf replaced with print from std import
 var echo_enabled: bool = false; // Disable echo in REPL by default
 var suppress_output: bool = false; // Don't suppress output - we want to see results
 var repl_mode: bool = false; // Auto-detect REPL mode
@@ -78,7 +85,8 @@ pub const CallFrame = struct {
 };
 
 pub const VM = struct {
-    frames: [64]CallFrame = undefined,
+    frames: []CallFrame,
+    frameCapacity: i32 = 64,
     frameCount: i32 = 0,
     currentFrame: ?*CallFrame = null,
     chunk: ?*Chunk = null,
@@ -87,6 +95,13 @@ pub const VM = struct {
     stackTop: usize = 0,
     globals: Table,
     globalConstants: Table,
+    publicGlobals: Table,
+
+    // Slot-based globals (Phase 1 Optimization)
+    globalValues: []Value,
+    globalNames: Table, // Mapping from name string to index (Value.num_int)
+    globalCount: u32 = 0,
+
     strings: Table,
     initString: ?*ObjString = null,
     openUpvalues: ?*ObjUpvalue = null,
@@ -96,11 +111,20 @@ pub const VM = struct {
     grayCount: i32 = 0,
     grayCapacity: i32 = 0,
     grayStack: ?[*][*]Obj = null,
+    source_code: []const u8 = "",
+    source_file: []const u8 = "script",
 };
 
 pub fn initVM() void {
     // Clear the entire VM structure to avoid undefined behavior
     @memset(@as([*]u8, @ptrCast(&vm))[0..@sizeOf(VM)], 0);
+
+    // Initialize dynamic frame stack
+    const allocator = mem_utils.getAllocator();
+    vm.frames = allocator.alloc(CallFrame, 64) catch {
+        @panic("Failed to allocate initial frame stack");
+    };
+    vm.frameCapacity = 64;
 
     resetStack();
     vm.objects = null;
@@ -113,7 +137,14 @@ pub fn initVM() void {
 
     initTable(&vm.globals);
     initTable(&vm.globalConstants);
+    initTable(&vm.publicGlobals);
+    initTable(&vm.globalNames);
     initTable(&vm.strings);
+
+    // Allocate global value slots
+    vm.globalValues = allocator.alloc(Value, 1024) catch @panic("Failed to allocate global slots");
+    @memset(vm.globalValues, Value.init_nil());
+    vm.globalCount = 0;
 
     vm.initString = copyString(@ptrCast("init"), 4);
     if (vm.initString == null) {
@@ -124,7 +155,7 @@ pub fn initVM() void {
     defineSIMDNatives();
 }
 
-pub const InterpretResult = enum(i32) {
+pub const InterpretResult = enum(u8) {
     INTERPRET_OK = 0,
     INTERPRET_COMPILE_ERROR = 1,
     INTERPRET_RUNTIME_ERROR = 2,
@@ -142,6 +173,42 @@ inline fn next_frame_count() i32 {
     const tmp = ref.*;
     ref.* += 1;
     return tmp;
+}
+
+/// Create a snapshot of currently defined global variable names
+pub fn snapshotGlobals(allocator: std.mem.Allocator) !std.StringHashMap(void) {
+    var snapshot = std.StringHashMap(void).init(allocator);
+    if (vm.globals.entries) |entries| {
+        var i: usize = 0;
+        while (i < vm.globals.capacity) : (i += 1) {
+            if (entries[i].key) |key| {
+                if (!entries[i].deleted) {
+                    const name = key.chars[0..key.length];
+                    try snapshot.put(name, {});
+                }
+            }
+        }
+    }
+    return snapshot;
+}
+
+/// Get all globals defined since the given snapshot
+pub fn getGlobalsSince(allocator: std.mem.Allocator, snapshot: std.StringHashMap(void)) !std.StringHashMap(Value) {
+    var new_globals = std.StringHashMap(Value).init(allocator);
+    if (vm.globals.entries) |entries| {
+        var i: usize = 0;
+        while (i < vm.globals.capacity) : (i += 1) {
+            if (entries[i].key) |key| {
+                if (!entries[i].deleted) {
+                    const name = key.chars[0..key.length];
+                    if (!snapshot.contains(name)) {
+                        try new_globals.put(name, entries[i].value);
+                    }
+                }
+            }
+        }
+    }
+    return new_globals;
 }
 
 pub fn runtimeError(comptime format: []const u8, args: anytype) void {
@@ -165,6 +232,51 @@ pub fn runtimeError(comptime format: []const u8, args: anytype) void {
     resetStack();
 }
 
+pub fn runtimeErrorEnhanced(var_name: []const u8, line: u32, source: []const u8, file: []const u8) void {
+    const base_allocator = mem_utils.getAllocator();
+
+    // Use arena allocator for all error-related allocations
+    var arena = std.heap.ArenaAllocator.init(base_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    // Collect available global variables
+    var available_vars: std.ArrayList([]const u8) = .empty;
+    defer available_vars.deinit(allocator);
+
+    if (vm.globals.entries) |entries| {
+        var idx: usize = 0;
+        while (idx < vm.globals.capacity) : (idx += 1) {
+            if (entries[idx].key) |key| {
+                const name = key.chars[0..key.length];
+                available_vars.append(allocator, name) catch {};
+            }
+        }
+    }
+
+    // Create enhanced error
+    const error_info = errors.EnhancedTemplates.undefinedVariable(
+        var_name,
+        line,
+        1,
+        @intCast(var_name.len),
+        available_vars.items,
+        source,
+        file,
+        allocator,
+    ) catch {
+        // Fallback to simple error
+        std.debug.print("Undefined variable '{s}'.\n[line {d}] in script\n", .{ var_name, line });
+        return;
+    };
+    // No need to call deinit - arena will free everything
+
+    var printer = errors.EnhancedErrorPrinter.init(allocator);
+    printer.printError(error_info);
+
+    resetStack();
+}
+
 pub fn defineNative(name: [*]const u8, function: NativeFn) void {
     const nameSlice = std.mem.span(@as([*:0]const u8, @ptrCast(name)));
     const nameString = object_h.copyNativeFunctionName(@ptrCast(nameSlice.ptr), @intCast(nameSlice.len));
@@ -173,11 +285,19 @@ pub fn defineNative(name: [*]const u8, function: NativeFn) void {
         .as = .{ .obj = @ptrCast(@alignCast(nameString)) },
     });
     const native = object_h.newNative(function);
-    push(Value{
+    const nativeValue = Value{
         .type = .VAL_OBJ,
         .as = .{ .obj = @ptrCast(@alignCast(native)) },
-    });
-    _ = tableSet(&vm.globals, @ptrCast(@alignCast(vm.stack[0].as.obj)), vm.stack[1]);
+    };
+    push(nativeValue);
+
+    // Store in hash table for OP_GET_GLOBAL
+    _ = tableSetProtected(&vm.globals, @ptrCast(@alignCast(vm.stack[0].as.obj)), vm.stack[1], true);
+
+    // ALSO store in globalValues array for OP_GET_GLOBAL_SLOT
+    const slot = getGlobalSlot(nameString);
+    vm.globalValues[slot] = nativeValue;
+
     _ = pop();
     _ = pop();
 }
@@ -185,9 +305,19 @@ pub fn defineNative(name: [*]const u8, function: NativeFn) void {
 pub fn freeVM() void {
     freeTable(&vm.globals);
     freeTable(&vm.globalConstants);
+    freeTable(&vm.publicGlobals);
+    freeTable(&vm.globalNames);
     freeTable(&vm.strings);
     vm.initString = null;
     freeObjects();
+    const allocator = mem_utils.getAllocator();
+    allocator.free(vm.frames);
+    allocator.free(vm.globalValues);
+}
+
+/// Get a pointer to the VM for external modules
+pub fn getVM() *VM {
+    return &vm;
 }
 
 pub fn ZSTR(s: ?*ObjString) []const u8 {
@@ -201,8 +331,17 @@ pub fn zstr(s: ?*ObjString) []const u8 {
     return ZSTR(s);
 }
 
+pub fn setSourceFile(file_path: []const u8) void {
+    vm.source_file = file_path;
+}
+
 pub fn interpret(source: [*]const u8) InterpretResult {
-    const function: ?*ObjFunction = compiler_h.compile(source);
+    // Store source code for error reporting
+    var i: usize = 0;
+    while (source[i] != 0) : (i += 1) {}
+    vm.source_code = source[0..i];
+
+    const function: ?*ObjFunction = compiler_h.compile(source, vm.source_file);
     if (function == null) {
         return .INTERPRET_COMPILE_ERROR;
     }
@@ -210,8 +349,6 @@ pub fn interpret(source: [*]const u8) InterpretResult {
     // Only echo source in non-REPL mode when explicitly enabled
     if (echo_enabled and !repl_mode) {
         if (debug_opts.trace_exec) {
-            var i: usize = 0;
-            while (source[i] != 0) : (i += 1) {}
             print("Executing: {s}\n", .{source[0..i]});
         }
     }
@@ -258,14 +395,38 @@ pub fn resetStack() void {
     vm.openUpvalues = null;
 }
 
+fn growFrameStack() bool {
+    const newCapacity = vm.frameCapacity * 2;
+    if (newCapacity > 1024) { // Reasonable upper limit
+        return false;
+    }
+
+    const allocator = mem_utils.getAllocator();
+    const newFrames = allocator.realloc(vm.frames, @intCast(newCapacity)) catch {
+        return false;
+    };
+
+    vm.frames = newFrames;
+    vm.frameCapacity = newCapacity;
+
+    // Update current frame pointer if it exists
+    if (vm.frameCount > 0) {
+        vm.currentFrame = &vm.frames[@intCast(vm.frameCount - 1)];
+    }
+
+    return true;
+}
+
 pub fn call(closure: *ObjClosure, argCount: i32) bool {
     if (argCount != closure.*.function.*.arity) {
         runtimeError("Expected {d} arguments but got {d}.", .{ closure.*.function.*.arity, argCount });
         return false;
     }
-    if (vm.frameCount == @as(i32, 64)) {
-        runtimeError("Stack overflow.", .{});
-        return false;
+    if (vm.frameCount >= vm.frameCapacity) {
+        if (!growFrameStack()) {
+            runtimeError("Stack overflow.", .{});
+            return false;
+        }
     }
     const frame: *CallFrame = &vm.frames[@intCast(next_frame_count())];
 
@@ -384,6 +545,21 @@ fn bindMethod(klass: *ObjClass, name: *ObjString) bool {
 fn invoke(name: *ObjString, argCount: i32) bool {
     const receiver: Value = peek(@intCast(argCount));
 
+    // Handle module method invocation: module.func(args)
+    if (isObjType(receiver, .OBJ_MODULE)) {
+        const module = @as(*object_h.ObjModule, @ptrCast(@alignCast(receiver.as.obj)));
+        const member_name = name.chars[0..@intCast(name.length)];
+
+        if (module.getMember(member_name)) |member_value| {
+            // Replace the module on the stack with the callable value
+            vm.stack[vm.stackTop - @as(usize, @intCast(argCount + 1))] = member_value;
+            return callValue(member_value, argCount);
+        }
+
+        runtimeError("Module '{s}' has no member '{s}'.", .{ module.name.chars[0..@intCast(module.name.length)], member_name });
+        return false;
+    }
+
     if (!isObjType(receiver, .OBJ_INSTANCE)) {
         runtimeError("Only instances have methods.", .{});
         return false;
@@ -468,14 +644,18 @@ pub fn defineSIMDNatives() void {
 
 // Native function wrappers for SIMD operations
 pub fn simdMemcpyNative(argCount: i32, args: [*]Value) Value {
-    _ = args; // autofix
+    _ = args;
     if (argCount != 2) {
         runtimeError("simd_memcpy() takes exactly 2 arguments.", .{});
         return Value.init_nil();
     }
 
-    // Implementation would need proper object handling
-    // This is a placeholder for the actual implementation
+    // NOTE: Stub implementation - always returns true
+    // Full implementation requires:
+    // 1. Validating both arguments are appropriate types (arrays/vectors)
+    // 2. Checking length compatibility
+    // 3. Performing SIMD-accelerated memory copy
+    // 4. Handling alignment and edge cases
     return Value.init_bool(true);
 }
 
@@ -496,7 +676,7 @@ pub fn simdFindNative(argCount: i32, args: [*]Value) Value {
     const haystack = haystack_str.chars[0..haystack_str.length];
     const needle = needle_str.chars[0..needle_str.length];
 
-    if (SIMDString.findSIMD(haystack, needle)) |pos| {
+    if (ObjString.findSIMD(haystack, needle)) |pos| {
         return Value.init_int(@intCast(pos));
     } else {
         return Value.init_int(-1);
@@ -520,7 +700,7 @@ pub fn simdEqualsNative(argCount: i32, args: [*]Value) Value {
     const s1 = str1.chars[0..str1.length];
     const s2 = str2.chars[0..str2.length];
 
-    return Value.init_bool(SIMDString.equalsSIMD(s1, s2));
+    return Value.init_bool(ObjString.equalsSIMD(s1, s2));
 }
 
 pub fn simdCompareNative(argCount: i32, args: [*]Value) Value {
@@ -540,7 +720,7 @@ pub fn simdCompareNative(argCount: i32, args: [*]Value) Value {
     const s1 = str1.chars[0..str1.length];
     const s2 = str2.chars[0..str2.length];
 
-    const result = SIMDString.compareSIMD(s1, s2);
+    const result = ObjString.compareSIMD(s1, s2);
     return Value.init_int(result);
 }
 
@@ -646,6 +826,7 @@ fn opGetLocal() InterpretResult {
     const frame = vm.currentFrame.?;
     const slot = frame.ip[0];
     frame.ip += 1;
+
     push(frame.slots[slot]);
     return .INTERPRET_OK;
 }
@@ -654,7 +835,9 @@ fn opSetLocal() InterpretResult {
     const frame = vm.currentFrame.?;
     const slot = frame.ip[0];
     frame.ip += 1;
+
     frame.slots[slot] = peek(0);
+
     return .INTERPRET_OK;
 }
 
@@ -669,7 +852,13 @@ fn opGetGlobal() InterpretResult {
     const name = constant.as_string();
     var value: Value = undefined;
     if (!tableGet(&vm.globals, name, &value)) {
-        runtimeError("Undefined variable '{s}'.", .{name.chars});
+        // Get current source and file info
+        const instruction: usize = @intFromPtr(frame.ip) - @intFromPtr(frame.closure.function.chunk.code) - 1;
+        const line = frame.closure.function.chunk.lines.?[instruction];
+        const var_name = name.chars[0..name.length];
+
+        // Use enhanced error reporting with stored source
+        runtimeErrorEnhanced(var_name, @intCast(line), vm.source_code, vm.source_file);
         return .INTERPRET_RUNTIME_ERROR;
     }
     push(value);
@@ -685,7 +874,13 @@ fn opDefineGlobal() InterpretResult {
         return .INTERPRET_RUNTIME_ERROR;
     };
     const name = constant.as_string();
-    _ = tableSet(&vm.globals, name, peek(0));
+    const value = peek(0);
+    _ = tableSet(&vm.globals, name, value);
+
+    // Sync to slot
+    const slot = getGlobalSlot(name);
+    vm.globalValues[slot] = value;
+
     _ = pop();
     return .INTERPRET_OK;
 }
@@ -699,10 +894,86 @@ fn opDefineConstGlobal() InterpretResult {
         return .INTERPRET_RUNTIME_ERROR;
     };
     const name = constant.as_string();
-    _ = tableSet(&vm.globals, name, peek(0));
+    const value = peek(0);
+    _ = tableSet(&vm.globals, name, value);
     _ = tableSet(&vm.globalConstants, name, Value.init_bool(true));
+
+    // Sync to slot
+    const slot = getGlobalSlot(name);
+    vm.globalValues[slot] = value;
+
     _ = pop();
     return .INTERPRET_OK;
+}
+
+fn opDefinePublicGlobal() InterpretResult {
+    const frame = vm.currentFrame.?;
+    const constant_index = frame.ip[0];
+    frame.ip += 1;
+    const constant = getConstant(frame, constant_index) orelse {
+        runtimeError("Invalid constant index.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+    const name = constant.as_string();
+    const value = peek(0);
+    _ = tableSet(&vm.globals, name, value);
+    _ = tableSet(&vm.publicGlobals, name, Value.init_bool(true));
+
+    // Sync to slot
+    const slot = getGlobalSlot(name);
+    vm.globalValues[slot] = value;
+
+    _ = pop();
+    return .INTERPRET_OK;
+}
+
+fn opDefinePublicConstGlobal() InterpretResult {
+    const frame = vm.currentFrame.?;
+    const constant_index = frame.ip[0];
+    frame.ip += 1;
+    const constant = getConstant(frame, constant_index) orelse {
+        runtimeError("Invalid constant index.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+    const name = constant.as_string();
+    const value = peek(0);
+    _ = tableSet(&vm.globals, name, value);
+    _ = tableSet(&vm.globalConstants, name, Value.init_bool(true));
+    _ = tableSet(&vm.publicGlobals, name, Value.init_bool(true));
+
+    // Sync to slot
+    const slot = getGlobalSlot(name);
+    vm.globalValues[slot] = value;
+
+    _ = pop();
+    return .INTERPRET_OK;
+}
+
+/// Check if a global variable is marked as public
+pub fn isPublicGlobal(name: *ObjString) bool {
+    var value: Value = undefined;
+    return tableGet(&vm.publicGlobals, name, &value);
+}
+
+/// Get or allocate a slot for a global variable by name
+pub fn getGlobalSlot(name: *ObjString) u32 {
+    var slot_val: Value = undefined;
+    if (tableGet(&vm.globalNames, name, &slot_val)) {
+        return @intCast(slot_val.as.num_int);
+    }
+
+    const slot = vm.globalCount;
+    vm.globalCount += 1;
+    _ = tableSet(&vm.globalNames, name, Value.init_int(@intCast(slot)));
+    return slot;
+}
+
+/// Reset global slot mappings
+pub fn resetGlobals() void {
+    freeTable(&vm.globalNames);
+    initTable(&vm.globalNames);
+    vm.globalCount = 0;
+    @memset(vm.globalValues, Value.init_nil());
 }
 
 fn opSetGlobal() InterpretResult {
@@ -715,17 +986,24 @@ fn opSetGlobal() InterpretResult {
     };
     const name = constant.as_string();
 
-    var dummy: Value = undefined;
-    if (tableGet(&vm.globalConstants, name, &dummy)) {
+    // Check if this is a constant (read-only) variable
+    var unused_value: Value = undefined;
+    if (tableGet(&vm.globalConstants, name, &unused_value)) {
         runtimeError("Cannot assign to constant variable '{s}'.", .{name.chars});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
-    if (tableSet(&vm.globals, name, peek(0))) {
+    const value = peek(0);
+    if (tableSet(&vm.globals, name, value)) {
         _ = tableDelete(&vm.globals, name);
         runtimeError("Undefined variable '{s}'.", .{name.chars});
         return .INTERPRET_RUNTIME_ERROR;
     }
+
+    // Sync to slot
+    const slot = getGlobalSlot(name);
+    vm.globalValues[slot] = value;
+
     return .INTERPRET_OK;
 }
 
@@ -745,8 +1023,50 @@ fn opSetUpvalue() InterpretResult {
     return .INTERPRET_OK;
 }
 
+fn opGetModuleMember() InterpretResult {
+    const frame = vm.currentFrame.?;
+    const name_constant = frame.ip[0];
+    frame.ip += 1;
+
+    // Validate constant index
+    if (name_constant >= frame.closure.function.chunk.constants.count) {
+        runtimeError("Invalid constant index for member name", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const name_value = frame.closure.function.chunk.constants.values[@intCast(name_constant)];
+
+    // Validate that the value is an object string
+    if (name_value.type != .VAL_OBJ or !isObjType(name_value, .OBJ_STRING)) {
+        runtimeError("Member name must be a string", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    // Peek at the module on the stack
+    const module_value = peek(0);
+    if (!isObjType(module_value, .OBJ_MODULE)) {
+        runtimeError("Can only access members of modules", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const module = @as(*object_h.ObjModule, @ptrCast(@alignCast(module_value.as.obj)));
+    const member_name_str = @as(*ObjString, @ptrCast(@alignCast(name_value.as.obj)));
+    const member_name = member_name_str.chars[0..@intCast(member_name_str.length)];
+
+    // Look up the member in the module
+    if (module.getMember(member_name)) |member_value| {
+        _ = pop(); // Pop the module
+        push(member_value); // Push the member value
+        return .INTERPRET_OK;
+    }
+
+    runtimeError("Module '{s}' has no member '{s}'", .{ module.name.chars[0..@intCast(module.name.length)], member_name });
+    return .INTERPRET_RUNTIME_ERROR;
+}
+
 fn opGetProperty() InterpretResult {
     const frame = vm.currentFrame.?;
+    const offset = @intFromPtr(frame.ip) - @intFromPtr(frame.closure.function.chunk.code) - 1;
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
@@ -756,10 +1076,69 @@ fn opGetProperty() InterpretResult {
     const name = constant.as_string();
     const receiver = peek(0);
 
+    // Handle module member access
+    if (isObjType(receiver, .OBJ_MODULE)) {
+        const module = @as(*object_h.ObjModule, @ptrCast(@alignCast(receiver.as.obj)));
+        const member_name = name.chars[0..@intCast(name.length)];
+
+        // Look up the member in the module
+        if (module.getMember(member_name)) |member_value| {
+            _ = pop(); // Pop the module
+            push(member_value); // Push the member value
+            return .INTERPRET_OK;
+        }
+
+        runtimeError("Module '{s}' has no member '{s}'", .{ module.name.chars[0..@intCast(module.name.length)], member_name });
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
     if (isObjType(receiver, .OBJ_INSTANCE)) {
         const instance: *ObjInstance = @ptrCast(@alignCast(receiver.as.obj));
+
+        // Phase 2: Inline Cache lookup
+        const chunk = &frame.closure.function.chunk;
+        if (chunk.inline_caches) |caches| {
+            if (caches.get(offset)) |cache_entry| {
+                if (cache_entry.klass == @as(?*const anyopaque, @ptrCast(instance.klass))) {
+                    // CACHE HIT: Fast table index access
+                    const table = &instance.fields;
+                    if (table.entries) |entries| {
+                        if (cache_entry.offset < table.capacity) {
+                            const entry = &entries[cache_entry.offset];
+                            if (entry.key == name) {
+                                _ = pop(); // Instance
+                                push(entry.value);
+                                return .INTERPRET_OK;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         var value: Value = undefined;
-        if (tableGet(&instance.fields, name, &value)) {
+        // Perform standard lookup
+        if (table_h.tableGet(&instance.fields, name, &value)) {
+            // Update Inline Cache on hit
+            if (chunk.inline_caches == null) {
+                const allocator = mem_utils.getAllocator();
+                chunk.inline_caches = std.AutoHashMap(usize, chunk_h.InlineCache).init(allocator);
+            }
+
+            // Find the index in the table entries for caching
+            if (instance.fields.entries) |entries| {
+                var idx: usize = 0;
+                while (idx < instance.fields.capacity) : (idx += 1) {
+                    if (entries[idx].key == name) {
+                        chunk.inline_caches.?.put(offset, .{
+                            .klass = @as(?*const anyopaque, @ptrCast(instance.klass)),
+                            .offset = idx,
+                        }) catch {};
+                        break;
+                    }
+                }
+            }
+
             _ = pop(); // Instance
             push(value);
             return .INTERPRET_OK;
@@ -785,6 +1164,20 @@ fn opSetProperty() InterpretResult {
     };
     const name = constant.as_string();
     const receiver = peek(1);
+
+    if (isObjType(receiver, .OBJ_MODULE)) {
+        const module = @as(*object_h.ObjModule, @ptrCast(@alignCast(receiver.as.obj)));
+        const member_name = name.chars[0..@intCast(name.length)];
+
+        module.setMember(member_name, peek(0)) catch {
+            runtimeError("Failed to set module member '{s}'", .{member_name});
+            return .INTERPRET_RUNTIME_ERROR;
+        };
+        const value = pop();
+        _ = pop(); // Module
+        push(value);
+        return .INTERPRET_OK;
+    }
 
     if (isObjType(receiver, .OBJ_INSTANCE)) {
         const instance: *ObjInstance = @ptrCast(@alignCast(receiver.as.obj));
@@ -880,395 +1273,296 @@ fn stringify(value: Value) ?*ObjString {
     return object_h.copyString(str.ptr, str.len);
 }
 
-fn opAdd() InterpretResult {
-    if (peek(0).is_string() or peek(1).is_string()) {
-        const b_val = peek(0);
-        const a_val = peek(1);
+const ArithmeticOp = enum { Add, Sub, Mul, Div, Pow };
 
-        const a_str_ptr = stringify(a_val);
-        if (a_str_ptr == null) {
-            runtimeError("Operands must be two numbers or two strings.", .{});
-            return .INTERPRET_RUNTIME_ERROR;
-        }
-        push(Value.init_obj(@ptrCast(a_str_ptr.?)));
+fn performAddString(a: Value, b: Value) !Value {
+    const a_str_ptr = stringify(a);
+    if (a_str_ptr == null) return error.TypeMismatch;
+    push(Value.init_obj(@ptrCast(a_str_ptr.?)));
 
-        const b_str_ptr = stringify(b_val);
-        if (b_str_ptr == null) {
-            _ = pop();
-            runtimeError("Operands must be two numbers or two strings.", .{});
-            return .INTERPRET_RUNTIME_ERROR;
-        }
-        push(Value.init_obj(@ptrCast(b_str_ptr.?)));
+    const b_str_ptr = stringify(b);
+    if (b_str_ptr == null) {
+        _ = pop();
+        return error.TypeMismatch;
+    }
+    push(Value.init_obj(@ptrCast(b_str_ptr.?)));
 
-        const b_str = peek(0).as_string();
-        const a_str = peek(1).as_string();
+    const b_str = peek(0).as_string();
+    const a_str = peek(1).as_string();
 
-        const length = a_str.length + b_str.length;
+    const length = a_str.length + b_str.length;
+    const allocator = mem_utils.getAllocator();
+    const chars_slice = mem_utils.alloc(allocator, u8, length + 1) catch {
+        _ = pop();
+        _ = pop();
+        return error.OutOfMemory;
+    };
+    const chars_ptr: [*]u8 = chars_slice.ptr;
+    @memcpy(chars_ptr[0..a_str.length], a_str.chars[0..a_str.length]);
+    @memcpy(chars_ptr[a_str.length..length], b_str.chars[0..b_str.length]);
+    chars_ptr[length] = 0;
+
+    const result = String.takeWithAllocator(chars_slice, length, allocator);
+    _ = pop();
+    _ = pop();
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn performArithmetic(comptime op: ArithmeticOp, a: Value, b: Value) !Value {
+    if ((a.type == .VAL_OBJ and object_h.isObjType(a, .OBJ_SYMBOL)) or (b.type == .VAL_OBJ and object_h.isObjType(b, .OBJ_SYMBOL))) {
         const allocator = mem_utils.getAllocator();
-        const chars_slice = mem_utils.alloc(allocator, u8, length + 1) catch {
-            _ = pop();
-            _ = pop();
-            runtimeError("Out of memory.", .{});
-            return .INTERPRET_RUNTIME_ERROR;
+        const SymbolExpr = object_h.SymbolExpr;
+        var expr_a: *SymbolExpr = undefined;
+        var expr_b: *SymbolExpr = undefined;
+
+        if (a.type == .VAL_OBJ and object_h.isObjType(a, .OBJ_SYMBOL)) {
+            expr_a = @as(*object_h.ObjSymbol, @ptrCast(@alignCast(a.as.obj))).expr.clone() catch unreachable;
+        } else if (a.is_int()) {
+            expr_a = SymbolExpr.constant(allocator, @floatFromInt(a.as_int())) catch unreachable;
+        } else if (a.is_double()) {
+            expr_a = SymbolExpr.constant(allocator, a.as_double()) catch unreachable;
+        } else {
+            return error.TypeMismatch;
+        }
+
+        if (b.type == .VAL_OBJ and object_h.isObjType(b, .OBJ_SYMBOL)) {
+            expr_b = @as(*object_h.ObjSymbol, @ptrCast(@alignCast(b.as.obj))).expr.clone() catch unreachable;
+        } else if (b.is_int()) {
+            expr_b = SymbolExpr.constant(allocator, @floatFromInt(b.as_int())) catch unreachable;
+        } else if (b.is_double()) {
+            expr_b = SymbolExpr.constant(allocator, b.as_double()) catch unreachable;
+        } else {
+            return error.TypeMismatch;
+        }
+
+        var args = [_]*SymbolExpr{ expr_a, expr_b };
+        const res_expr = switch (op) {
+            .Add => SymbolExpr.add(allocator, &args) catch unreachable,
+            .Sub => SymbolExpr.subtract(allocator, expr_a, expr_b) catch unreachable,
+            .Mul => SymbolExpr.multiply(allocator, &args) catch unreachable,
+            .Div => SymbolExpr.divide(allocator, expr_a, expr_b) catch unreachable,
+            .Pow => SymbolExpr.power(allocator, expr_a, expr_b) catch unreachable,
         };
-        const chars_ptr: [*]u8 = chars_slice.ptr;
-        @memcpy(chars_ptr[0..a_str.length], a_str.chars[0..a_str.length]);
-        @memcpy(chars_ptr[a_str.length..length], b_str.chars[0..b_str.length]);
-        chars_ptr[length] = 0;
 
-        const result = object_h.takeString(chars_ptr, length);
-        _ = pop();
-        _ = pop();
-        _ = pop();
-        _ = pop();
-        push(Value.init_obj(@ptrCast(result)));
-    } else if (peek(0).is_complex() or peek(1).is_complex()) {
-        const b = pop();
-        const a = pop();
+        const symbol_obj = @as(*object_h.ObjSymbol, @ptrCast(@alignCast(object_h.allocateObject(@sizeOf(object_h.ObjSymbol), .OBJ_SYMBOL))));
+        symbol_obj.expr = res_expr;
+        return Value{ .type = .VAL_OBJ, .as = .{ .obj = @ptrCast(@alignCast(symbol_obj)) } };
+    }
 
+    if (a.is_complex() or b.is_complex()) {
         const ca = if (a.is_complex()) a.as_complex() else Complex{ .r = if (a.is_int()) @floatFromInt(a.as_int()) else a.as_num_double(), .i = 0 };
         const cb = if (b.is_complex()) b.as_complex() else Complex{ .r = if (b.is_int()) @floatFromInt(b.as_int()) else b.as_num_double(), .i = 0 };
 
-        push(Value.init_complex(Complex{ .r = ca.r + cb.r, .i = ca.i + cb.i }));
-    } else if (peek(0).is_matrix() or peek(1).is_matrix()) {
-        const b = pop();
-        const a = pop();
+        const res = switch (op) {
+            .Add => Complex{ .r = ca.r + cb.r, .i = ca.i + cb.i },
+            .Sub => Complex{ .r = ca.r - cb.r, .i = ca.i - cb.i },
+            .Mul => Complex{ .r = ca.r * cb.r - ca.i * cb.i, .i = ca.r * cb.i + ca.i * cb.r },
+            .Div => blk: {
+                const denom = cb.r * cb.r + cb.i * cb.i;
+                if (denom == 0) return error.DivisionByZero;
+                break :blk Complex{
+                    .r = (ca.r * cb.r + ca.i * cb.i) / denom,
+                    .i = (ca.i * cb.r - ca.r * cb.i) / denom,
+                };
+            },
+            .Pow => Complex{ .r = pow(ca.r, cb.r), .i = 0 }, // Simplified for now
+        };
+        return Value.init_complex(res);
+    }
 
+    if (op != .Div and (a.is_matrix() or b.is_matrix())) {
         if (a.is_matrix() and b.is_matrix()) {
             const mat_a: *Matrix = @ptrCast(@alignCast(a.as.obj));
             const mat_b: *Matrix = @ptrCast(@alignCast(b.as.obj));
-            const res = mat_a.add(mat_b);
-            if (res == null) {
-                runtimeError("Matrix dimension mismatch for addition.", .{});
-                return .INTERPRET_RUNTIME_ERROR;
-            }
-            push(Value.init_obj(@ptrCast(res.?)));
+            const res = switch (op) {
+                .Add => mat_a.add(mat_b),
+                .Sub => mat_a.sub(mat_b),
+                .Mul => mat_a.mul(mat_b),
+                .Pow => unreachable, // Matrix exponentiation not supported
+                else => unreachable,
+            };
+            if (res == null) return error.DimensionMismatch;
+            return Value.init_obj(@ptrCast(res.?));
         } else if (a.is_matrix() and b.is_prim_num()) {
             const mat_a: *Matrix = @ptrCast(@alignCast(a.as.obj));
             const val_b = if (b.is_int()) @as(f64, @floatFromInt(b.as_int())) else b.as_num_double();
-            const res = mat_a.scalarMul(1.0); // Clone first
+            const res = mat_a.scalarMul(1.0); // Clone
             const size = mat_a.rows * mat_a.cols;
             for (0..size) |i| {
-                res.data[i] = mat_a.data[i] + val_b;
+                res.data[i] = switch (op) {
+                    .Add => mat_a.data[i] + val_b,
+                    .Sub => mat_a.data[i] - val_b,
+                    .Mul => mat_a.data[i] * val_b,
+                    .Pow => pow(mat_a.data[i], val_b),
+                    else => unreachable,
+                };
             }
-            push(Value.init_obj(@ptrCast(res)));
+            return Value.init_obj(@ptrCast(res));
         } else if (a.is_prim_num() and b.is_matrix()) {
             const val_a = if (a.is_int()) @as(f64, @floatFromInt(a.as_int())) else a.as_num_double();
             const mat_b: *Matrix = @ptrCast(@alignCast(b.as.obj));
-            const res = mat_b.scalarMul(1.0); // Clone first
+            const res = mat_b.scalarMul(1.0); // Clone
             const size = mat_b.rows * mat_b.cols;
             for (0..size) |i| {
-                res.data[i] = mat_b.data[i] + val_a;
+                res.data[i] = switch (op) {
+                    .Add => mat_b.data[i] + val_a,
+                    .Sub => val_a - mat_b.data[i],
+                    .Mul => mat_b.data[i] * val_a, // Commutative
+                    .Pow => pow(val_a, mat_b.data[i]),
+                    else => unreachable,
+                };
             }
-            push(Value.init_obj(@ptrCast(res)));
-        } else {
-            runtimeError("Operands must be two numbers, two strings, or involve a vector/matrix.", .{});
-            return .INTERPRET_RUNTIME_ERROR;
+            return Value.init_obj(@ptrCast(res));
         }
-    } else if (peek(0).is_fvec() or peek(1).is_fvec()) {
-        const b = pop();
-        const a = pop();
+        return error.TypeMismatch;
+    }
 
+    if (a.is_fvec() or b.is_fvec()) {
         if (a.is_fvec() and b.is_fvec()) {
             const vec_a: *FloatVector = @ptrCast(@alignCast(a.as.obj));
             const vec_b: *FloatVector = @ptrCast(@alignCast(b.as.obj));
-            const res = vec_a.add(vec_b);
-            push(Value.init_obj(@ptrCast(res)));
+            const res = switch (op) {
+                .Add => vec_a.add(vec_b),
+                .Sub => vec_a.sub(vec_b),
+                .Mul => vec_a.mul(vec_b),
+                .Div => vec_a.div(vec_b),
+                .Pow => unreachable, // Vector exponentiation not supported
+            };
+            return Value.init_obj(@ptrCast(res));
         } else if (a.is_fvec() and b.is_prim_num()) {
             const vec_a: *FloatVector = @ptrCast(@alignCast(a.as.obj));
             const val_b = if (b.is_int()) @as(f64, @floatFromInt(b.as_int())) else b.as_num_double();
-            const res = vec_a.single_add(val_b);
-            push(Value.init_obj(@ptrCast(res)));
+            const res = switch (op) {
+                .Add => vec_a.single_add(val_b),
+                .Sub => vec_a.single_sub(val_b),
+                .Mul => vec_a.scale(val_b),
+                .Div => vec_a.single_div(val_b),
+                .Pow => unreachable, // Vector exponentiation not supported
+            };
+            return Value.init_obj(@ptrCast(res));
         } else if (a.is_prim_num() and b.is_fvec()) {
             const val_a = if (a.is_int()) @as(f64, @floatFromInt(a.as_int())) else a.as_num_double();
             const vec_b: *FloatVector = @ptrCast(@alignCast(b.as.obj));
-            const res = vec_b.single_add(val_a);
-            push(Value.init_obj(@ptrCast(res)));
-        } else {
-            runtimeError("Operands must be two numbers, two strings, or involve a vector/matrix.", .{});
-            return .INTERPRET_RUNTIME_ERROR;
+            const res = switch (op) {
+                .Add => vec_b.single_add(val_a),
+                .Sub => blk: {
+                    const neg_b = vec_b.scale(-1.0);
+                    break :blk neg_b.single_add(val_a);
+                },
+                .Mul => vec_b.scale(val_a),
+                .Div => blk: {
+                    const res = FloatVector.init(vec_b.count);
+                    res.count = vec_b.count;
+                    var i: usize = 0;
+                    while (i < vec_b.count) : (i += 1) {
+                        res.data[i] = val_a / vec_b.data[i];
+                    }
+                    break :blk res;
+                },
+                .Pow => unreachable, // Vector exponentiation not supported
+            };
+            return Value.init_obj(@ptrCast(res));
         }
-    } else if (peek(0).is_prim_num() and peek(1).is_prim_num()) {
-        if (peek(0).is_double() or peek(1).is_double()) {
-            const b = pop().as_num_double();
-            const a = pop().as_num_double();
-            push(Value.init_double(a + b));
-        } else {
-            const b = pop().as_int();
-            const a = pop().as_int();
-            push(Value.init_int(a + b));
-        }
-    } else {
-        runtimeError("Operands must be two numbers or two strings.", .{});
-        return .INTERPRET_RUNTIME_ERROR;
+        return error.TypeMismatch;
     }
+
+    if (a.is_prim_num() and b.is_prim_num()) {
+        if (op == .Div or a.is_double() or b.is_double()) {
+            const va = a.as_num_double();
+            const vb = b.as_num_double();
+            return Value.init_double(switch (op) {
+                .Add => va + vb,
+                .Sub => va - vb,
+                .Mul => va * vb,
+                .Div => va / vb,
+                .Pow => pow(va, vb),
+            });
+        } else {
+            const ia = a.as_int();
+            const ib = b.as_int();
+            const res = switch (op) {
+                .Add => ia + ib,
+                .Sub => ia - ib,
+                .Mul => ia * ib,
+                .Pow => @as(i32, @intFromFloat(pow(@as(f64, @floatFromInt(ia)), @as(f64, @floatFromInt(ib))))),
+                else => unreachable,
+            };
+            return Value.init_int(res);
+        }
+    }
+
+    return error.TypeMismatch;
+}
+
+fn opAdd() InterpretResult {
+    const b = pop();
+    const a = pop();
+
+    if (a.is_string() or b.is_string()) {
+        const res = performAddString(a, b) catch |err| {
+            switch (err) {
+                error.OutOfMemory => runtimeError("Out of memory.", .{}),
+                error.TypeMismatch => runtimeError("Operands must be two numbers or two strings.", .{}),
+            }
+            return .INTERPRET_RUNTIME_ERROR;
+        };
+        push(res);
+        return .INTERPRET_OK;
+    }
+
+    const res = performArithmetic(.Add, a, b) catch |err| {
+        switch (err) {
+            error.DimensionMismatch => runtimeError("Matrix dimension mismatch for addition.", .{}),
+            error.TypeMismatch => runtimeError("Operands must be two numbers, two strings, or involve a vector/matrix.", .{}),
+        }
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+    push(res);
     return .INTERPRET_OK;
 }
 
 fn opSubtract() InterpretResult {
-    if (peek(0).is_complex() or peek(1).is_complex()) {
-        const b = pop();
-        const a = pop();
+    const b = pop();
+    const a = pop();
 
-        const ca = if (a.is_complex()) a.as_complex() else Complex{ .r = if (a.is_int()) @floatFromInt(a.as_int()) else a.as_num_double(), .i = 0 };
-        const cb = if (b.is_complex()) b.as_complex() else Complex{ .r = if (b.is_int()) @floatFromInt(b.as_int()) else b.as_num_double(), .i = 0 };
-
-        push(Value.init_complex(Complex{ .r = ca.r - cb.r, .i = ca.i - cb.i }));
-        return .INTERPRET_OK;
-    }
-
-    if (peek(0).is_matrix() or peek(1).is_matrix()) {
-        const b = pop();
-        const a = pop();
-
-        if (a.is_matrix() and b.is_matrix()) {
-            const mat_a: *Matrix = @ptrCast(@alignCast(a.as.obj));
-            const mat_b: *Matrix = @ptrCast(@alignCast(b.as.obj));
-            const res = mat_a.sub(mat_b);
-            if (res == null) {
-                runtimeError("Matrix dimension mismatch for subtraction.", .{});
-                return .INTERPRET_RUNTIME_ERROR;
-            }
-            push(Value.init_obj(@ptrCast(res.?)));
-        } else if (a.is_matrix() and b.is_prim_num()) {
-            const mat_a: *Matrix = @ptrCast(@alignCast(a.as.obj));
-            const val_b = if (b.is_int()) @as(f64, @floatFromInt(b.as_int())) else b.as_num_double();
-            const res = mat_a.scalarMul(1.0); // Clone first
-            const size = mat_a.rows * mat_a.cols;
-            for (0..size) |i| {
-                res.data[i] = mat_a.data[i] - val_b;
-            }
-            push(Value.init_obj(@ptrCast(res)));
-        } else if (a.is_prim_num() and b.is_matrix()) {
-            const val_a = if (a.is_int()) @as(f64, @floatFromInt(a.as_int())) else a.as_num_double();
-            const mat_b: *Matrix = @ptrCast(@alignCast(b.as.obj));
-            const res = mat_b.scalarMul(1.0); // Clone first
-            const size = mat_b.rows * mat_b.cols;
-            for (0..size) |i| {
-                res.data[i] = val_a - mat_b.data[i];
-            }
-            push(Value.init_obj(@ptrCast(res)));
-        } else {
-            runtimeError("Operands must be numbers or vectors/matrices.", .{});
-            return .INTERPRET_RUNTIME_ERROR;
+    const res = performArithmetic(.Sub, a, b) catch |err| {
+        switch (err) {
+            error.DimensionMismatch => runtimeError("Matrix dimension mismatch for subtraction.", .{}),
+            error.TypeMismatch => runtimeError("Operands must be numbers or vectors/matrices.", .{}),
         }
-        return .INTERPRET_OK;
-    }
-
-    if (peek(0).is_fvec() or peek(1).is_fvec()) {
-        const b = pop();
-        const a = pop();
-
-        if (a.is_fvec() and b.is_fvec()) {
-            const vec_a: *FloatVector = @ptrCast(@alignCast(a.as.obj));
-            const vec_b: *FloatVector = @ptrCast(@alignCast(b.as.obj));
-            const res = vec_a.sub(vec_b);
-            push(Value.init_obj(@ptrCast(res)));
-        } else if (a.is_fvec() and b.is_prim_num()) {
-            const vec_a: *FloatVector = @ptrCast(@alignCast(a.as.obj));
-            const val_b = if (b.is_int()) @as(f64, @floatFromInt(b.as_int())) else b.as_num_double();
-            const res = vec_a.single_sub(val_b);
-            push(Value.init_obj(@ptrCast(res)));
-        } else if (a.is_prim_num() and b.is_fvec()) {
-            // Scalar - Vector -> Vector (element-wise: scalar - element)
-            // Note: single_sub usually does vector - scalar.
-            // We need to check if FloatVector supports scalar - vector or if we need to implement it.
-            // Assuming single_sub is vector - scalar.
-            // For scalar - vector, we might need to create a new vector where each element is scalar - vec[i].
-            // Let's check if we can use scale(-1) then add scalar?
-            // scalar - vec = scalar + (-vec)
-            const val_a = if (a.is_int()) @as(f64, @floatFromInt(a.as_int())) else a.as_num_double();
-            const vec_b: *FloatVector = @ptrCast(@alignCast(b.as.obj));
-            // Create a new vector with val_a
-            // This is inefficient but correct without modifying FloatVector
-            // Better: implement scalar_sub in FloatVector, but I can't modify it right now easily without seeing it.
-            // Let's try to use existing methods.
-            // vec_b.scale(-1) -> -vec_b
-            // then add val_a -> -vec_b + val_a = val_a - vec_b
-            const neg_b = vec_b.scale(-1.0);
-            const res = neg_b.single_add(val_a);
-            // neg_b is a new object, res is a new object. We should free neg_b if it's not used.
-            // But GC handles it.
-            push(Value.init_obj(@ptrCast(res)));
-        } else {
-            runtimeError("Operands must be numbers or vectors/matrices.", .{});
-            return .INTERPRET_RUNTIME_ERROR;
-        }
-        return .INTERPRET_OK;
-    }
-
-    if (!peek(0).is_prim_num() or !peek(1).is_prim_num()) {
-        runtimeError("Operands must be numbers.", .{});
         return .INTERPRET_RUNTIME_ERROR;
-    }
-    if (peek(0).is_double() or peek(1).is_double()) {
-        const b = pop().as_num_double();
-        const a = pop().as_num_double();
-        push(Value.init_double(a - b));
-    } else {
-        const b = pop().as_int();
-        const a = pop().as_int();
-        push(Value.init_int(a - b));
-    }
+    };
+    push(res);
     return .INTERPRET_OK;
 }
 
 fn opMultiply() InterpretResult {
-    if (peek(0).is_complex() or peek(1).is_complex()) {
-        const b = pop();
-        const a = pop();
+    const b = pop();
+    const a = pop();
 
-        const ca = if (a.is_complex()) a.as_complex() else Complex{ .r = if (a.is_int()) @floatFromInt(a.as_int()) else a.as_num_double(), .i = 0 };
-        const cb = if (b.is_complex()) b.as_complex() else Complex{ .r = if (b.is_int()) @floatFromInt(b.as_int()) else b.as_num_double(), .i = 0 };
-
-        // (a + bi) * (c + di) = (ac - bd) + (ad + bc)i
-        push(Value.init_complex(Complex{
-            .r = ca.r * cb.r - ca.i * cb.i,
-            .i = ca.r * cb.i + ca.i * cb.r,
-        }));
-        return .INTERPRET_OK;
-    }
-
-    if (peek(0).is_matrix() or peek(1).is_matrix()) {
-        const b = pop();
-        const a = pop();
-
-        if (a.is_matrix() and b.is_matrix()) {
-            const mat_a: *Matrix = @ptrCast(@alignCast(a.as.obj));
-            const mat_b: *Matrix = @ptrCast(@alignCast(b.as.obj));
-            const res = mat_a.mul(mat_b);
-            if (res == null) {
-                runtimeError("Matrix dimension mismatch for multiplication.", .{});
-                return .INTERPRET_RUNTIME_ERROR;
-            }
-            push(Value.init_obj(@ptrCast(res.?)));
-        } else if (a.is_matrix() and b.is_prim_num()) {
-            const mat_a: *Matrix = @ptrCast(@alignCast(a.as.obj));
-            const val_b = if (b.is_int()) @as(f64, @floatFromInt(b.as_int())) else b.as_num_double();
-            const res = mat_a.scalarMul(val_b);
-            push(Value.init_obj(@ptrCast(res)));
-        } else if (a.is_prim_num() and b.is_matrix()) {
-            const val_a = if (a.is_int()) @as(f64, @floatFromInt(a.as_int())) else a.as_num_double();
-            const mat_b: *Matrix = @ptrCast(@alignCast(b.as.obj));
-            const res = mat_b.scalarMul(val_a);
-            push(Value.init_obj(@ptrCast(res)));
-        } else {
-            runtimeError("Operands must be numbers or vectors/matrices.", .{});
-            return .INTERPRET_RUNTIME_ERROR;
+    const res = performArithmetic(.Mul, a, b) catch |err| {
+        switch (err) {
+            error.DimensionMismatch => runtimeError("Matrix dimension mismatch for multiplication.", .{}),
+            error.TypeMismatch => runtimeError("Operands must be numbers or vectors/matrices.", .{}),
         }
-        return .INTERPRET_OK;
-    }
-
-    if (peek(0).is_fvec() or peek(1).is_fvec()) {
-        const b = pop();
-        const a = pop();
-
-        if (a.is_fvec() and b.is_fvec()) {
-            const vec_a: *FloatVector = @ptrCast(@alignCast(a.as.obj));
-            const vec_b: *FloatVector = @ptrCast(@alignCast(b.as.obj));
-            const res = vec_a.mul(vec_b);
-            push(Value.init_obj(@ptrCast(res)));
-        } else if (a.is_fvec() and b.is_prim_num()) {
-            const vec_a: *FloatVector = @ptrCast(@alignCast(a.as.obj));
-            const val_b = if (b.is_int()) @as(f64, @floatFromInt(b.as_int())) else b.as_num_double();
-            const res = vec_a.scale(val_b);
-            push(Value.init_obj(@ptrCast(res)));
-        } else if (a.is_prim_num() and b.is_fvec()) {
-            const val_a = if (a.is_int()) @as(f64, @floatFromInt(a.as_int())) else a.as_num_double();
-            const vec_b: *FloatVector = @ptrCast(@alignCast(b.as.obj));
-            const res = vec_b.scale(val_a);
-            push(Value.init_obj(@ptrCast(res)));
-        } else {
-            runtimeError("Operands must be numbers or vectors/matrices.", .{});
-            return .INTERPRET_RUNTIME_ERROR;
-        }
-        return .INTERPRET_OK;
-    }
-
-    if (!peek(0).is_prim_num() or !peek(1).is_prim_num()) {
-        runtimeError("Operands must be numbers.", .{});
         return .INTERPRET_RUNTIME_ERROR;
-    }
-    if (peek(0).is_double() or peek(1).is_double()) {
-        const b = pop().as_num_double();
-        const a = pop().as_num_double();
-        push(Value.init_double(a * b));
-    } else {
-        const b = pop().as_int();
-        const a = pop().as_int();
-        push(Value.init_int(a * b));
-    }
+    };
+    push(res);
     return .INTERPRET_OK;
 }
 
 fn opDivide() InterpretResult {
-    if (peek(0).is_complex() or peek(1).is_complex()) {
-        const b = pop();
-        const a = pop();
+    const b = pop();
+    const a = pop();
 
-        const ca = if (a.is_complex()) a.as_complex() else Complex{ .r = if (a.is_int()) @floatFromInt(a.as_int()) else a.as_num_double(), .i = 0 };
-        const cb = if (b.is_complex()) b.as_complex() else Complex{ .r = if (b.is_int()) @floatFromInt(b.as_int()) else b.as_num_double(), .i = 0 };
-
-        // (a + bi) / (c + di) = ((ac + bd) / (c^2 + d^2)) + ((bc - ad) / (c^2 + d^2))i
-        const denom = cb.r * cb.r + cb.i * cb.i;
-        if (denom == 0) {
-            runtimeError("Division by zero.", .{});
-            return .INTERPRET_RUNTIME_ERROR;
+    const res = performArithmetic(.Div, a, b) catch |err| {
+        switch (err) {
+            error.DivisionByZero => runtimeError("Division by zero.", .{}),
+            error.TypeMismatch => runtimeError("Operands must be numbers or vectors.", .{}),
         }
-
-        push(Value.init_complex(Complex{
-            .r = (ca.r * cb.r + ca.i * cb.i) / denom,
-            .i = (ca.i * cb.r - ca.r * cb.i) / denom,
-        }));
-        return .INTERPRET_OK;
-    }
-
-    if (peek(0).is_fvec() or peek(1).is_fvec()) {
-        const b = pop();
-        const a = pop();
-
-        if (a.is_fvec() and b.is_fvec()) {
-            const vec_a: *FloatVector = @ptrCast(@alignCast(a.as.obj));
-            const vec_b: *FloatVector = @ptrCast(@alignCast(b.as.obj));
-            const res = vec_a.div(vec_b);
-            push(Value.init_obj(@ptrCast(res)));
-        } else if (a.is_fvec() and b.is_prim_num()) {
-            const vec_a: *FloatVector = @ptrCast(@alignCast(a.as.obj));
-            const val_b = if (b.is_int()) @as(f64, @floatFromInt(b.as_int())) else b.as_num_double();
-            const res = vec_a.single_div(val_b);
-            push(Value.init_obj(@ptrCast(res)));
-        } else if (a.is_prim_num() and b.is_fvec()) {
-            // Scalar / Vector -> Vector (element-wise: scalar / element)
-            // We need to implement this.
-            // Let's create a new vector where each element is scalar / vec[i]
-            // Since we don't have a direct method, we can iterate.
-            // But we can't easily iterate here without exposing internals or adding a method.
-            // However, we can use map-like behavior if available, or just loop manually.
-            // FloatVector has `data` field which is a slice.
-            const val_a = if (a.is_int()) @as(f64, @floatFromInt(a.as_int())) else a.as_num_double();
-            const vec_b: *FloatVector = @ptrCast(@alignCast(b.as.obj));
-
-            const res = FloatVector.init(vec_b.count);
-            res.count = vec_b.count;
-            var i: usize = 0;
-            while (i < vec_b.count) : (i += 1) {
-                res.data[i] = val_a / vec_b.data[i];
-            }
-            push(Value.init_obj(@ptrCast(res)));
-        } else {
-            runtimeError("Operands must be numbers or vectors.", .{});
-            return .INTERPRET_RUNTIME_ERROR;
-        }
-        return .INTERPRET_OK;
-    }
-
-    if (!peek(0).is_prim_num() or !peek(1).is_prim_num()) {
-        runtimeError("Operands must be numbers.", .{});
         return .INTERPRET_RUNTIME_ERROR;
-    }
-    const b = pop().as_num_double();
-    const a = pop().as_num_double();
-    push(Value.init_double(a / b));
+    };
+    push(res);
     return .INTERPRET_OK;
 }
 
@@ -1292,13 +1586,264 @@ fn opModulo() InterpretResult {
 }
 
 fn opExponent() InterpretResult {
-    if (!peek(0).is_prim_num() or !peek(1).is_prim_num()) {
-        runtimeError("Operands must be numbers.", .{});
+    const b = peek(0);
+    const a = peek(1);
+    
+    // Try symbolic arithmetic first
+    const result = performArithmetic(.Pow, a, b) catch |err| {
+        if (err == error.TypeMismatch) {
+            // Fall back to numeric exponentiation
+            if (!a.is_prim_num() or !b.is_prim_num()) {
+                runtimeError("Operands must be numbers.", .{});
+                return .INTERPRET_RUNTIME_ERROR;
+            }
+            const b_val = pop().as_num_double();
+            const a_val = pop().as_num_double();
+            push(Value.init_double(pow(a_val, b_val)));
+            return .INTERPRET_OK;
+        }
+        runtimeError("Runtime error in exponentiation.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+    
+    // Pop the operands and push the result
+    _ = pop(); // b
+    _ = pop(); // a
+    push(result);
+    return .INTERPRET_OK;
+}
+
+fn opBand() InterpretResult {
+    if (!peek(0).is_int() or !peek(1).is_int()) {
+        runtimeError("Bitwise AND requires integer operands.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
-    const b = pop().as_num_double();
-    const a = pop().as_num_double();
-    push(Value.init_double(pow(a, b)));
+    const b = pop().as.num_int;
+    const a = pop().as.num_int;
+    push(Value.init_int(a & b));
+    return .INTERPRET_OK;
+}
+
+fn opBor() InterpretResult {
+    if (!peek(0).is_int() or !peek(1).is_int()) {
+        runtimeError("Bitwise OR requires integer operands.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+    const b = pop().as.num_int;
+    const a = pop().as.num_int;
+    push(Value.init_int(a | b));
+    return .INTERPRET_OK;
+}
+
+fn opBxor() InterpretResult {
+    if (!peek(0).is_int() or !peek(1).is_int()) {
+        runtimeError("Bitwise XOR requires integer operands.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+    const b = pop().as.num_int;
+    const a = pop().as.num_int;
+    push(Value.init_int(a ^ b));
+    return .INTERPRET_OK;
+}
+
+fn opBnot() InterpretResult {
+    if (!peek(0).is_int()) {
+        runtimeError("Bitwise NOT requires an integer operand.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+    const a = pop().as.num_int;
+    push(Value.init_int(~a));
+    return .INTERPRET_OK;
+}
+
+fn opShl() InterpretResult {
+    if (!peek(0).is_int() or !peek(1).is_int()) {
+        runtimeError("Bit shift requires integer operands.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+    const b = pop().as.num_int;
+    const a = pop().as.num_int;
+    if (b < 0 or b >= 32) {
+        runtimeError("Shift amount must be between 0 and 31.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+    push(Value.init_int(a << @intCast(b)));
+    return .INTERPRET_OK;
+}
+
+fn opShr() InterpretResult {
+    if (!peek(0).is_int() or !peek(1).is_int()) {
+        runtimeError("Bit shift requires integer operands.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+    const b = pop().as.num_int;
+    const a = pop().as.num_int;
+    if (b < 0 or b >= 32) {
+        runtimeError("Shift amount must be between 0 and 31.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+    push(Value.init_int(a >> @intCast(b)));
+    return .INTERPRET_OK;
+}
+
+fn opElementWiseMultiply() InterpretResult {
+    const b = pop();
+    const a = pop();
+
+    // Both operands must be matrices
+    if ((!a.is_obj() or !object_h.isObjType(a, .OBJ_MATRIX)) or
+        (!b.is_obj() or !object_h.isObjType(b, .OBJ_MATRIX)))
+    {
+        runtimeError("Element-wise multiplication (.* ) requires matrix operands.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const matrixA: *object_h.Matrix = @ptrCast(@alignCast(a.as.obj));
+    const matrixB: *object_h.Matrix = @ptrCast(@alignCast(b.as.obj));
+
+    // Dimensions must match
+    if (matrixA.rows != matrixB.rows or matrixA.cols != matrixB.cols) {
+        runtimeError("Element-wise multiplication requires matrices of the same dimensions.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    // Create result matrix
+    const result = object_h.Matrix.init(matrixA.rows, matrixA.cols);
+    for (0..matrixA.rows * matrixA.cols) |i| {
+        result.data[i] = matrixA.data[i] * matrixB.data[i];
+    }
+
+    push(Value.init_obj(@ptrCast(result)));
+    return .INTERPRET_OK;
+}
+
+fn opElementWiseDivide() InterpretResult {
+    const b = pop();
+    const a = pop();
+
+    // Both operands must be matrices
+    if ((!a.is_obj() or !object_h.isObjType(a, .OBJ_MATRIX)) or
+        (!b.is_obj() or !object_h.isObjType(b, .OBJ_MATRIX)))
+    {
+        runtimeError("Element-wise division (./ ) requires matrix operands.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const matrixA: *object_h.Matrix = @ptrCast(@alignCast(a.as.obj));
+    const matrixB: *object_h.Matrix = @ptrCast(@alignCast(b.as.obj));
+
+    // Dimensions must match
+    if (matrixA.rows != matrixB.rows or matrixA.cols != matrixB.cols) {
+        runtimeError("Element-wise division requires matrices of the same dimensions.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    // Create result matrix
+    const result = object_h.Matrix.init(matrixA.rows, matrixA.cols);
+    for (0..matrixA.rows * matrixA.cols) |i| {
+        if (matrixB.data[i] == 0.0) {
+            runtimeError("Division by zero in element-wise division.", .{});
+            return .INTERPRET_RUNTIME_ERROR;
+        }
+        result.data[i] = matrixA.data[i] / matrixB.data[i];
+    }
+
+    push(Value.init_obj(@ptrCast(result)));
+    return .INTERPRET_OK;
+}
+
+fn opElementWisePower() InterpretResult {
+    const b = pop();
+    const a = pop();
+
+    // Both operands must be matrices
+    if ((!a.is_obj() or !object_h.isObjType(a, .OBJ_MATRIX)) or
+        (!b.is_obj() or !object_h.isObjType(b, .OBJ_MATRIX)))
+    {
+        runtimeError("Element-wise power (.^ ) requires matrix operands.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const matrixA: *object_h.Matrix = @ptrCast(@alignCast(a.as.obj));
+    const matrixB: *object_h.Matrix = @ptrCast(@alignCast(b.as.obj));
+
+    // Dimensions must match
+    if (matrixA.rows != matrixB.rows or matrixA.cols != matrixB.cols) {
+        runtimeError("Element-wise power requires matrices of the same dimensions.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    // Create result matrix
+    const result = object_h.Matrix.init(matrixA.rows, matrixA.cols);
+    for (0..matrixA.rows * matrixA.cols) |i| {
+        result.data[i] = pow(matrixA.data[i], matrixB.data[i]);
+    }
+
+    push(Value.init_obj(@ptrCast(result)));
+    return .INTERPRET_OK;
+}
+
+fn opMatrixSlice() InterpretResult {
+    const col_end = pop();
+    const col_start = pop();
+    const row_end = pop();
+    const row_start = pop();
+    const target = pop();
+
+    // Target must be a matrix
+    if (!target.is_obj() or !object_h.isObjType(target, .OBJ_MATRIX)) {
+        runtimeError("Matrix slicing requires a matrix operand.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const matrix: *object_h.Matrix = @ptrCast(@alignCast(target.as.obj));
+
+    // Validate all indices are integers
+    if (!row_start.is_int() or !row_end.is_int() or !col_start.is_int() or !col_end.is_int()) {
+        runtimeError("Matrix slice indices must be integers.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    // Convert to i32 and handle negative indices
+    var r_start = row_start.as_int();
+    var r_end = row_end.as_int();
+    var c_start = col_start.as_int();
+    var c_end = col_end.as_int();
+
+    // Handle negative indices (from end)
+    if (r_start < 0) r_start += @intCast(matrix.rows);
+    if (r_end < 0) r_end += @intCast(matrix.rows);
+    if (c_start < 0) c_start += @intCast(matrix.cols);
+    if (c_end < 0) c_end += @intCast(matrix.cols);
+
+    // Validate bounds
+    if (r_start < 0 or r_end > @as(i32, @intCast(matrix.rows)) or r_start >= r_end) {
+        runtimeError("Invalid matrix row slice indices.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+    if (c_start < 0 or c_end > @as(i32, @intCast(matrix.cols)) or c_start >= c_end) {
+        runtimeError("Invalid matrix column slice indices.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    // Create result matrix with sliced dimensions
+    const num_rows = @as(usize, @intCast(r_end - r_start));
+    const num_cols = @as(usize, @intCast(c_end - c_start));
+    const result = object_h.Matrix.init(num_rows, num_cols);
+
+    // Copy data from source matrix to result matrix
+    // Matrix is in column-major order: data[col * rows + row]
+    for (0..num_cols) |col| {
+        for (0..num_rows) |row| {
+            const src_row = @as(usize, @intCast(r_start)) + row;
+            const src_col = @as(usize, @intCast(c_start)) + col;
+            const src_idx = src_col * matrix.rows + src_row;
+            const dst_idx = col * num_rows + row;
+            result.data[dst_idx] = matrix.data[src_idx];
+        }
+    }
+
+    push(Value.init_obj(@ptrCast(result)));
     return .INTERPRET_OK;
 }
 
@@ -1349,6 +1894,45 @@ fn opLoop() InterpretResult {
     return .INTERPRET_OK;
 }
 
+fn opGetGlobalSlot() InterpretResult {
+    const frame = vm.currentFrame.?;
+    var slot: u32 = frame.ip[0];
+    frame.ip += 1;
+    if (slot > 127) {
+        // 2-byte encoding for slots > 127
+        slot = ((slot & 0x7F) << 8) | frame.ip[0];
+        frame.ip += 1;
+    }
+    push(vm.globalValues[slot]);
+    return .INTERPRET_OK;
+}
+
+fn opSetGlobalSlot() InterpretResult {
+    const frame = vm.currentFrame.?;
+    var slot: u32 = frame.ip[0];
+    frame.ip += 1;
+    if (slot > 127) {
+        // 2-byte encoding for slots > 127
+        slot = ((slot & 0x7F) << 8) | frame.ip[0];
+        frame.ip += 1;
+    }
+    vm.globalValues[slot] = pop();
+    return .INTERPRET_OK;
+}
+
+fn opSetGlobalSlotKeep() InterpretResult {
+    const frame = vm.currentFrame.?;
+    var slot: u32 = frame.ip[0];
+    frame.ip += 1;
+    if (slot > 127) {
+        // 2-byte encoding for slots > 127
+        slot = ((slot & 0x7F) << 8) | frame.ip[0];
+        frame.ip += 1;
+    }
+    vm.globalValues[slot] = peek(0);
+    return .INTERPRET_OK;
+}
+
 fn opCall() InterpretResult {
     const frame = vm.currentFrame.?;
     const argCount = frame.ip[0];
@@ -1358,6 +1942,56 @@ fn opCall() InterpretResult {
     }
     vm.currentFrame = &vm.frames[@intCast(vm.frameCount - 1)];
     return .INTERPRET_OK;
+}
+
+fn opTailCall() InterpretResult {
+    const frame = vm.currentFrame.?;
+    const argCount = frame.ip[0];
+    frame.ip += 1;
+
+    const callee = peek(argCount);
+
+    // For tail calls, we reuse the current frame instead of creating a new one
+    if (callee.type == .VAL_OBJ and callee.as.obj.?.type == .OBJ_CLOSURE) {
+        const closure: *ObjClosure = @ptrCast(@alignCast(callee.as.obj));
+
+        // Check arity
+        if (argCount != closure.function.arity) {
+            runtimeError("Expected {d} arguments but got {d}.", .{ closure.function.arity, argCount });
+            return .INTERPRET_RUNTIME_ERROR;
+        }
+
+        // Close upvalues from the current frame
+        closeUpvalues(@ptrCast(&frame.slots[0]));
+
+        // Copy arguments to the beginning of the current frame's slot area
+        // The callee function is at stack position [stackTop - argCount - 1]
+        // Arguments are at positions [stackTop - argCount] through [stackTop - 1]
+        const stackBase = @intFromPtr(&vm.stack[0]);
+        const currentSlots = @intFromPtr(frame.slots);
+        const slotsOffset = (currentSlots - stackBase) / @sizeOf(Value);
+
+        // Move arguments to the start of the current frame
+        for (0..@intCast(argCount + 1)) |i| {
+            vm.stack[slotsOffset + i] = vm.stack[vm.stackTop - @as(usize, @intCast(argCount + 1)) + i];
+        }
+
+        // Update stack top to reflect the new argument layout
+        vm.stackTop = slotsOffset + @as(usize, @intCast(argCount + 1));
+
+        // Replace the current frame's closure and reset IP
+        frame.closure = closure;
+        frame.ip = closure.function.chunk.code.?;
+
+        return .INTERPRET_OK;
+    } else {
+        // For non-closure callees, fall back to regular call
+        if (!callValue(callee, argCount)) {
+            return .INTERPRET_RUNTIME_ERROR;
+        }
+        vm.currentFrame = &vm.frames[@intCast(vm.frameCount - 1)];
+        return .INTERPRET_OK;
+    }
 }
 
 fn opInvoke() InterpretResult {
@@ -1584,11 +2218,24 @@ fn opGetIndex() InterpretResult {
             },
             .OBJ_HASH_TABLE => {
                 const table: *object_h.ObjHashTable = @ptrCast(@alignCast(target.as.obj));
-                if (!index.is_string()) {
-                    runtimeError("Hash table key must be a string.", .{});
+
+                var key_str: *object_h.ObjString = undefined;
+                if (index.is_string()) {
+                    key_str = index.as_string();
+                } else if (index.is_int()) {
+                    // Convert integer index to string for JSON array-like behavior
+                    var index_buf: [16]u8 = undefined;
+                    const index_str_slice = std.fmt.bufPrint(&index_buf, "{d}", .{index.as_int()}) catch {
+                        runtimeError("Failed to convert index to string.", .{});
+                        return .INTERPRET_RUNTIME_ERROR;
+                    };
+                    key_str = object_h.copyString(index_str_slice.ptr, index_str_slice.len);
+                } else {
+                    runtimeError("Hash table key must be a string or integer.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
-                if (table.get(index.as_string())) |val| {
+
+                if (table.get(key_str)) |val| {
                     push(val);
                 } else {
                     push(Value.init_nil());
@@ -1794,11 +2441,24 @@ fn opSetIndex() InterpretResult {
             },
             .OBJ_HASH_TABLE => {
                 const table: *object_h.ObjHashTable = @ptrCast(@alignCast(target.as.obj));
-                if (!index.is_string()) {
-                    runtimeError("Hash table key must be a string.", .{});
+
+                var key_str: *object_h.ObjString = undefined;
+                if (index.is_string()) {
+                    key_str = index.as_string();
+                } else if (index.is_int()) {
+                    // Convert integer index to string for JSON array-like behavior
+                    var index_buf: [16]u8 = undefined;
+                    const index_str_slice = std.fmt.bufPrint(&index_buf, "{d}", .{index.as_int()}) catch {
+                        runtimeError("Failed to convert index to string.", .{});
+                        return .INTERPRET_RUNTIME_ERROR;
+                    };
+                    key_str = object_h.copyString(index_str_slice.ptr, index_str_slice.len);
+                } else {
+                    runtimeError("Hash table key must be a string or integer.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
-                _ = table.put(index.as_string(), value);
+
+                _ = table.put(key_str, value);
                 push(value);
             },
             .OBJ_MATRIX_ROW => {
@@ -1965,11 +2625,376 @@ fn opUnknown() InterpretResult {
     return .INTERPRET_RUNTIME_ERROR;
 }
 
+// Import opcode handlers
+fn opImportModule() InterpretResult {
+    const frame = vm.currentFrame.?;
+    const name_constant = frame.ip[0];
+    frame.ip += 1;
+
+    // Validate constant index
+    if (name_constant >= frame.closure.function.chunk.constants.count) {
+        runtimeError("Invalid constant index for module name", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const name_value = frame.closure.function.chunk.constants.values[@intCast(name_constant)];
+
+    // Validate that the value is an object string
+    if (name_value.type != .VAL_OBJ) {
+        runtimeError("Module name must be a string", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const name_obj = name_value.as.obj;
+    if (!isObjType(name_value, .OBJ_STRING)) {
+        runtimeError("Module name must be a string", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const name_str = @as(*ObjString, @ptrCast(@alignCast(name_obj)));
+    const module_name = name_str.chars[0..@intCast(name_str.length)];
+
+    const registry = @import("module_registry.zig");
+
+    // Determine if it's a builtin or user module for snapshotting
+    const is_builtin = registry.isBuiltInModule(module_name);
+
+    // Use GPA for temporary snapshot structures
+    const allocator = mem_utils.getAllocator();
+
+    var snapshot: ?std.StringHashMap(void) = null;
+    if (!is_builtin) {
+        snapshot = snapshotGlobals(allocator) catch null;
+    }
+    defer if (snapshot) |*s| s.deinit();
+
+    registry.loadModule(module_name) catch {
+        runtimeError("Failed to load module '{s}'", .{module_name});
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+
+    // Create a module object and register it as a global
+    const module_obj = object_h.newModule(name_str);
+
+    var new_globals: ?std.StringHashMap(Value) = null;
+    if (snapshot) |s| {
+        new_globals = getGlobalsSince(allocator, s) catch null;
+    }
+    defer if (new_globals) |*ng| {
+        // Only free the map structure, not the values (they are in VM)
+        ng.deinit();
+    };
+
+    // Populate the module with its members (constants and functions)
+    registry.populateModuleMembers(module_obj, module_name, new_globals) catch {
+        runtimeError("Failed to populate module '{s}'", .{module_name});
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+
+    // Define the module as a global variable with the module name
+    const module_value = Value{
+        .type = .VAL_OBJ,
+        .as = .{ .obj = @ptrCast(@alignCast(module_obj)) },
+    };
+    _ = table_h.tableSetProtected(&vm.globals, name_str, module_value, true);
+
+    return .INTERPRET_OK;
+}
+
+fn opImportFile() InterpretResult {
+    const frame = vm.currentFrame.?;
+    const path_constant = frame.ip[0];
+    frame.ip += 1;
+
+    // Validate constant index
+    if (path_constant >= frame.closure.function.chunk.constants.count) {
+        runtimeError("Invalid constant index for file path", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const path_value = frame.closure.function.chunk.constants.values[@intCast(path_constant)];
+
+    // Validate that the value is an object string
+    if (path_value.type != .VAL_OBJ) {
+        runtimeError("File path must be a string", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const path_obj = path_value.as.obj;
+    if (!isObjType(path_value, .OBJ_STRING)) {
+        runtimeError("File path must be a string", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const path_str = @as(*ObjString, @ptrCast(@alignCast(path_obj)));
+    const file_path = path_str.chars[0..@intCast(path_str.length)];
+
+    // Get current function's source file to use as base for relative imports
+    const current_file_obj = frame.closure.function.source_file;
+    const base_path = if (current_file_obj) |obj| obj.chars[0..obj.length] else null;
+
+    const registry = @import("module_registry.zig");
+    registry.loadFileWithBase(file_path, base_path) catch {
+        runtimeError("Failed to load file '{s}'", .{file_path});
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+
+    return .INTERPRET_OK;
+}
+
+fn opImportFileAs() InterpretResult {
+    const frame = vm.currentFrame.?;
+    const path_constant = frame.ip[0];
+    const alias_constant = frame.ip[1];
+    frame.ip += 2;
+
+    // Validate constant indices
+    if (path_constant >= frame.closure.function.chunk.constants.count or
+        alias_constant >= frame.closure.function.chunk.constants.count)
+    {
+        runtimeError("Invalid constant index for file import", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const path_value = frame.closure.function.chunk.constants.values[@intCast(path_constant)];
+    const alias_value = frame.closure.function.chunk.constants.values[@intCast(alias_constant)];
+
+    // Validate path is a string
+    if (path_value.type != .VAL_OBJ or !isObjType(path_value, .OBJ_STRING)) {
+        runtimeError("File path must be a string", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    // Validate alias is a string
+    if (alias_value.type != .VAL_OBJ or !isObjType(alias_value, .OBJ_STRING)) {
+        runtimeError("Module alias must be a string", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const path_str = @as(*ObjString, @ptrCast(@alignCast(path_value.as.obj)));
+    const alias_str = @as(*ObjString, @ptrCast(@alignCast(alias_value.as.obj)));
+
+    const registry = @import("module_registry.zig");
+
+    // Create a module object and populate it with only public globals from the last import
+    const module_obj = object_h.newModule(path_str);
+
+    if (registry.last_import_globals) |globals| {
+        var iter = globals.iterator();
+        while (iter.next()) |entry| {
+            const name = entry.key_ptr.*;
+            const value = entry.value_ptr.*;
+
+            module_obj.setMember(name, value) catch {
+                runtimeError("Failed to populate module member '{s}'", .{name});
+                return .INTERPRET_RUNTIME_ERROR;
+            };
+        }
+    }
+
+    // Register the module under the alias name
+    const module_value = Value{
+        .type = .VAL_OBJ,
+        .as = .{ .obj = @ptrCast(@alignCast(module_obj)) },
+    };
+    _ = table_h.tableSetProtected(&vm.globals, alias_str, module_value, true);
+    const slot = getGlobalSlot(alias_str);
+    vm.globalValues[slot] = module_value;
+
+    return .INTERPRET_OK;
+}
+
+fn opFromImportFile() InterpretResult {
+    const frame = vm.currentFrame.?;
+    const path_constant = frame.ip[0];
+    const func_constant = frame.ip[1];
+    frame.ip += 2;
+
+    // Validate constant indices
+    if (path_constant >= frame.closure.function.chunk.constants.count or
+        func_constant >= frame.closure.function.chunk.constants.count)
+    {
+        runtimeError("Invalid constant index for import", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const path_value = frame.closure.function.chunk.constants.values[@intCast(path_constant)];
+    if (path_value.type != .VAL_OBJ or !isObjType(path_value, .OBJ_STRING)) {
+        runtimeError("File path must be a string", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const func_value = frame.closure.function.chunk.constants.values[@intCast(func_constant)];
+    if (func_value.type != .VAL_OBJ or !isObjType(func_value, .OBJ_STRING)) {
+        runtimeError("Function name must be a string", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const func_str = @as(*ObjString, @ptrCast(@alignCast(func_value.as.obj)));
+    const func_name = func_str.chars[0..@intCast(func_str.length)];
+
+    const registry = @import("module_registry.zig");
+
+    // Check if the requested name exists in the last imported symbols and is public
+    var found = false;
+    if (registry.last_import_globals) |globals| {
+        if (globals.get(func_name)) |_| {
+            found = true;
+            if (!isPublicGlobal(func_str)) {
+                const path_str = @as(*ObjString, @ptrCast(@alignCast(path_value.as.obj)));
+                const file_path = path_str.chars[0..@intCast(path_str.length)];
+                runtimeError("'{s}' is not a public export of '{s}'", .{ func_name, file_path });
+                return .INTERPRET_RUNTIME_ERROR;
+            }
+        }
+    }
+
+    if (!found) {
+        const path_str = @as(*ObjString, @ptrCast(@alignCast(path_value.as.obj)));
+        const file_path = path_str.chars[0..@intCast(path_str.length)];
+        runtimeError("'{s}' not found in '{s}'", .{ func_name, file_path });
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    return .INTERPRET_OK;
+}
+
+fn opImportSpecific() InterpretResult {
+    const frame = vm.currentFrame.?;
+    const module_constant = frame.ip[0];
+    const func_constant = frame.ip[1];
+    frame.ip += 2;
+
+    // Validate constant indices
+    if (module_constant >= frame.closure.function.chunk.constants.count or
+        func_constant >= frame.closure.function.chunk.constants.count)
+    {
+        runtimeError("Invalid constant index for import", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const module_value = frame.closure.function.chunk.constants.values[@intCast(module_constant)];
+
+    // Validate module name is a string
+    if (module_value.type != .VAL_OBJ or !isObjType(module_value, .OBJ_STRING)) {
+        runtimeError("Module name must be a string", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const module_obj = module_value.as.obj;
+    const module_str = @as(*ObjString, @ptrCast(@alignCast(module_obj)));
+    const module_name = module_str.chars[0..@intCast(module_str.length)];
+
+    const func_value = frame.closure.function.chunk.constants.values[@intCast(func_constant)];
+
+    // Validate function name is a string
+    if (func_value.type != .VAL_OBJ or !isObjType(func_value, .OBJ_STRING)) {
+        runtimeError("Function name must be a string", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const func_obj = func_value.as.obj;
+    const func_str = @as(*ObjString, @ptrCast(@alignCast(func_obj)));
+    const func_name = func_str.chars[0..@intCast(func_str.length)];
+
+    const registry = @import("module_registry.zig");
+    registry.loadSpecificFunction(module_name, func_name) catch {
+        runtimeError("Failed to import '{s}' from '{s}'", .{ func_name, module_name });
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+
+    return .INTERPRET_OK;
+}
+
+fn opImportModuleAs() InterpretResult {
+    const frame = vm.currentFrame.?;
+    const name_constant = frame.ip[0];
+    const alias_constant = frame.ip[1];
+    frame.ip += 2;
+
+    // Validate constant indices
+    if (name_constant >= frame.closure.function.chunk.constants.count or
+        alias_constant >= frame.closure.function.chunk.constants.count)
+    {
+        runtimeError("Invalid constant index for module import", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const name_value = frame.closure.function.chunk.constants.values[@intCast(name_constant)];
+    const alias_value = frame.closure.function.chunk.constants.values[@intCast(alias_constant)];
+
+    // Validate that both values are object strings
+    if (name_value.type != .VAL_OBJ or !isObjType(name_value, .OBJ_STRING)) {
+        runtimeError("Module name must be a string", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    if (alias_value.type != .VAL_OBJ or !isObjType(alias_value, .OBJ_STRING)) {
+        runtimeError("Module alias must be a string", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const name_str = @as(*ObjString, @ptrCast(@alignCast(name_value.as.obj)));
+    const alias_str = @as(*ObjString, @ptrCast(@alignCast(alias_value.as.obj)));
+    const module_name = name_str.chars[0..@intCast(name_str.length)];
+
+    const registry = @import("module_registry.zig");
+    registry.loadModule(module_name) catch {
+        runtimeError("Failed to load module '{s}'", .{module_name});
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+
+    // Create a module object and register it with the alias name
+    const module_obj = object_h.newModule(name_str);
+
+    // Populate the module with its members (constants and functions)
+    registry.populateModuleMembers(module_obj, module_name, null) catch {
+        runtimeError("Failed to populate module '{s}'", .{module_name});
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+
+    // Define the module as a global variable with the alias name
+    const module_value = Value{
+        .type = .VAL_OBJ,
+        .as = .{ .obj = @ptrCast(@alignCast(module_obj)) },
+    };
+    _ = table_h.tableSetProtected(&vm.globals, alias_str, module_value, true);
+    const slot = getGlobalSlot(alias_str);
+    vm.globalValues[slot] = module_value;
+
+    return .INTERPRET_OK;
+}
+
+fn opSymbol() InterpretResult {
+    const frame = vm.currentFrame.?;
+    const constant_index = frame.ip[0];
+    frame.ip += 1;
+    const constant = getConstant(frame, constant_index) orelse {
+        runtimeError("Invalid constant index.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+
+    if (constant.type != .VAL_OBJ or !isObjType(constant, .OBJ_STRING)) {
+        runtimeError("Symbol name must be a string.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const symbol_obj = object_h.newSymbol(constant.as_string());
+    push(Value{ .type = .VAL_OBJ, .as = .{ .obj = @ptrCast(@alignCast(symbol_obj)) } });
+    return .INTERPRET_OK;
+}
+
 const jumpTable = blk: {
     var table: [256]OpHandler = undefined;
     for (0..256) |i| {
         table[i] = opUnknown;
     }
+    // Visibility opcodes (94-97)
+    table[@intFromEnum(OpCode.OP_DEFINE_PUBLIC_GLOBAL)] = opDefinePublicGlobal;
+    table[@intFromEnum(OpCode.OP_DEFINE_PUBLIC_CONST_GLOBAL)] = opDefinePublicConstGlobal;
+    table[@intFromEnum(OpCode.OP_IMPORT_FILE_AS)] = opImportFileAs;
+    table[@intFromEnum(OpCode.OP_FROM_IMPORT_FILE)] = opFromImportFile;
+
     table[@intFromEnum(OpCode.OP_CONSTANT)] = opConstant;
     table[@intFromEnum(OpCode.OP_NIL)] = opNil;
     table[@intFromEnum(OpCode.OP_TRUE)] = opTrue;
@@ -1996,6 +3021,12 @@ const jumpTable = blk: {
     table[@intFromEnum(OpCode.OP_DIVIDE)] = opDivide;
     table[@intFromEnum(OpCode.OP_MODULO)] = opModulo;
     table[@intFromEnum(OpCode.OP_EXPONENT)] = opExponent;
+    table[@intFromEnum(OpCode.OP_BAND)] = opBand;
+    table[@intFromEnum(OpCode.OP_BOR)] = opBor;
+    table[@intFromEnum(OpCode.OP_BXOR)] = opBxor;
+    table[@intFromEnum(OpCode.OP_BNOT)] = opBnot;
+    table[@intFromEnum(OpCode.OP_SHL)] = opShl;
+    table[@intFromEnum(OpCode.OP_SHR)] = opShr;
     table[@intFromEnum(OpCode.OP_NOT)] = opNot;
     table[@intFromEnum(OpCode.OP_NEGATE)] = opNegate;
     table[@intFromEnum(OpCode.OP_PRINT)] = opPrint;
@@ -2003,6 +3034,7 @@ const jumpTable = blk: {
     table[@intFromEnum(OpCode.OP_JUMP_IF_FALSE)] = opJumpIfFalse;
     table[@intFromEnum(OpCode.OP_LOOP)] = opLoop;
     table[@intFromEnum(OpCode.OP_CALL)] = opCall;
+    table[@intFromEnum(OpCode.OP_TAIL_CALL)] = opTailCall;
     table[@intFromEnum(OpCode.OP_INVOKE)] = opInvoke;
     table[@intFromEnum(OpCode.OP_SUPER_INVOKE)] = opSuperInvoke;
     table[@intFromEnum(OpCode.OP_CLOSURE)] = opClosure;
@@ -2031,6 +3063,23 @@ const jumpTable = blk: {
     table[@intFromEnum(OpCode.OP_FVECTOR)] = opFVector;
     table[@intFromEnum(OpCode.OP_MATRIX)] = opMatrix;
     table[@intFromEnum(OpCode.OP_GET_MATRIX_FLAT)] = opGetMatrixFlat;
+
+    table[@intFromEnum(OpCode.OP_SYMBOL)] = opSymbol;
+
+    // Import opcodes
+    table[@intFromEnum(OpCode.OP_IMPORT_MODULE)] = opImportModule;
+    table[@intFromEnum(OpCode.OP_IMPORT_FILE)] = opImportFile;
+    table[@intFromEnum(OpCode.OP_IMPORT_SPECIFIC)] = opImportSpecific;
+    table[@intFromEnum(OpCode.OP_IMPORT_MODULE_AS)] = opImportModuleAs;
+    table[@intFromEnum(OpCode.OP_GET_MODULE_MEMBER)] = opGetModuleMember;
+
+    table[@intFromEnum(OpCode.OP_GET_GLOBAL_SLOT)] = opGetGlobalSlot;
+    table[@intFromEnum(OpCode.OP_SET_GLOBAL_SLOT)] = opSetGlobalSlot;
+    table[@intFromEnum(OpCode.OP_SET_GLOBAL_SLOT_KEEP)] = opSetGlobalSlotKeep;
+    table[@intFromEnum(OpCode.OP_ELEMENT_WISE_MULTIPLY)] = opElementWiseMultiply;
+    table[@intFromEnum(OpCode.OP_ELEMENT_WISE_DIVIDE)] = opElementWiseDivide;
+    table[@intFromEnum(OpCode.OP_ELEMENT_WISE_POWER)] = opElementWisePower;
+    table[@intFromEnum(OpCode.OP_MATRIX_SLICE)] = opMatrixSlice;
 
     break :blk table;
 };
@@ -2069,19 +3118,25 @@ pub fn run() InterpretResult {
     while (true) {
         const frame = vm.currentFrame.?;
         if (debug_opts.trace_exec) {
-            std.debug.print("          ", .{});
+            print("          ", .{});
             var i: usize = 0;
             while (i < vm.stackTop) : (i += 1) {
-                std.debug.print("[ ", .{});
+                print("[ ", .{});
                 printValue(vm.stack[i]);
-                std.debug.print(" ]", .{});
+                print(" ]", .{});
             }
-            std.debug.print("\n", .{});
+            print("\n", .{});
             const offset = @intFromPtr(frame.ip) - @intFromPtr(frame.closure.function.chunk.code);
             _ = debug_h.disassembleInstruction(&frame.closure.function.chunk, @intCast(offset));
         }
         const instruction = frame.ip[0];
         frame.ip += 1;
+
+        // Instrumentation for optimization analysis
+        const vm_trace = @import("vm_trace.zig");
+        if (vm_trace.isEnabled()) {
+            vm_trace.recordQuick(instruction, vm.stackTop);
+        }
 
         const result = jumpTable[instruction]();
         if (result != .INTERPRET_OK) {
@@ -2089,6 +3144,36 @@ pub fn run() InterpretResult {
             return result;
         }
     }
+}
+
+/// Execute bytecode until the frame count returns to target_depth
+pub fn runUntil(target_depth: i32) InterpretResult {
+    // Ensure currentFrame is up to date
+    if (vm.frameCount > 0) {
+        vm.currentFrame = &vm.frames[@intCast(vm.frameCount - 1)];
+    }
+
+    while (vm.frameCount > target_depth) {
+        const frame = vm.currentFrame.?;
+        const instruction = frame.ip[0];
+        frame.ip += 1;
+
+        // Instrumentation for optimization analysis
+        const vm_trace = @import("vm_trace.zig");
+        if (vm_trace.isEnabled()) {
+            vm_trace.recordQuick(instruction, vm.stackTop);
+        }
+
+        const result = jumpTable[instruction]();
+        if (result != .INTERPRET_OK) {
+            if (result == .INTERPRET_FINISHED) {
+                if (vm.frameCount <= target_depth) return .INTERPRET_OK;
+                continue; // Should not happen if target_depth >= 0
+            }
+            return result;
+        }
+    }
+    return .INTERPRET_OK;
 }
 
 inline fn peek(distance: u32) Value {

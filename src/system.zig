@@ -2,16 +2,17 @@ const std = @import("std");
 const fs = std.fs;
 const mem = std.mem;
 
-const conv = @import("conv.zig");
 const mem_utils = @import("mem_utils.zig");
 const SimpleLineEditor = @import("simple_line.zig").SimpleLineEditor;
 const syntax = @import("syntax_min.zig");
 const vm_h = @import("vm.zig");
 
-const MAJOR: u8 = 0;
-const MINOR: u8 = 10;
-const PATCH: u8 = 0;
-const CODENAME: []const u8 = "Echo";
+pub var global_io: std.Io = undefined;
+
+pub const MAJOR: u8 = 0;
+pub const MINOR: u8 = 11;
+pub const PATCH: u8 = 0;
+const CODENAME: []const u8 = "Dusk";
 
 pub inline fn version() void {
     std.debug.print("MufiZ v{d}.{d}.{d} ({s} Release)\n", .{ MAJOR, MINOR, PATCH, CODENAME });
@@ -124,6 +125,10 @@ pub fn repl() !void {
     var statement_buffer = std.ArrayList(u8).initCapacity(allocator, 0) catch unreachable;
     defer statement_buffer.deinit(allocator);
 
+    // Accumulate all source code for proper variable persistence
+    var accumulated_source = std.ArrayList(u8).initCapacity(allocator, 0) catch unreachable;
+    defer accumulated_source.deinit(allocator);
+
     while (true) {
         // Determine the prompt based on whether we're in a multi-line statement
         const prompt = if (statement_buffer.items.len == 0) "(mufi) » " else "   │ ";
@@ -151,7 +156,7 @@ pub fn repl() !void {
             } else {
                 // Empty line in multi-line mode might indicate completion
                 if (isStatementComplete(statement_buffer.items)) {
-                    try executeStatement(&statement_buffer, &line_editor, allocator);
+                    try executeStatement(&statement_buffer, &line_editor, allocator, &accumulated_source);
                     continue;
                 }
             }
@@ -170,7 +175,7 @@ pub fn repl() !void {
 
         // Check if the statement is complete
         if (isStatementComplete(statement_buffer.items)) {
-            try executeStatement(&statement_buffer, &line_editor, allocator);
+            try executeStatement(&statement_buffer, &line_editor, allocator, &accumulated_source);
         }
         // If statement is not complete, continue reading more lines
     }
@@ -185,8 +190,9 @@ pub const InterpreterError = error{
 };
 
 pub const Runner = struct {
-    main: []u8 = &.{},
-    link: ?[]u8 = null,
+    main: ?[:0]u8 = null,
+    main_path: []const u8 = "script",
+    link: ?[:0]u8 = null,
     allocator: std.mem.Allocator,
 
     const max_bytes: usize = @intCast(std.math.maxInt(u16));
@@ -197,65 +203,72 @@ pub const Runner = struct {
     }
 
     pub fn deinit(self: *Self) void {
-        self.allocator.free(self.main);
+        if (self.main) |source| {
+            self.allocator.free(source);
+            self.main = null;
+        }
         if (self.link) |l| {
             self.allocator.free(l);
             self.link = null;
         }
     }
 
-    fn read_file(self: *Self, path: []u8) ![]u8 {
-        return try std.fs.cwd().readFileAlloc(self.allocator, path, max_bytes);
+    fn read_file(self: *Self, path: []const u8) ![:0]u8 {
+        return std.Io.Dir.cwd().readFileAllocOptions(global_io, path, self.allocator, .limited(max_bytes), .of(u8), 0);
     }
 
-    fn run(str: []u8) InterpreterError!void {
-        const result = vm_h.interpret(conv.cstr(str));
+    fn run(source: [:0]const u8) InterpreterError!void {
+        const result = vm_h.interpret(source.ptr);
         if (result == .INTERPRET_COMPILE_ERROR) return InterpreterError.CompileError;
         if (result == .INTERPRET_RUNTIME_ERROR) return InterpreterError.RuntimeError;
     }
 
     pub fn setMain(self: *Self, main: []u8) !void {
-        self.main = try self.read_file(main);
+        const source = try self.read_file(main);
+        if (self.main) |previous| self.allocator.free(previous);
+        self.main = source;
+        self.main_path = main;
     }
 
     pub fn setLink(self: *Self, link: []u8) !void {
-        self.link = try self.read_file(link);
-    }
-
-    fn linkSize(self: Self) usize {
-        return self.link.?.len;
-    }
-
-    fn mainSize(self: Self) usize {
-        return self.main.len;
+        const source = try self.read_file(link);
+        if (self.link) |previous| self.allocator.free(previous);
+        self.link = source;
     }
 
     pub fn runFile(self: Self) !void {
-        if (self.link) |l| {
-            var str = try self.allocator.alloc(u8, self.mainSize() + self.linkSize());
-            defer self.allocator.free(str);
-            @memcpy(str[0..l.len], l[0..]);
-            @memcpy(str[l.len..], self.main[0..]);
-            try run(str);
+        // Set the source file path for error reporting
+        vm_h.setSourceFile(self.main_path);
+
+        const main: [:0]const u8 = self.main orelse "";
+        if (self.link) |link| {
+            const source = try self.allocator.allocSentinel(u8, link.len + main.len, 0);
+            defer self.allocator.free(source);
+            @memcpy(source[0..link.len], link);
+            @memcpy(source[link.len..], main);
+            try run(source);
         } else {
-            try run(self.main);
+            try run(main);
         }
     }
 };
 
 // Helper function to execute a complete statement
-fn executeStatement(statement_buffer: *std.ArrayList(u8), line_editor: *SimpleLineEditor, allocator: std.mem.Allocator) !void {
+fn executeStatement(statement_buffer: *std.ArrayList(u8), line_editor: *SimpleLineEditor, allocator: std.mem.Allocator, accumulated_source: *std.ArrayList(u8)) !void {
     if (statement_buffer.items.len == 0) return;
 
-    // Create a null-terminated buffer for the interpreter
-    var exec_buffer = try allocator.alloc(u8, statement_buffer.items.len + 1);
-    defer allocator.free(exec_buffer);
+    // Add newline separator if there's already accumulated code
+    if (accumulated_source.items.len > 0) {
+        try accumulated_source.append(allocator, '\n');
+    }
 
-    @memcpy(exec_buffer[0..statement_buffer.items.len], statement_buffer.items);
-    exec_buffer[statement_buffer.items.len] = 0; // null terminate
+    // Append the current statement to accumulated source
+    try accumulated_source.appendSlice(allocator, statement_buffer.items);
 
-    // Execute the complete statement
-    const result = vm_h.interpret(conv.cstr(exec_buffer[0..statement_buffer.items.len]));
+    const source = try allocator.dupeSentinel(u8, accumulated_source.items, 0);
+    defer allocator.free(source);
+
+    const result = vm_h.interpret(source.ptr);
 
     // Provide feedback based on result
     switch (result) {
@@ -264,6 +277,15 @@ fn executeStatement(statement_buffer: *std.ArrayList(u8), line_editor: *SimpleLi
         },
         .INTERPRET_COMPILE_ERROR => {
             std.debug.print("💥 Compilation error - check your syntax\n", .{});
+            // Remove the failed statement from accumulated source
+            for (0..statement_buffer.items.len) |_| {
+                if (accumulated_source.items.len > 0) {
+                    accumulated_source.shrinkRetainingCapacity(accumulated_source.items.len - 1);
+                }
+            }
+            if (accumulated_source.items.len > 0) {
+                accumulated_source.shrinkRetainingCapacity(accumulated_source.items.len - 1); // Remove separator newline too
+            }
         },
         .INTERPRET_RUNTIME_ERROR => {
             std.debug.print("🚨 Runtime error - check your logic\n", .{});
@@ -282,58 +304,49 @@ fn replSimple() !void {
     // Ensure VM is in REPL mode
     vm_h.setReplMode(true);
 
-    std.debug.print("\n🔧 Simple REPL Mode\n", .{});
-    std.debug.print("═══════════════════\n", .{});
+    std.debug.print("\n🔧 REPL Mode (not yet ported to Zig 0.16)\n", .{});
+    std.debug.print("═══════════════════════════════════════════\n", .{});
     version();
-    std.debug.print("Enter commands (type 'exit' to quit)\n\n", .{});
+    std.debug.print("REPL functionality requires updating the Io API\n", .{});
+    std.debug.print("Please use the compile command instead\n\n", .{});
+}
 
-    const stdin = std.fs.File.stdin();
-    var buffer: [2048]u8 = undefined;
+pub fn format(file_path: []const u8) !void {
+    const allocator = mem_utils.getAllocator();
 
-    while (true) {
-        std.debug.print("mufi> ", .{});
+    // Read the file
+    const source = try std.Io.Dir.cwd().readFileAlloc(global_io, file_path, allocator, std.Io.Limit.limited(std.math.maxInt(u16)));
 
-        // Read input character by character like stdlib/io.zig does
-        var pos: usize = 0;
-        while (pos < buffer.len - 1) {
-            var byte_buffer: [1]u8 = undefined;
-            const amt = stdin.read(byte_buffer[0..]) catch break;
+    defer allocator.free(source);
 
-            if (amt == 0) break; // EOF
+    // Initialize formatter
+    const fmt = @import("fmt.zig");
+    var formatter = fmt.Formatter.init(allocator);
 
-            const byte = byte_buffer[0];
-            if (byte == '\n' or byte == '\r') {
-                break;
-            } else if (byte >= 32 and byte < 127) {
-                buffer[pos] = byte;
-                pos += 1;
-            }
-        }
+    // Format the source
+    const formatted = try formatter.format(source);
+    defer allocator.free(formatted);
 
-        if (pos == 0) {
-            std.debug.print("\nGoodbye!\n", .{});
-            break;
-        }
+    // Write back to the file
+    const output_file = try std.Io.Dir.cwd().createFile(global_io, file_path, .{});
+    defer output_file.close(global_io);
+    var buf: [4096]u8 = undefined;
+    var writer = output_file.writer(global_io, &buf);
+    try writer.interface.print("{s}", .{formatted});
+    try writer.flush();
 
-        const input = buffer[0..pos];
-        const trimmed = std.mem.trim(u8, input, " \t\r\n");
+    std.debug.print("Formatted {s}\n", .{file_path});
+}
 
-        if (trimmed.len == 0) continue;
+pub fn generateTests() !void {
+    const allocator = mem_utils.getAllocator();
 
-        if (processSpecialCommand(trimmed)) continue;
+    var prng = std.Random.DefaultPrng.init(12345);
+    const test_gen = @import("test_gen.zig");
+    var gen = test_gen.TestGenerator.init(allocator, prng.random());
 
-        // Create null-terminated string for interpreter
-        var exec_buffer: [2048]u8 = undefined;
-        const len = @min(trimmed.len, exec_buffer.len - 1);
-        @memcpy(exec_buffer[0..len], trimmed[0..len]);
-        exec_buffer[len] = 0;
+    const script = try gen.generateScript();
+    defer allocator.free(script);
 
-        const result = vm_h.interpret(conv.cstr(exec_buffer[0..len]));
-
-        switch (result) {
-            .INTERPRET_OK, .INTERPRET_FINISHED => {},
-            .INTERPRET_COMPILE_ERROR => std.debug.print("💥 Compilation error\n", .{}),
-            .INTERPRET_RUNTIME_ERROR => std.debug.print("🚨 Runtime error\n", .{}),
-        }
-    }
+    std.debug.print("Generated Synthetic Test:\n\n{s}\n", .{script});
 }

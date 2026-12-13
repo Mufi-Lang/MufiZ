@@ -1,12 +1,12 @@
 const std = @import("std");
 const JValue = std.json.Value;
 
-const obj_h = @import("object.zig");
-const Obj = obj_h.Obj;
-const ObjType = obj_h.ObjType;
-const ObjString = obj_h.ObjString;
-const ObjClass = obj_h.ObjClass;
-const ObjInstance = obj_h.ObjInstance;
+const object_h = @import("object.zig");
+const Obj = object_h.Obj;
+const ObjType = object_h.ObjType;
+const ObjString = object_h.ObjString;
+const ObjClass = object_h.ObjClass;
+const ObjInstance = object_h.ObjInstance;
 const value_h = @import("value.zig");
 const Value = value_h.Value;
 const ValueType = value_h.ValueType;
@@ -37,6 +37,9 @@ pub fn what_is(val: Value) []const u8 {
                 .OBJ_MATRIX_ROW => return "Matrix Row",
                 .OBJ_RANGE => return "Range",
                 .OBJ_PAIR => return "Pair",
+                .OBJ_MODULE => return "Module",
+                .OBJ_TENSOR => return "Tensor",
+                .OBJ_SYMBOL => return "Symbol",
             }
         },
         .VAL_COMPLEX => return "Complex",

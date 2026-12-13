@@ -1,3 +1,4 @@
+const output = @import("../output.zig");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -117,27 +118,27 @@ pub const HashTable = struct {
 
     /// Prints the hash table (for debugging)
     pub fn print(self: Self) void {
-        std.debug.print("#{{", .{});
+        output.print("#{{", .{});
 
         var iter = self.map.iterator();
         var first = true;
 
         while (iter.next()) |entry| {
-            if (!first) std.debug.print(", ", .{});
+            if (!first) output.print(", ", .{});
             first = false;
 
             // Print key
-            std.debug.print("\"", .{});
+            output.print("\"", .{});
             for (0..entry.key_ptr.*.length) |j| {
-                std.debug.print("{c}", .{entry.key_ptr.*.chars[j]});
+                output.print("{c}", .{entry.key_ptr.*.chars[j]});
             }
-            std.debug.print("\": ", .{});
+            output.print("\": ", .{});
 
             // Print value
             printValue(entry.value_ptr.*);
         }
 
-        std.debug.print("}}", .{});
+        output.print("}}", .{});
     }
 
     /// Converts the hash table to a list of key-value pairs

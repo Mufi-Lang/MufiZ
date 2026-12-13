@@ -1,5 +1,85 @@
+/// MufiZ Object System Module
+///
+/// This module implements the object model for the MufiZ language.
+/// All heap-allocated values are represented as objects with reference counting
+/// and garbage collection support.
+///
+/// ## Object Architecture
+///
+/// ### Base Object Structure (Obj)
+/// All objects share a common header defined in objects/obj.zig:
+/// - type: ObjType enum identifying the specific object kind
+/// - refCount: Reference count for memory management
+/// - next: Linked list pointer for GC tracking
+/// - generation: Generational GC marker (Young/Middle/Old)
+/// - age: Object age for promotion between generations
+/// - isMarked: Mark bit for mark-and-sweep GC
+/// - cycleColor: Color for cycle detection algorithm
+/// - inCycleDetection: Flag for cycle detection in progress
+///
+/// Total size: 24 bytes (optimized from 48 bytes via field reordering)
+/// See docs/memory_layout_optimization.md for details.
+///
+/// ### Object Types
+/// 1. **Functions and Closures**
+///    - ObjFunction: Compiled function with bytecode
+///    - ObjClosure: Function + captured variables (upvalues)
+///    - ObjNative: Native Zig function wrapper
+///    - ObjBoundMethod: Method bound to an instance
+///
+/// 2. **Object-Oriented Programming**
+///    - ObjClass: Class definition with methods
+///    - ObjInstance: Class instance with fields
+///
+/// 3. **Strings**
+///    - ObjString: Immutable string with hash caching and SIMD operations
+///    - Uses string interning for memory efficiency
+///    - Includes SIMD-optimized string operations (find, equals, compare, etc.)
+///
+/// 4. **Collections**
+///    - LinkedList: Doubly-linked list
+///    - FloatVector: SIMD-optimized numeric vector
+///    - Matrix: 2D numeric matrix with SIMD operations
+///    - HashTable: Key-value dictionary
+///
+/// 5. **Special Types**
+///    - ObjRange: Integer range with inclusive/exclusive semantics
+///    - ObjPair: Key-value pair (used in iteration)
+///    - ObjMatrixRow: View into a matrix row
+///    - ObjUpvalue: Captured variable for closures
+///
+/// ### Memory Management
+/// - **Allocation**: All objects allocated via allocateObject()
+/// - **Reference Counting**: Hybrid RC + tracing GC approach
+/// - **Generational GC**: Young/Middle/Old generations for efficiency
+/// - **Cycle Detection**: Purple marking algorithm for reference cycles
+///
+/// ### Extending the Object System
+/// To add a new object type:
+/// 1. Create a new file in objects/ directory (e.g., objects/myobject.zig)
+/// 2. Define struct with Obj as first field (for casting)
+/// 3. Add variant to ObjType enum in objects/obj.zig
+/// 4. Import and re-export the type in object.zig
+/// 5. Add constructor function in object.zig (e.g., newMyObject)
+/// 6. Update printObject() for display
+/// 7. Update freeObject() in memory.zig for cleanup
+/// 8. Add type checking methods to Value (is_myobject, as_myobject)
+/// 9. Update GC marking in memory.zig
+/// 10. Add relevant operations as bounded methods in your object file
+///
+/// ### File Organization
+/// - All object types are defined in separate files in the objects/ directory
+/// - Each object file contains its struct definition and bounded methods
+/// - SIMD implementations are integrated as methods within object files
+/// - Factory functions remain in object.zig for centralized object creation
+///
+/// ### Performance Notes
+/// - Object allocation is fast due to generational GC
+/// - String interning reduces memory for duplicate strings
+/// - SIMD optimizations integrated in String and FloatVector as bounded methods
+/// - Field reordering minimizes cache misses (24-byte headers)
 const std = @import("std");
-const print = std.debug.print;
+const print = @import("output.zig").print;
 
 const debug_opts = @import("debug");
 
@@ -11,6 +91,7 @@ const vm_allocator = @import("vm_allocator.zig");
 
 // Import string hash utilities for consistent hashing
 const string_hash = @import("string_hash.zig");
+
 pub const Class = @import("objects/class.zig").Class;
 pub const ObjClass = Class;
 pub const FloatVector = @import("objects/fvec.zig").FloatVector;
@@ -27,11 +108,25 @@ pub const Matrix = @import("objects/matrix.zig").Matrix;
 pub const ObjMatrix = Matrix;
 pub const MatrixRow = @import("objects/matrix_row.zig").MatrixRow;
 pub const ObjMatrixRow = MatrixRow;
+pub const Tensor = @import("objects/tensor.zig").Tensor;
+pub const ObjTensor = Tensor;
 pub const ObjPair = @import("objects/pair.zig").ObjPair;
 pub const ObjRange = @import("objects/range.zig").ObjRange;
 pub const String = @import("objects/string.zig").String;
 pub const ObjString = String;
-const scanner_h = @import("scanner.zig");
+pub const Module = @import("objects/module.zig").Module;
+pub const ObjModule = Module;
+pub const SymbolExpr = @import("objects/symbol.zig").SymbolExpr;
+pub const ObjSymbol = @import("objects/symbol.zig").ObjSymbol;
+
+// Function-related objects
+pub const ObjFunction = @import("objects/function.zig").ObjFunction;
+pub const ObjNative = @import("objects/native.zig").ObjNative;
+pub const NativeFn = @import("objects/native.zig").NativeFn;
+pub const ObjUpvalue = @import("objects/upvalue.zig").ObjUpvalue;
+pub const ObjClosure = @import("objects/closure.zig").ObjClosure;
+pub const ObjBoundMethod = @import("objects/bound_method.zig").ObjBoundMethod;
+const scanner_h = @import("scanner_optimized.zig");
 const table_h = @import("table.zig");
 const vm_h = @import("vm.zig");
 const Table = table_h.Table;
@@ -43,42 +138,16 @@ const valuesEqual = value_h.valuesEqual;
 const push = vm_h.push;
 const pop = vm_h.pop;
 
-// Object Types
+comptime {
+    for (.{ ObjBoundMethod, ObjClass, ObjClosure, ObjFunction, ObjInstance, ObjNative,
+        ObjString, ObjUpvalue, FloatVector, LinkedList, ObjHashTable, ObjRange,
+        Matrix, MatrixRow, ObjPair, ObjModule, Tensor, ObjSymbol }) |T|
+    {
+        if (@offsetOf(T, "obj") != 0) @compileError(@typeName(T) ++ " must start with its object header");
+    }
+}
 
-pub const ObjFunction = struct {
-    obj: Obj,
-    arity: i32,
-    upvalueCount: i32,
-    chunk: Chunk,
-    name: ?*ObjString,
-};
-
-pub const NativeFn = ?*const fn (i32, [*]Value) Value;
-pub const ObjNative = struct {
-    obj: Obj,
-    function: NativeFn,
-};
-
-pub const ObjUpvalue = struct {
-    obj: Obj,
-    location: [*]Value,
-    closed: Value,
-    next: ?*ObjUpvalue,
-};
-
-pub const ObjClosure = struct {
-    obj: Obj,
-    function: *ObjFunction,
-    upvalues: ?[*]?*ObjUpvalue,
-    upvalueCount: i32,
-};
-
-pub const ObjBoundMethod = struct {
-    obj: Obj,
-    receiver: Value,
-    method: *ObjClosure,
-};
-
+// Object allocation and factory functions
 pub fn allocateObject(size: usize, type_: ObjType) *Obj {
     const allocator = mem_utils.getAllocator();
     const mem_slice = mem_utils.alloc(allocator, u8, size) catch {
@@ -155,6 +224,7 @@ pub fn newFunction() *ObjFunction {
     function.*.arity = 0;
     function.*.upvalueCount = 0;
     function.*.name = null;
+    function.*.source_file = null;
     chunk_h.initChunk(&function.*.chunk);
     return function;
 }
@@ -167,6 +237,22 @@ pub fn newNative(function: NativeFn) *ObjNative {
     const native: *ObjNative = @as(*ObjNative, @ptrCast(@alignCast(allocateObject(@sizeOf(ObjNative), .OBJ_NATIVE))));
     native.*.function = function;
     return native;
+}
+
+pub fn newModule(name: *ObjString) *ObjModule {
+    const module: *ObjModule = @as(*ObjModule, @ptrCast(@alignCast(allocateObject(@sizeOf(ObjModule), .OBJ_MODULE))));
+    const allocator = mem_utils.getAllocator();
+    module.*.name = name;
+    module.*.members = std.StringHashMap(Value).init(allocator);
+    module.*.allocator = allocator;
+    return module;
+}
+
+pub fn newSymbol(name: *ObjString) *ObjSymbol {
+    const symbol: *ObjSymbol = @as(*ObjSymbol, @ptrCast(@alignCast(allocateObject(@sizeOf(ObjSymbol), .OBJ_SYMBOL))));
+    const allocator = mem_utils.getAllocator();
+    symbol.expr = SymbolExpr.variable(allocator, name.chars[0..@intCast(name.length)]) catch unreachable;
+    return symbol;
 }
 
 // String allocation is now handled internally by String bounded methods
@@ -195,25 +281,25 @@ pub fn copyString(chars: ?[*]const u8, length: usize) *ObjString {
 /// Copy string for native function names (uses arena allocation)
 pub fn copyNativeFunctionName(chars: ?[*]const u8, length: usize) *ObjString {
     if (chars == null) {
-        return copyStringWithContext(&[_]u8{}, 0, .native_function_name);
+        return String.copyLiteral(&[_]u8{}, 0);
     }
-    return copyStringWithContext(chars.?[0..length], length, .native_function_name);
+    return String.copyLiteral(chars.?[0..length], length);
 }
 
 /// Copy string for string literals (uses arena allocation)
 pub fn copyStringLiteral(chars: ?[*]const u8, length: usize) *ObjString {
     if (chars == null) {
-        return copyStringWithContext(&[_]u8{}, 0, .string_literal);
+        return String.copyLiteral(&[_]u8{}, 0);
     }
-    return copyStringWithContext(chars.?[0..length], length, .string_literal);
+    return String.copyLiteral(chars.?[0..length], length);
 }
 
 /// Context-aware string copying
 pub fn copyStringWithContext(chars: []const u8, length: usize, context: vm_allocator.StringContext) *ObjString {
-    // For now, use the existing String.copy method
-    // TODO: Enhance this to use arena allocation for appropriate contexts
-    _ = context; // Suppress unused parameter warning for now
-    return String.copy(chars, length);
+    return switch (context) {
+        .string_literal, .native_function_name, .constant => String.copyLiteral(chars, length),
+        .dynamic_runtime, .temporary => String.copy(chars, length),
+    };
 }
 
 pub fn newUpvalue(slot: [*]Value) *ObjUpvalue {
@@ -308,6 +394,25 @@ pub fn printObject(value: Value) void {
             print(", ", .{});
             value_h.printValue(pair.value);
             print(")", .{});
+        },
+        .OBJ_MODULE => {
+            const module = @as(*ObjModule, @ptrCast(@alignCast(value.as.obj)));
+            const nameStr = zstr(module.*.name);
+            print("<module {s}>", .{nameStr});
+        },
+        .OBJ_TENSOR => {
+            const tensor = @as(*Tensor, @ptrCast(@alignCast(value.as.obj)));
+            tensor.print();
+        },
+        .OBJ_SYMBOL => {
+            const symbol = @as(*ObjSymbol, @ptrCast(@alignCast(value.as.obj)));
+            const allocator = mem_utils.getAllocator();
+            const str = symbol.expr.toString(allocator) catch |err| blk: {
+                print("<symbol error: {any}>", .{err});
+                break :blk "";
+            };
+            defer allocator.free(str);
+            print("{s}", .{str});
         },
     }
 }

@@ -1,0 +1,12 @@
+// Measure a branching function, which the fusion pass skips.
+fun choose(a, b) {
+    if (a > b) {
+        return a + b;
+    }
+    return a - b;
+}
+var total = 0;
+for (var i = 0; i < 100000; i = i + 1) {
+    total = total + choose(i % 23, i % 11);
+}
+print(total);

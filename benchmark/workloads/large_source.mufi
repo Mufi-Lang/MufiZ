@@ -1,0 +1,802 @@
+// Compile 100 function bodies and execute only the final one.
+fun workload_0(x) {
+    var shifted = x + 0;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_1(x) {
+    var shifted = x + 1;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_2(x) {
+    var shifted = x + 2;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_3(x) {
+    var shifted = x + 3;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_4(x) {
+    var shifted = x + 4;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_5(x) {
+    var shifted = x + 5;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_6(x) {
+    var shifted = x + 6;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_7(x) {
+    var shifted = x + 7;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_8(x) {
+    var shifted = x + 8;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_9(x) {
+    var shifted = x + 9;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_10(x) {
+    var shifted = x + 10;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_11(x) {
+    var shifted = x + 11;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_12(x) {
+    var shifted = x + 12;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_13(x) {
+    var shifted = x + 13;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_14(x) {
+    var shifted = x + 14;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_15(x) {
+    var shifted = x + 15;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_16(x) {
+    var shifted = x + 16;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_17(x) {
+    var shifted = x + 17;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_18(x) {
+    var shifted = x + 18;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_19(x) {
+    var shifted = x + 19;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_20(x) {
+    var shifted = x + 20;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_21(x) {
+    var shifted = x + 21;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_22(x) {
+    var shifted = x + 22;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_23(x) {
+    var shifted = x + 23;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_24(x) {
+    var shifted = x + 24;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_25(x) {
+    var shifted = x + 25;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_26(x) {
+    var shifted = x + 26;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_27(x) {
+    var shifted = x + 27;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_28(x) {
+    var shifted = x + 28;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_29(x) {
+    var shifted = x + 29;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_30(x) {
+    var shifted = x + 30;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_31(x) {
+    var shifted = x + 31;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_32(x) {
+    var shifted = x + 32;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_33(x) {
+    var shifted = x + 33;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_34(x) {
+    var shifted = x + 34;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_35(x) {
+    var shifted = x + 35;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_36(x) {
+    var shifted = x + 36;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_37(x) {
+    var shifted = x + 37;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_38(x) {
+    var shifted = x + 38;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_39(x) {
+    var shifted = x + 39;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_40(x) {
+    var shifted = x + 40;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_41(x) {
+    var shifted = x + 41;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_42(x) {
+    var shifted = x + 42;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_43(x) {
+    var shifted = x + 43;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_44(x) {
+    var shifted = x + 44;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_45(x) {
+    var shifted = x + 45;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_46(x) {
+    var shifted = x + 46;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_47(x) {
+    var shifted = x + 47;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_48(x) {
+    var shifted = x + 48;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_49(x) {
+    var shifted = x + 49;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_50(x) {
+    var shifted = x + 50;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_51(x) {
+    var shifted = x + 51;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_52(x) {
+    var shifted = x + 52;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_53(x) {
+    var shifted = x + 53;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_54(x) {
+    var shifted = x + 54;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_55(x) {
+    var shifted = x + 55;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_56(x) {
+    var shifted = x + 56;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_57(x) {
+    var shifted = x + 57;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_58(x) {
+    var shifted = x + 58;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_59(x) {
+    var shifted = x + 59;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_60(x) {
+    var shifted = x + 60;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_61(x) {
+    var shifted = x + 61;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_62(x) {
+    var shifted = x + 62;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_63(x) {
+    var shifted = x + 63;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_64(x) {
+    var shifted = x + 64;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_65(x) {
+    var shifted = x + 65;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_66(x) {
+    var shifted = x + 66;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_67(x) {
+    var shifted = x + 67;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_68(x) {
+    var shifted = x + 68;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_69(x) {
+    var shifted = x + 69;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_70(x) {
+    var shifted = x + 70;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_71(x) {
+    var shifted = x + 71;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_72(x) {
+    var shifted = x + 72;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_73(x) {
+    var shifted = x + 73;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_74(x) {
+    var shifted = x + 74;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_75(x) {
+    var shifted = x + 75;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_76(x) {
+    var shifted = x + 76;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_77(x) {
+    var shifted = x + 77;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_78(x) {
+    var shifted = x + 78;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_79(x) {
+    var shifted = x + 79;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_80(x) {
+    var shifted = x + 80;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_81(x) {
+    var shifted = x + 81;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_82(x) {
+    var shifted = x + 82;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_83(x) {
+    var shifted = x + 83;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_84(x) {
+    var shifted = x + 84;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_85(x) {
+    var shifted = x + 85;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_86(x) {
+    var shifted = x + 86;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_87(x) {
+    var shifted = x + 87;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_88(x) {
+    var shifted = x + 88;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_89(x) {
+    var shifted = x + 89;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_90(x) {
+    var shifted = x + 90;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_91(x) {
+    var shifted = x + 91;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_92(x) {
+    var shifted = x + 92;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_93(x) {
+    var shifted = x + 93;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_94(x) {
+    var shifted = x + 94;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_95(x) {
+    var shifted = x + 95;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_96(x) {
+    var shifted = x + 96;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_97(x) {
+    var shifted = x + 97;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_98(x) {
+    var shifted = x + 98;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+fun workload_99(x) {
+    var shifted = x + 99;
+    var weighted = shifted * 17;
+    var offset = (x + 2) * 3;
+    if (x < 0) { return offset; }
+    return (weighted - offset) % 7919;
+}
+
+print(workload_99(42));

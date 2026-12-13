@@ -9,8 +9,154 @@ Zig Build system. We hope to integrate more features with this language and see 
 we can utilize both languages in unity. The advantage of Zig's Build system is easy cross-compatibility and caching, and as we integrate more,
 we can ensure more memory safety.
 
+## Project Structure
+
+MufiZ is structured as both a **library** and an **executable**:
+
+- **Library (`libmufiz`)**: Core compiler and interpreter functionality that can be imported by other Zig projects
+- **Executable (`mufiz`)**: Command-line interface for running MufiZ scripts and the REPL
+
+### Using MufiZ as a Library
+
+You can integrate MufiZ into your Zig project by importing it as a library:
+
+```zig
+const std = @import("std");
+const mufiz = @import("mufiz");
+
+pub fn main() !void {
+    // Initialize the MufiZ library
+    try mufiz.init(.{
+        .enable_leak_detection = true,
+        .enable_tracking = true,
+        .enable_safety = true,
+    });
+    defer mufiz.deinit();
+    
+    // Interpret some MufiZ code
+    const result = mufiz.interpret("var x = 42; print(x);");
+    
+    if (result == mufiz.OK) {
+        std.debug.print("Execution successful!\n", .{});
+    }
+}
+```
+
+#### Library API
+
+The library exposes the following key functions:
+
+- `init(options: InitOptions) !void` - Initialize the MufiZ library
+- `deinit()` - Clean up and deinitialize the library
+- `interpret(source: []const u8) u8` - Interpret MufiZ source code
+- `startRepl() !void` - Start the interactive REPL
+- `Runner` - Type for running MufiZ scripts from files
+- `getAllocator() std.mem.Allocator` - Get the global allocator
+
+Modules available:
+- `vm` - Virtual machine internals
+- `compiler` - Compiler internals  
+- `value` - Value representation
+- `object` - Object system
+- `chunk` - Bytecode chunks
+- `memory` - Memory management
+- `stdlib` - Standard library functions
+
+### Building
+
+```shell
+# Build both the library and executable
+zig build
+
+# Build the release matrix under zig-out/<target>/
+zig build -Dmulti=true -Doptimize=ReleaseFast
+
+# Run the executable
+zig build run
+
+# Run tests
+zig build test
+
+# Build and run the library usage example
+zig build run-example
+```
+
+See `examples/library_usage.zig` for a complete example of using MufiZ as a library.
+
+## WebAssembly and output
+
+Build the WASI interpreter and run the same integration suite used for the native CLI.
+The WebAssembly suite requires Wasmtime on your PATH.
+
+```sh
+zig build wasm
+python3 test_suite.py --wasm
+wasmtime run --dir . zig-out/wasm/mufiz.wasm -r test_suite/test_simple.mufi
+```
+
+Script output goes to stdout. Use `--output-file log.txt` to write it to a fresh
+file instead. Compiler and runtime diagnostics go to stderr. Builds with
+`-Dtrace_exec=true` or `-Dprint_code=true` send opcode output to the same
+destination as script output.
+
+```sh
+./zig-out/bin/mufiz --output-file log.txt -r test_suite/test_simple.mufi
+wasmtime run --dir . zig-out/wasm/mufiz.wasm --output-file log.txt -r test_suite/test_simple.mufi
+```
+
+On Zig 0.17, `zig build run` accepts one `-Dargs` option per interpreter
+argument. With a WASI target, the run step launches Wasmtime with the project
+directory available to the interpreter.
+
+```sh
+zig build run -Dtarget=wasm32-wasi \
+  -Dargs=-r -Dargs=test_suite/frame_stack_growth_test.mufi \
+  -Dargs=--output-file -Dargs=log.txt
+```
+
+For a browser IDE, run `mufiz.wasm` with a WASI Preview 1 host. Add the editor
+contents to the host's virtual filesystem, pass `-r main.mufi` as arguments, and
+display writes to stdout (file descriptor 1) in the output panel. Capture stderr
+(file descriptor 2) for diagnostics. If you pass `--output-file log.txt`, read that
+file from the virtual filesystem after the run. Start a fresh instance for each run.
+
+## Performance benchmark
+
+```sh
+python3 benchmark/bytecode_benchmark.py
+python3 benchmark/bytecode_benchmark.py --runs 15 --memory-runs 5 --script test_suite/frame_stack_growth_test.mufi
+```
+
+The runner compares two native ReleaseSafe builds from the current checkout
+with compiler constant folding off and on. It checks output parity and
+verifies the expected result for each built-in workload. Wall time includes process
+startup, full standard library initialization, compilation, and execution.
+On macOS and Linux, separate runs report the median per-process peak RSS in MiB.
+
+| Workload | What it exercises |
+| --- | --- |
+| `startup.mufi` | CLI startup and one print |
+| `large_source.mufi` | Compilation of 100 function bodies, with one call |
+| `arithmetic_loop.mufi` | Integer arithmetic and loop dispatch |
+| `constant_expressions.mufi` | Repeated calls to a function whose arithmetic can fold into one literal |
+| `straight_line_calls.mufi` | Repeated calls to a straight-line arithmetic function |
+| `branching_calls.mufi` | Repeated calls to a function with branches |
+| `allocation_churn.mufi` | Short-lived linked lists and strings |
+| `retained_collections.mufi` | A growing linked list with retained string payloads |
+| `deep_recursion.mufi` | Repeated non-tail recursion to 512 levels |
+
+Run an individual workload directly:
+
+```sh
+./zig-out/bin/mufiz --full-stdlib -r benchmark/workloads/deep_recursion.mufi
+```
+
+Regular builds enable constant folding during bytecode emission. Use
+`zig build -Dconstant-folding=false` to disable it.
+
 ## Recent Updates
 
+- **Library/Executable Split**: MufiZ is now structured as a reusable library with a separate executable interface
 - **Improved REPL Experience**: The interactive shell now provides a cleaner experience by not echoing characters while typing
 - **Hash Table Syntax Change**: Hash tables now use `#{}` syntax to differentiate from float vectors (`{}`)
 
@@ -39,6 +185,66 @@ $ mufiz --help
             Runs Mufi Repl system
 ```
 
+## Package Manager
+
+MufiZ includes a built-in package manager for creating and managing projects. Projects use **ZON (Zig Object Notation)** format for configuration, aligning with the Zig ecosystem.
+
+### Quick Start
+
+```shell
+# Create a new project
+$ mufiz pm new my-project
+$ cd my-project
+
+# Or initialize in current directory
+$ mufiz pm init my-project
+
+# View project information
+$ mufiz pm info
+
+# Run your project
+$ mufiz pm run
+```
+
+### Project Structure
+
+```
+my-project/
+├── mufi.zon       # Project metadata (ZON format)
+└── src/
+    └── main.mufi  # Entry point
+```
+
+### Configuration File (mufi.zon)
+
+Projects use ZON format for configuration, which is Zig's native object notation:
+
+```zon
+.{
+    .package = .{
+        .name = "my-project",
+        .version = "0.1.0",
+        .authors = .{},
+        .description = "A MufiZ project",
+        .license = "MIT",
+    },
+    .project = .{
+        .entry_point = "src/main.mufi",
+    },
+}
+```
+
+### Why ZON?
+
+- **Native Integration**: Same format as Zig's `build.zig.zon`
+- **Type Safety**: Structured data with compile-time validation
+- **Consistency**: One format across the entire Zig/MufiZ ecosystem
+- **Extensibility**: Easy to add new fields and nested structures
+
+For detailed information about the package manager and ZON format migration, see:
+- `docs/ZON_MIGRATION.md` - Migration guide from TOML to ZON
+- `docs/PM_ZON_UPDATE_SUMMARY.md` - Complete summary of changes
+
 ---
 
 ## Goal
@@ -60,7 +266,16 @@ $ mufiz --help
 | 0.7.0   | [Jade](https://github.com/Mustafif/MufiZ/releases/tag/v0.7.0)            | Released    |
 | 0.8.0   | [Ruby](https://github.com/Mustafif/MufiZ/releases/tag/v0.8.0)            | Released    |
 | 0.9.0   | [Kova](https://github.com/Mustafif/MufiZ/releases/tag/v0.9.0) | Released |
-| 0.10.0  | [Echo](https://github.com/Mustafif/MufiZ/releases/tag/v0.10.0) | Latest |
+| 0.10.0  | [Echo](https://github.com/Mustafif/MufiZ/releases/tag/v0.10.0) | Released |
+| 0.11.0 | [Dusk](https://github.com/Mustafif/MufiZ/releases/tag/v0.11.0) | Latest |
+### Release Artifacts
+
+Each release includes:
+- **macOS Packages**: `.zip` archives for macOS ARM systems
+  - 🍎 Optimized for Apple Silicon (M1/M2/M3/M4)
+  - ⚠️ Intel Mac/Linux/Windows users: Build from source with `zig build`
+- **WebAssembly** (`mufiz-wasm-*.zip`): Platform-independent WASM binary
+- **Documentation**: `ARTIFACTS.md` with checksums and installation instructions
 
 ---
 
@@ -79,6 +294,76 @@ To support various toolchains, we have added the following features to the proje
 - **Disabled Echo**: Input characters are no longer echoed back while typing in the REPL, improving readability
 - **Simplified Implementation**: Streamlined code for better maintainability and performance
 - **Terminal Handling**: Groundwork for native Zig termios operations without C dependencies
+
+### Data Serialization (Serde Interface)
+
+The MufiZ language now includes a comprehensive serialization/deserialization interface supporting multiple data formats:
+
+#### Supported Formats
+- **JSON**: Full serialization and deserialization with pretty printing
+- **TOML**: Complete implementation with table support and configuration parsing
+- **YAML**: Full implementation with flow and block styles, indentation-aware parsing
+
+#### Key Features
+- **Format-Agnostic API**: Unified interface for all supported formats
+- **Type Safety**: Full support for all MufiZ value types and objects
+- **Error Handling**: Comprehensive error reporting with context
+- **Auto-Detection**: Automatic format detection based on content
+- **Extensible**: Plugin system for adding new formats
+
+#### Usage Examples
+```mufi
+// Serialize to different formats
+let data = #{name: "John", age: 30}
+let json = serde_to_json(data)     // {"name":"John","age":30}
+let toml = serde_to_toml(data)     // name = "John"\nage = 30
+let yaml = serde_to_yaml(data)     // name: John\nage: 30
+
+// Deserialize from strings
+let parsed_json = serde_from_json('{"x": 42}')
+let parsed_yaml = serde_from_yaml('x: 42')
+
+// Auto-detect format
+let format = serde_detect_format(input_string)
+let result = serde_deserialize(input_string, format)
+```
+
+For detailed documentation, see `docs/serde_interface.md`
+
+### Mathematical Operations
+
+MufiZ provides comprehensive mathematical capabilities for numerical computing:
+
+#### Core Features
+- **Standard Math Functions**: Trigonometric, logarithmic, exponential functions
+- **Hyperbolic Functions**: sinh, cosh, tanh, and their inverses
+- **Vector Operations**: Dot products, norms, vector arithmetic
+- **Statistical Functions**: Sum, mean, variance, standard deviation
+- **Bitwise Operators**: Efficient bit manipulation with `band`, `bor`, `bxor`, `bnot`, `shl`, `shr`
+- **Complex Numbers**: Full support for complex arithmetic
+- **Matrix Operations**: Comprehensive linear algebra capabilities
+
+#### Quick Example
+```mufi
+import math
+
+// Vector operations
+let v1 = [1, 2, 3]
+let v2 = [4, 5, 6]
+let dot_product = dot(v1, v2)    // 32
+let magnitude = norm(v1)         // 3.74...
+
+// Statistics
+let data = [1, 2, 3, 4, 5]
+let average = mean(data)         // 3.0
+let deviation = stddev(data)     // 1.58...
+
+// Bitwise operations
+let flags = 5 bor 3              // 7 (binary: 0101 | 0011 = 0111)
+let shifted = 4 shl 2           // 16 (4 << 2)
+```
+
+For comprehensive documentation, see [Mathematical Operations Guide](./docs/math_guide.md)
 
 ## Related Repositories
 

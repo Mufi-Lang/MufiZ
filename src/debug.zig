@@ -1,5 +1,5 @@
 const std = @import("std");
-const print = std.debug.print;
+const print = @import("output.zig").print;
 
 const chunk_h = @import("chunk.zig");
 const object_h = @import("object.zig");
@@ -85,15 +85,16 @@ pub fn disassembleInstruction(chunk: *chunk_h.Chunk, offset: i32) i32 {
         30 => return jumpInstruction("OP_JUMP_IF_FALSE", 1, chunk, offset),
         31 => return jumpInstruction("OP_LOOP", -1, chunk, offset),
         32 => return byteInstruction("OP_CALL", chunk, offset),
-        33 => return invokeInstruction("OP_INVOKE", chunk, offset),
-        34 => return invokeInstruction("OP_SUPER_INVOKE", chunk, offset),
-        35 => {
+        33 => return byteInstruction("OP_TAIL_CALL", chunk, offset),
+        34 => return invokeInstruction("OP_INVOKE", chunk, offset),
+        35 => return invokeInstruction("OP_SUPER_INVOKE", chunk, offset),
+        36 => {
             var offset_: i32 = offset + 1;
             const constant: u8 = chunk.*.code.?[@as(c_uint, @intCast(offset_))];
             offset_ += 1;
-            std.debug.print("{s:<16} {d:4} ", .{ "OP_CLOSURE", constant });
+            print("{s:<16} {d:4} ", .{ "OP_CLOSURE", constant });
             value_h.printValue(chunk.*.constants.values[constant]);
-            std.debug.print("\n", .{});
+            print("\n", .{});
 
             const function: *object_h.ObjFunction = @as(*object_h.ObjFunction, @ptrCast(@alignCast(chunk.*.constants.values[constant].as.obj)));
             {
@@ -106,49 +107,83 @@ pub fn disassembleInstruction(chunk: *chunk_h.Chunk, offset: i32) i32 {
                     var index: i32 = @as(i32, chunk.*.code.?[@as(c_uint, @intCast((offset_) + 1))]);
                     _ = &index;
                     offset_ += 1;
-                    std.debug.print("{d:04}      |                     {s} {d}\n", .{ offset_ - 2, if (isLocal != 0) "local" else "upvalue", index });
+                    print("{d:04}      |                     {s} {d}\n", .{ offset_ - 2, if (isLocal != 0) "local" else "upvalue", index });
                 }
             }
 
             return offset_;
         },
-        36 => return byteInstruction("OP_CLOSE_UPVALUE", chunk, offset),
-        37 => return simpleInstruction("OP_RETURN", offset),
-        38 => return constantInstruction("OP_CLASS", chunk, offset),
-        39 => return simpleInstruction("OP_INHERIT", offset),
-        40 => return constantInstruction("OP_METHOD", chunk, offset),
-        41 => return simpleInstruction("OP_LENGTH", offset),
-        42 => return simpleInstruction("OP_GET_INDEX", offset),
-        43 => return simpleInstruction("OP_SLICE", offset),
-        44 => return simpleInstruction("OP_RANGE", offset),
-        45 => return simpleInstruction("OP_RANGE_INCLUSIVE", offset),
-        46 => return simpleInstruction("OP_PAIR", offset),
-        47 => return simpleInstruction("OP_CHECK_RANGE", offset),
-        48 => return simpleInstruction("OP_IS_RANGE", offset),
-        49 => return simpleInstruction("OP_GET_RANGE_LENGTH", offset),
-        50 => return simpleInstruction("OP_SET_INDEX", offset),
-        51 => return simpleInstruction("OP_DUP", offset),
-        52 => return simpleInstruction("OP_INT", offset),
-        53 => return simpleInstruction("OP_HASH_TABLE", offset),
-        54 => return simpleInstruction("OP_ADD_ENTRY", offset),
-        55 => return simpleInstruction("OP_TO_STRING", offset),
-        56 => return simpleInstruction("OP_BREAK", offset),
-        57 => return simpleInstruction("OP_CONTINUE", offset),
-        58 => return byteInstruction("OP_FVECTOR", chunk, offset),
-        59 => return twoByteInstruction("OP_MATRIX", chunk, offset),
+        37 => return byteInstruction("OP_CLOSE_UPVALUE", chunk, offset),
+        38 => return simpleInstruction("OP_RETURN", offset),
+        39 => return constantInstruction("OP_CLASS", chunk, offset),
+        40 => return simpleInstruction("OP_INHERIT", offset),
+        41 => return constantInstruction("OP_METHOD", chunk, offset),
+        42 => return simpleInstruction("OP_LENGTH", offset),
+        43 => return simpleInstruction("OP_GET_INDEX", offset),
+        44 => return simpleInstruction("OP_SLICE", offset),
+        45 => return simpleInstruction("OP_RANGE", offset),
+        46 => return simpleInstruction("OP_RANGE_INCLUSIVE", offset),
+        47 => return simpleInstruction("OP_PAIR", offset),
+        48 => return simpleInstruction("OP_CHECK_RANGE", offset),
+        49 => return simpleInstruction("OP_IS_RANGE", offset),
+        50 => return simpleInstruction("OP_GET_RANGE_LENGTH", offset),
+        51 => return simpleInstruction("OP_SET_INDEX", offset),
+        52 => return simpleInstruction("OP_DUP", offset),
+        53 => return simpleInstruction("OP_INT", offset),
+        54 => return simpleInstruction("OP_HASH_TABLE", offset),
+        55 => return simpleInstruction("OP_ADD_ENTRY", offset),
+        56 => return simpleInstruction("OP_TO_STRING", offset),
+        57 => return simpleInstruction("OP_BREAK", offset),
+        58 => return simpleInstruction("OP_CONTINUE", offset),
+        59 => return byteInstruction("OP_FVECTOR", chunk, offset),
+        60 => return twoByteInstruction("OP_MATRIX", chunk, offset),
+        61 => return simpleInstruction("OP_GET_MATRIX_FLAT", offset),
+        // Import opcodes (62-65 in OpCode enum)
+        62 => return constantInstruction("OP_IMPORT_MODULE", chunk, offset),
+        63 => return constantInstruction("OP_IMPORT_FILE", chunk, offset),
+        64 => {
+            // OP_IMPORT_SPECIFIC has 2 constant indices
+            const nameSlice = "OP_IMPORT_SPECIFIC";
+            const moduleConstant: u8 = getByte(chunk, offset + 1);
+            const funcConstant: u8 = getByte(chunk, offset + 2);
+            print("{s: <16} {d:4} {d:4}\n", .{ nameSlice, moduleConstant, funcConstant });
+            return offset + 3;
+        },
+        65 => return constantInstruction("OP_IMPORT_MODULE_AS", chunk, offset),
+        66 => return constantInstruction("OP_GET_MODULE_MEMBER", chunk, offset),
 
+        // Visibility opcodes (94-97)
+        94 => return constantInstruction("OP_DEFINE_PUBLIC_GLOBAL", chunk, offset),
+        95 => return constantInstruction("OP_DEFINE_PUBLIC_CONST_GLOBAL", chunk, offset),
+        96 => {
+            // OP_IMPORT_FILE_AS has 2 constant indices (path + alias)
+            const pathConst: u8 = getByte(chunk, offset + 1);
+            const aliasConst: u8 = getByte(chunk, offset + 2);
+            print("{s: <16} {d:4} {d:4}\n", .{ "OP_IMPORT_FILE_AS", pathConst, aliasConst });
+            return offset + 3;
+        },
+        97 => {
+            // OP_FROM_IMPORT_FILE has 2 constant indices (path + func name)
+            const pathConst: u8 = getByte(chunk, offset + 1);
+            const funcConst: u8 = getByte(chunk, offset + 2);
+            print("{s: <16} {d:4} {d:4}\n", .{ "OP_FROM_IMPORT_FILE", pathConst, funcConst });
+            return offset + 3;
+        },
+
+        196 => return byteInstruction("OP_GET_GLOBAL_SLOT", chunk, offset),
+        197 => return byteInstruction("OP_SET_GLOBAL_SLOT", chunk, offset),
+        198 => return byteInstruction("OP_SET_GLOBAL_SLOT_KEEP", chunk, offset),
         else => {
-            std.debug.print("Unknown opcode {d}\n", .{instruction});
+            print("Unknown opcode {d}\n", .{instruction});
             return offset + 1;
         },
     }
 }
 
-fn constantInstruction(name: [*]const u8, chunk: *chunk_h.Chunk, offset: i32) i32 {
-    const nameSlice = std.mem.span(@as([*:0]const u8, @ptrCast(name)));
+fn constantInstruction(name: []const u8, chunk: *chunk_h.Chunk, offset: i32) i32 {
     const constant: u8 = getByte(chunk, offset + 1);
-    print("{s: <16} {d:4} '", .{ nameSlice, constant });
-    printValue(chunk.*.constants.values[constant]);
+    print("{s: <16} {d:4} '", .{ name, constant });
+    value_h.printValue(chunk.*.constants.values[constant]);
     print("'\n", .{});
     return offset + 2;
 }

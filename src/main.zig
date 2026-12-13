@@ -1,92 +1,256 @@
+/// MufiZ Interpreter Entry Point
+/// This is the main entry point for the MufiZ language interpreter.
+/// It provides the command-line interface to the MufiZ library.
 const std = @import("std");
-const heap = std.heap;
-const fs = std.fs;
 const builtin = @import("builtin");
 
-const clap = @import("clap");
+const cli_parser = @import("cli_parser.zig");
 const features = @import("features");
 
-const conv = @import("conv.zig");
-const stdlib = @import("stdlib.zig");
+const mufiz = @import("lib.zig");
+const pm = @import("pm.zig");
 const system = @import("system.zig");
-const mem_utils = @import("mem_utils.zig");
-const InterpreterError = system.InterpreterError;
-pub const vm_h = @import("vm.zig");
-pub const OK: u8 = vm_h.INTERPRET_OK;
-pub const COMPILE_ERROR: u8 = vm_h.INTERPRET_COMPILE_ERROR;
-pub const RUNTIME_ERROR: u8 = vm_h.INTERPRET_RUNTIME_ERROR;
+const output = @import("output.zig");
 
-// Use the unified allocator from mem_utils - get it at runtime to avoid comptime issues
-pub fn getGlobalAlloc() std.mem.Allocator {
-    return mem_utils.getAllocator();
+// Interpreter exit codes (re-exported from library)
+pub const OK: u8 = mufiz.OK;
+pub const COMPILE_ERROR: u8 = mufiz.COMPILE_ERROR;
+pub const RUNTIME_ERROR: u8 = mufiz.RUNTIME_ERROR;
+
+/// Returns the global allocator used throughout the interpreter
+/// This provides a centralized memory management interface
+pub fn getGlobalAllocator() std.mem.Allocator {
+    return mufiz.getAllocator() catch unreachable; // Safe because init() is always called first
 }
 
-const params = clap.parseParamsComptime(
-    \\-h, --help             Displays this help and exit.
-    \\-v, --version          Prints the version and codename.
-    \\-r, --run <str>        Runs a Mufi Script
-    \\-l, --link <str>       Link another Mufi Script when interpreting
-    \\--repl                 Runs Mufi Repl system
-    \\--docs                 Standard Library Documentation
-);
-/// Main function
-pub fn main() !void {
-    mem_utils.initAllocator(.{
+/// Main entry point for the MufiZ interpreter
+/// Initializes all subsystems and handles command-line arguments
+pub fn main(init: std.process.Init) !void {
+    const gpa_allocator = init.gpa;
+    mufiz.system.global_io = init.io;
+
+    // Convert Args to slice of strings for compatibility with existing code
+    var args_list = try std.ArrayList([]const u8).initCapacity(gpa_allocator, 16);
+    defer {
+        for (args_list.items) |arg| gpa_allocator.free(arg);
+        args_list.deinit(gpa_allocator);
+    }
+
+    var args_iter = try std.process.Args.Iterator.initAllocator(init.minimal.args, gpa_allocator);
+    defer args_iter.deinit();
+    while (args_iter.next()) |arg| {
+        try args_list.append(gpa_allocator, try gpa_allocator.dupe(u8, arg));
+    }
+
+    // Initialize the MufiZ library with leak detection and safety checks
+    try mufiz.init(.{
         .enable_leak_detection = true,
         .enable_tracking = true,
         .enable_safety = true,
     });
-    defer {
-        if (mem_utils.checkForLeaks()) {
-            std.debug.print("Warning: Memory leaks detected!\n", .{});
-            mem_utils.printMemStats();
-        }
-        mem_utils.deinit();
-    }
+    defer mufiz.deinit();
 
-    vm_h.initVM();
-    defer vm_h.freeVM();
-    stdlib.prelude();
-    stdlib.addMath();
-    stdlib.addMatrix();
-    stdlib.addCollections();
-    stdlib.addTime();
-    stdlib.addFs();
-    stdlib.addUtils();
-    stdlib.addNet();
-    stdlib.addMatrix();
+    var args = try cli_parser.parseArgs(gpa_allocator, args_list.items);
+    defer args.deinit();
+
+    const log = if (args.output_file) |path|
+        try std.Io.Dir.cwd().createFile(init.io, path, .{})
+    else
+        null;
+    defer if (log) |file| file.close(init.io);
+
+    var output_writer = (log orelse std.Io.File.stdout()).writerStreaming(init.io, &.{});
+    output.writer = &output_writer.interface;
+    output.write_failed = false;
+    defer output.writer = null;
+
+    try run(args, gpa_allocator);
+    if (output.write_failed) return error.OutputWriteFailed;
+}
+
+fn run(args: cli_parser.Args, allocator: std.mem.Allocator) !void {
+    // Check if running in sandbox mode (REPL-only)
     if (features.sandbox) {
-        try system.repl();
+        try mufiz.startRepl();
     } else {
-        var diag = clap.Diagnostic{};
-        var res = clap.parse(clap.Help, &params, clap.parsers.default, .{
-            .allocator = getGlobalAlloc(),
-            .diagnostic = &diag,
-        }) catch |err| {
-            std.debug.print("Error: {any}\n", .{err});
-            return err;
-        };
-        defer res.deinit();
+        if (args.full_stdlib) {
+            // Compatibility helper: initialize and register all stdlib modules on demand.
+            // By default the library init registers a core-only stdlib (for faster startup
+            // and lazy-loading). This flag restores legacy behavior for test runs and
+            // consumers that expect all stdlib modules to be present immediately.
+            try mufiz.stdlib.initializeStdlib();
+            mufiz.stdlib.registerWithVM();
+        }
 
-        if (res.args.version != 0) {
-            system.version();
-        } else if (res.args.run) |s| {
-            var runner = system.Runner.init(getGlobalAlloc());
+        // Handle command-line arguments
+        if (args.help) {
+            cli_parser.printHelp();
+            return;
+        } else if (args.version) {
+            mufiz.printVersion();
+        } else if (args.run) |s| {
+            var runner = mufiz.system.Runner.init(allocator);
             defer runner.deinit();
             try runner.setMain(@constCast(s));
-            if (res.args.link) |l| {
+            if (args.link) |l| {
                 try runner.setLink(@constCast(l));
             }
             try runner.runFile();
-        } else if (res.args.repl != 0) {
-            try system.repl();
-        } else if (res.args.docs != 0) {
-            @import("stdlib.zig").printDocs();
+        } else if (args.fmt) |s| {
+            try mufiz.system.format(s);
+        } else if (args.test_gen) {
+            try mufiz.system.generateTests();
+        } else if (args.analyze_bytecode) |s| {
+            try analyzeBytecode(s);
+        } else if (args.trace_sequences) |s| {
+            try traceSequences(s);
+        } else if (args.repl) {
+            try mufiz.startRepl();
+        } else if (args.docs) {
+            mufiz.stdlib.printDocs();
         } else {
-            system.version();
-            system.usage();
+            mufiz.printVersion();
+            mufiz.printUsage();
             std.debug.print("Use --help for usage information\n", .{});
             return;
         }
+    }
+}
+
+/// Trace instruction sequences in a script for optimization analysis
+fn traceSequences(path: []const u8) !void {
+    const vm_trace = @import("vm_trace.zig");
+    const allocator = getGlobalAllocator();
+
+    const source = try std.Io.Dir.cwd().readFileAllocOptions(
+        system.global_io, path, allocator, .limited(10 * 1024 * 1024), .of(u8), 0,
+    );
+    defer allocator.free(source);
+
+    // Initialize tracing
+    try vm_trace.init(allocator);
+    defer vm_trace.deinit();
+
+    // Enable tracing
+    vm_trace.enable();
+
+    output.print("\n🔍 Tracing instruction sequences: {s}\n", .{path});
+    output.print("Running script with instrumentation enabled...\n\n", .{});
+
+    // Run the script (this will populate trace data)
+    const result = mufiz.interpret(source);
+
+    // Disable tracing
+    vm_trace.disable();
+
+    // Print results
+    if (result == OK) {
+        output.print("\n✅ Script completed successfully\n", .{});
+        vm_trace.printReport();
+
+        // Optionally export to file
+        const trace_file = "vm_trace.csv";
+        vm_trace.exportToFile(trace_file) catch |err| {
+            std.debug.print("Warning: Could not export trace to file: {}\n", .{err});
+        };
+        output.print("📁 Trace data exported to: {s}\n", .{trace_file});
+    } else {
+        std.debug.print("\n❌ Script failed with error code: {d}\n", .{result});
+        output.print("Trace data collected before error:\n", .{});
+        vm_trace.printReport();
+    }
+}
+
+/// Analyze bytecode from a script file
+fn analyzeBytecode(path: []const u8) !void {
+    const bytecode_analyzer = @import("bytecode_analyzer.zig");
+    const compiler_h = @import("compiler.zig");
+    const allocator = getGlobalAllocator();
+
+    const source = try std.Io.Dir.cwd().readFileAllocOptions(
+        system.global_io, path, allocator, .limited(10 * 1024 * 1024), .of(u8), 0,
+    );
+    defer allocator.free(source);
+
+    output.print("\n📊 Analyzing bytecode for: {s}\n", .{path});
+    output.print("Source size: {d} bytes\n", .{source.len});
+
+    // Compile the source (compiler expects null-terminated string)
+    const function = compiler_h.compile(source.ptr, path);
+    if (function == null) {
+        std.debug.print("❌ Compilation failed. Cannot analyze bytecode.\n", .{});
+        return;
+    }
+
+    // Analyze the compiled bytecode
+    try bytecode_analyzer.analyzeAndReport(&function.?.chunk, allocator);
+}
+
+/// Handle package manager commands
+fn handlePmCommand(args: [][:0]u8) !void {
+    if (args.len < 3) {
+        pm.printHelp();
+        return;
+    }
+
+    const subcommand = args[2];
+    const allocator = std.heap.page_allocator;
+
+    if (std.mem.eql(u8, subcommand, "new")) {
+        if (args.len < 4) {
+            std.debug.print("Error: 'pm new' requires a project name\n", .{});
+            std.debug.print("Usage: mufiz pm new <project_name>\n", .{});
+            return;
+        }
+        const project_name = args[3];
+        try pm.newProject(allocator, project_name);
+    } else if (std.mem.eql(u8, subcommand, "init")) {
+        if (args.len < 4) {
+            std.debug.print("Error: 'pm init' requires a project name\n", .{});
+            std.debug.print("Usage: mufiz pm init <project_name>\n", .{});
+            return;
+        }
+        const project_name = args[3];
+        try pm.initProject(allocator, project_name);
+    } else if (std.mem.eql(u8, subcommand, "info")) {
+        try pm.info(allocator);
+    } else if (std.mem.eql(u8, subcommand, "run")) {
+        try pm.run(allocator);
+    } else if (std.mem.eql(u8, subcommand, "install")) {
+        try pm.install(allocator);
+    } else if (std.mem.eql(u8, subcommand, "update")) {
+        try pm.update(allocator);
+    } else if (std.mem.eql(u8, subcommand, "add")) {
+        if (args.len < 7) {
+            std.debug.print("Error: 'pm add' requires name, src, type, and version\n", .{});
+            std.debug.print("Usage: mufiz pm add <name> <src> <type> <version>\n", .{});
+            return;
+        }
+        const name = args[3];
+        const src = args[4];
+        const dep_type = args[5];
+        const version = args[6];
+        try pm.addDependency(allocator, name, src, dep_type, version);
+    } else if (std.mem.eql(u8, subcommand, "cache")) {
+        if (args.len < 4) {
+            std.debug.print("Error: 'pm cache' requires a subcommand (info|clear)\n", .{});
+            return;
+        }
+        const cache_cmd = args[3];
+        if (std.mem.eql(u8, cache_cmd, "info")) {
+            try pm.cacheInfo(allocator);
+        } else if (std.mem.eql(u8, cache_cmd, "clear")) {
+            try pm.cacheClear(allocator);
+        } else {
+            std.debug.print("Error: Unknown cache command: {s}\n", .{cache_cmd});
+            std.debug.print("Available: info, clear\n", .{});
+        }
+    } else if (std.mem.eql(u8, subcommand, "docs")) {
+        try pm.docs(allocator);
+    } else if (std.mem.eql(u8, subcommand, "help")) {
+        pm.printHelp();
+    } else {
+        std.debug.print("Error: Unknown pm command: {s}\n", .{subcommand});
+        pm.printHelp();
     }
 }

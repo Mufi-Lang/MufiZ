@@ -2,7 +2,8 @@ pub const Obj = struct {
     // 8-byte aligned fields first (optimal packing)
     type: ObjType, // 4 bytes (enum backed by i32)
     refCount: u32 = 1, // 4 bytes (packed next to type, no padding)
-    next: ?*Obj = null, // 8 bytes (pointer, naturally 8-byte aligned)
+    // Object casts require this header to precede fields like f64 on wasm32.
+    next: ?*Obj align(8) = null,
 
     // Pack all 1-byte fields together to minimize padding
     generation: Generation = .Young, // 1 byte (enum backed by u8)
@@ -43,4 +44,7 @@ pub const ObjType = enum(i32) {
     OBJ_PAIR = 12,
     OBJ_MATRIX = 13,
     OBJ_MATRIX_ROW = 14,
+    OBJ_MODULE = 15,
+    OBJ_TENSOR = 16,
+    OBJ_SYMBOL = 17,
 };

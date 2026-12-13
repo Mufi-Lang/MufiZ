@@ -1,0 +1,13 @@
+// Add after returning so the call is not in tail position.
+fun descend(depth) {
+    if (depth == 0) {
+        return 0;
+    }
+    return 1 + descend(depth - 1);
+}
+
+var checksum = 0;
+for (var i = 0; i < 1000; i = i + 1) {
+    checksum = checksum + descend(512);
+}
+print(checksum);

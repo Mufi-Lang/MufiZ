@@ -1,24 +1,66 @@
+/// MufiZ Value Type System
+/// 
+/// This module implements the value representation for the MufiZ language.
+/// Values can be primitive types (bool, int, double, complex) or object references.
+///
+/// ## Value Type Architecture
+///
+/// The Value struct uses a tagged union pattern:
+/// - `type`: ValueType enum identifying which union member is active
+/// - `as`: union containing the actual data for each type
+///
+/// ### Memory Layout (32 bytes on 64-bit):
+/// - type: 4 bytes (i32 enum)
+/// - as union: 16 bytes (largest member is Complex at 16 bytes)
+/// - Total with padding: 32 bytes
+///
+/// ### Type Categories:
+/// 1. **Primitive Types**: VAL_BOOL, VAL_NIL, VAL_INT, VAL_DOUBLE, VAL_COMPLEX
+///    - Stored directly in the union (pass by value)
+///    - No heap allocation required
+/// 2. **Object References**: VAL_OBJ
+///    - Stores a pointer to heap-allocated object
+///    - Reference counted and garbage collected
+///
+/// ### Performance Optimizations:
+/// - Type checking methods are inlined for hot path performance
+/// - Numeric conversion functions are inlined to reduce overhead
+/// - Direct union access avoids unnecessary indirection
+///
+/// ### Extending the Type System:
+/// To add a new primitive type:
+/// 1. Add variant to ValueType enum
+/// 2. Add field to Value.as union
+/// 3. Add init_* constructor method
+/// 4. Add is_* type checking method (mark as inline)
+/// 5. Add as_* accessor method (mark as inline)
+/// 6. Update arithmetic operations if applicable
+/// 7. Update valuesEqual and valueCompare functions
+/// 8. Update printValue and valueToString functions
+///
+/// To add a new object type, modify object.zig instead.
+
 const std = @import("std");
-const print = std.debug.print;
+const system = @import("system.zig");
+const print = @import("output.zig").print;
 
 const memcpy = @import("mem_utils.zig").memcpyFast;
 const mem_utils = @import("mem_utils.zig");
-const obj_h = @import("object.zig");
-const Obj = obj_h.Obj;
-const ObjString = obj_h.ObjString;
-const ObjArray = obj_h.ObjArray;
-const ObjFunction = obj_h.ObjFunction;
-const ObjLinkedList = obj_h.LinkedList;
-const Node = obj_h.Node;
-const FloatVector = obj_h.FloatVector;
-const Matrix = obj_h.Matrix;
-const MatrixRow = obj_h.MatrixRow;
+const object_h = @import("object.zig");
+const Obj = object_h.Obj;
+const ObjString = object_h.ObjString;
+const ObjArray = object_h.ObjArray;
+const ObjFunction = object_h.ObjFunction;
+const ObjLinkedList = object_h.LinkedList;
+const Node = object_h.Node;
+const FloatVector = object_h.FloatVector;
+const Matrix = object_h.Matrix;
+const Tensor = object_h.Tensor;
+const MatrixRow = object_h.MatrixRow;
 const fvec = @import("objects/fvec.zig");
 const obj_range = @import("objects/range.zig");
 
-const scanner_h = @import("scanner.zig");
-const simd_string = @import("simd_string.zig");
-const SIMDString = simd_string.SIMDString;
+const scanner_h = @import("scanner_optimized.zig");
 
 pub const ValueType = enum(i32) { VAL_BOOL = 0, VAL_NIL = 1, VAL_INT = 2, VAL_DOUBLE = 3, VAL_OBJ = 4, VAL_COMPLEX = 5 };
 
@@ -26,6 +68,44 @@ pub const Complex = struct {
     r: f64,
     i: f64,
 };
+
+// ============================================================================
+// Value Operations Helper Functions
+// These inline helpers provide fast paths for common arithmetic operations
+// ============================================================================
+
+/// Fast path: Add two complex numbers
+inline fn addComplex(a: Complex, b: Complex) Complex {
+    return .{
+        .r = a.r + b.r,
+        .i = a.i + b.i,
+    };
+}
+
+/// Fast path: Multiply two complex numbers
+inline fn mulComplex(a: Complex, b: Complex) Complex {
+    return .{
+        .r = a.r * b.r - a.i * b.i,
+        .i = a.r * b.i + a.i * b.r,
+    };
+}
+
+/// Fast path: Divide two complex numbers
+inline fn divComplex(a: Complex, b: Complex) Complex {
+    const denominator = b.r * b.r + b.i * b.i;
+    return .{
+        .r = (a.r * b.r + a.i * b.i) / denominator,
+        .i = (a.i * b.r - a.r * b.i) / denominator,
+    };
+}
+
+/// Fast path: Scale a complex number by a real scalar
+inline fn scaleComplex(c: Complex, scalar: f64) Complex {
+    return .{
+        .r = c.r * scalar,
+        .i = c.i * scalar,
+    };
+}
 
 pub const Value = struct {
     type: ValueType,
@@ -62,7 +142,7 @@ pub const Value = struct {
     pub fn init_string(s: []u8) Self {
         const chars: [*]const u8 = @ptrCast(@alignCast(s.ptr));
         const length: usize = @intCast(s.len);
-        const obj_str = obj_h.copyString(chars, length);
+        const obj_str = object_h.copyString(chars, length);
         return Value.init_obj(@ptrCast(obj_str));
     }
 
@@ -70,18 +150,19 @@ pub const Value = struct {
         return Value{ .type = .VAL_COMPLEX, .as = .{ .complex = c } };
     }
 
-    // Reference counting support
+    // Reference counting stubs for API compatibility
+    // Memory management is handled by the mark-and-sweep garbage collector
+    // in memory.zig. These functions are kept for potential future hybrid
+    // approach or API compatibility, but currently perform no operations.
     pub fn retain(self: Self) void {
         if (self.is_obj()) {
-            // TODO: Implement reference counting with new allocator approach
-            // For now, skip reference counting - will be handled by GC
+            // No-op: GC handles memory management
         }
     }
 
     pub fn release(self: Self) void {
         if (self.is_obj()) {
-            // TODO: Implement reference counting with new allocator approach
-            // For now, skip reference counting - will be handled by GC
+            // No-op: GC handles memory management
         }
     }
 
@@ -116,11 +197,24 @@ pub const Value = struct {
         }
     }
 
+    /// Add two values
+    /// Optimized with fast paths for common type combinations
     pub fn add(self: Self, other: Value) Value {
+        // Fast path: int + int (most common case)
+        if (self.type == .VAL_INT and other.type == .VAL_INT) {
+            return Value.init_int(self.as.num_int + other.as.num_int);
+        }
+        
+        // Fast path: double + double (second most common)
+        if (self.type == .VAL_DOUBLE and other.type == .VAL_DOUBLE) {
+            return Value.init_double(self.as.num_double + other.as.num_double);
+        }
+        
+        // General paths for mixed types and complex operations
         switch (self.type) {
             .VAL_INT => {
                 switch (other.type) {
-                    .VAL_INT => return Value.init_int(self.as.num_int + other.as.num_int),
+                    .VAL_INT => return Value.init_int(self.as.num_int + other.as.num_int), // Fallback (should be caught by fast path)
                     .VAL_DOUBLE => return Value.init_int(self.as.num_int + @as(i32, @intFromFloat(other.as.num_double))),
                     .VAL_COMPLEX => return Value.init_complex(.{ .r = @as(f64, @floatFromInt(self.as.num_int)) + other.as.complex.r, .i = other.as.complex.i }),
                     else => @panic("Cannot add non-numeric value"),
@@ -129,7 +223,7 @@ pub const Value = struct {
             .VAL_DOUBLE => {
                 switch (other.type) {
                     .VAL_INT => return Value.init_double(self.as.num_double + @as(f64, @floatFromInt(other.as.num_int))),
-                    .VAL_DOUBLE => return Value.init_double(self.as.num_double + other.as.num_double),
+                    .VAL_DOUBLE => return Value.init_double(self.as.num_double + other.as.num_double), // Fallback (should be caught by fast path)
                     .VAL_COMPLEX => return Value.init_complex(.{ .r = self.as.num_double + other.as.complex.r, .i = other.as.complex.i }),
                     else => {},
                 }
@@ -138,7 +232,7 @@ pub const Value = struct {
                 switch (other.type) {
                     .VAL_INT => return Value.init_complex(.{ .r = self.as.complex.r + @as(f64, @floatFromInt(other.as.num_int)), .i = self.as.complex.i }),
                     .VAL_DOUBLE => return Value.init_complex(.{ .r = self.as.complex.r + other.as.num_double, .i = self.as.complex.i }),
-                    .VAL_COMPLEX => return Value.init_complex(.{ .r = self.as.complex.r + other.as.complex.r, .i = self.as.complex.i + other.as.complex.i }),
+                    .VAL_COMPLEX => return Value.init_complex(addComplex(self.as.complex, other.as.complex)),
                     else => {},
                 }
             },
@@ -154,7 +248,7 @@ pub const Value = struct {
                     _ = memcpy(@ptrCast(chars), @ptrCast(a.*.chars), @intCast(a.*.length));
                     _ = memcpy(@ptrCast(chars + @as(usize, @bitCast(@as(isize, @intCast(a.*.length))))), @ptrCast(b.*.chars), @intCast(b.*.length));
                     chars[@intCast(length)] = '\x00';
-                    const result = obj_h.takeString(chars, length);
+                    const result = object_h.takeString(chars, length);
                     return Value.init_obj(@ptrCast(@alignCast(result)));
                 } else if (self.is_fvec() and other.is_fvec()) {
                     // Both are FloatVectors
@@ -207,7 +301,7 @@ pub const Value = struct {
                     _ = memcpy(@ptrCast(chars), @ptrCast(self_str.ptr), @intCast(self_str.len));
                     _ = memcpy(@ptrCast(chars + @as(usize, @intCast(self_str.len))), @ptrCast(other_str.ptr), @intCast(other_str.len));
                     chars[@intCast(length)] = '\x00';
-                    const result = obj_h.takeString(chars, length);
+                    const result = object_h.takeString(chars, length);
                     return Value.init_obj(@ptrCast(@alignCast(result)));
                 }
             },
@@ -220,29 +314,42 @@ pub const Value = struct {
         return self.add(other.negate());
     }
 
+    /// Multiply two values
+    /// Optimized with fast paths for common type combinations
     pub fn mul(self: Self, other: Value) Value {
+        // Fast path: int * int (most common case)
+        if (self.type == .VAL_INT and other.type == .VAL_INT) {
+            return Value.init_int(self.as.num_int * other.as.num_int);
+        }
+        
+        // Fast path: double * double (second most common)
+        if (self.type == .VAL_DOUBLE and other.type == .VAL_DOUBLE) {
+            return Value.init_double(self.as.num_double * other.as.num_double);
+        }
+        
+        // General paths for mixed types and complex operations
         switch (self.type) {
             .VAL_INT => {
                 switch (other.type) {
-                    .VAL_INT => return Value.init_int(self.as.num_int * other.as.num_int),
+                    .VAL_INT => return Value.init_int(self.as.num_int * other.as.num_int), // Fallback (should be caught by fast path)
                     .VAL_DOUBLE => return Value.init_double(@as(f64, @floatFromInt(self.as.num_int)) * other.as.num_double),
-                    .VAL_COMPLEX => return Value.init_complex(.{ .r = @as(f64, @floatFromInt(self.as.num_int)) * other.as.complex.r, .i = @as(f64, @floatFromInt(self.as.num_int)) * other.as.complex.i }),
+                    .VAL_COMPLEX => return Value.init_complex(scaleComplex(other.as.complex, @as(f64, @floatFromInt(self.as.num_int)))),
                     else => {},
                 }
             },
             .VAL_DOUBLE => {
                 switch (other.type) {
                     .VAL_INT => return Value.init_double(self.as.num_double * @as(f64, @floatFromInt(other.as.num_int))),
-                    .VAL_DOUBLE => return Value.init_double(self.as.num_double * other.as.num_double),
-                    .VAL_COMPLEX => return Value.init_complex(.{ .r = self.as.num_double * other.as.complex.r, .i = self.as.num_double * other.as.complex.i }),
+                    .VAL_DOUBLE => return Value.init_double(self.as.num_double * other.as.num_double), // Fallback (should be caught by fast path)
+                    .VAL_COMPLEX => return Value.init_complex(scaleComplex(other.as.complex, self.as.num_double)),
                     else => {},
                 }
             },
             .VAL_COMPLEX => {
                 switch (other.type) {
-                    .VAL_INT => return Value.init_complex(.{ .r = self.as.complex.r * @as(f64, @floatFromInt(other.as.num_int)), .i = self.as.complex.i * @as(f64, @floatFromInt(other.as.num_int)) }),
-                    .VAL_DOUBLE => return Value.init_complex(.{ .r = self.as.complex.r * other.as.num_double, .i = self.as.complex.i * other.as.num_double }),
-                    .VAL_COMPLEX => return Value.init_complex(.{ .r = self.as.complex.r * other.as.complex.r - self.as.complex.i * other.as.complex.i, .i = self.as.complex.r * other.as.complex.i + self.as.complex.i * other.as.complex.r }),
+                    .VAL_INT => return Value.init_complex(scaleComplex(self.as.complex, @as(f64, @floatFromInt(other.as.num_int)))),
+                    .VAL_DOUBLE => return Value.init_complex(scaleComplex(self.as.complex, other.as.num_double)),
+                    .VAL_COMPLEX => return Value.init_complex(mulComplex(self.as.complex, other.as.complex)),
                     else => {},
                 }
             },
@@ -283,15 +390,34 @@ pub const Value = struct {
         return Value.init_nil();
     }
 
+    /// Divide two values
+    /// Optimized with fast paths for common type combinations
     pub fn div(self: Self, other: Value) Value {
+        // Fast path: int / int (most common case)
+        if (self.type == .VAL_INT and other.type == .VAL_INT) {
+            const af = @as(f64, @floatFromInt(self.as.num_int));
+            const bf = @as(f64, @floatFromInt(other.as.num_int));
+            return Value.init_double(af / bf);
+        }
+        
+        // Fast path: double / double (second most common)
+        if (self.type == .VAL_DOUBLE and other.type == .VAL_DOUBLE) {
+            return Value.init_double(self.as.num_double / other.as.num_double);
+        }
+        
+        // General paths for mixed types and complex operations
         switch (self.type) {
             .VAL_INT => {
                 switch (other.type) {
-                    .VAL_INT => return Value.init_double(@as(f64, @floatFromInt(self.as.num_int)) / @as(f64, @floatFromInt(other.as.num_int))),
+                    .VAL_INT => { // Fallback (should be caught by fast path)
+                        const af = @as(f64, @floatFromInt(self.as.num_int));
+                        const bf = @as(f64, @floatFromInt(other.as.num_int));
+                        return Value.init_double(af / bf);
+                    },
                     .VAL_DOUBLE => return Value.init_double(@as(f64, @floatFromInt(self.as.num_int)) / other.as.num_double),
                     .VAL_COMPLEX => {
-                        const denominator = other.as.complex.r * other.as.complex.r + other.as.complex.i * other.as.complex.i;
-                        return Value.init_complex(.{ .r = @as(f64, @floatFromInt(self.as.num_int)) * other.as.complex.r / denominator, .i = -@as(f64, @floatFromInt(self.as.num_int)) * other.as.complex.i / denominator });
+                        const scalar_as_complex = Complex{ .r = @as(f64, @floatFromInt(self.as.num_int)), .i = 0.0 };
+                        return Value.init_complex(divComplex(scalar_as_complex, other.as.complex));
                     },
                     else => {},
                 }
@@ -299,28 +425,19 @@ pub const Value = struct {
             .VAL_DOUBLE => {
                 switch (other.type) {
                     .VAL_INT => return Value.init_double(self.as.num_double / @as(f64, @floatFromInt(other.as.num_int))),
-                    .VAL_DOUBLE => return Value.init_double(self.as.num_double / other.as.num_double),
+                    .VAL_DOUBLE => return Value.init_double(self.as.num_double / other.as.num_double), // Fallback (should be caught by fast path)
                     .VAL_COMPLEX => {
-                        const denominator = other.as.complex.r * other.as.complex.r + other.as.complex.i * other.as.complex.i;
-                        return Value.init_complex(.{ .r = self.as.num_double * other.as.complex.r / denominator, .i = -self.as.num_double * other.as.complex.i / denominator });
+                        const scalar_as_complex = Complex{ .r = self.as.num_double, .i = 0.0 };
+                        return Value.init_complex(divComplex(scalar_as_complex, other.as.complex));
                     },
                     else => {},
                 }
             },
             .VAL_COMPLEX => {
                 switch (other.type) {
-                    .VAL_INT => {
-                        const denominator = @as(f64, @floatFromInt(other.as.num_int)) * @as(f64, @floatFromInt(other.as.num_int));
-                        return Value.init_complex(.{ .r = self.as.complex.r * @as(f64, @floatFromInt(other.as.num_int)) / denominator, .i = self.as.complex.i * @as(f64, @floatFromInt(other.as.num_int)) / denominator });
-                    },
-                    .VAL_DOUBLE => {
-                        const denominator = other.as.num_double * other.as.num_double;
-                        return Value.init_complex(.{ .r = self.as.complex.r * other.as.num_double / denominator, .i = self.as.complex.i * other.as.num_double / denominator });
-                    },
-                    .VAL_COMPLEX => {
-                        const denominator = other.as.complex.r * other.as.complex.r + other.as.complex.i * other.as.complex.i;
-                        return Value.init_complex(.{ .r = (self.as.complex.r * other.as.complex.r + self.as.complex.i * other.as.complex.i) / denominator, .i = (self.as.complex.i * other.as.complex.r - self.as.complex.r * other.as.complex.i) / denominator });
-                    },
+                    .VAL_INT => return Value.init_complex(scaleComplex(self.as.complex, 1.0 / @as(f64, @floatFromInt(other.as.num_int)))),
+                    .VAL_DOUBLE => return Value.init_complex(scaleComplex(self.as.complex, 1.0 / other.as.num_double)),
+                    .VAL_COMPLEX => return Value.init_complex(divComplex(self.as.complex, other.as.complex)),
                     else => {},
                 }
             },
@@ -346,35 +463,49 @@ pub const Value = struct {
         return Value.init_nil();
     }
 
-    pub fn is_bool(self: Self) bool {
+    /// Check if value is a boolean
+    /// Inlined for performance in hot paths
+    pub inline fn is_bool(self: Self) bool {
         return self.type == .VAL_BOOL;
     }
 
-    pub fn is_nil(self: Self) bool {
+    /// Check if value is nil
+    /// Inlined for performance in hot paths
+    pub inline fn is_nil(self: Self) bool {
         return self.type == .VAL_NIL;
     }
 
-    pub fn is_int(self: Self) bool {
+    /// Check if value is an integer
+    /// Inlined for performance in hot paths
+    pub inline fn is_int(self: Self) bool {
         return self.type == .VAL_INT;
     }
 
-    pub fn is_double(self: Self) bool {
+    /// Check if value is a double
+    /// Inlined for performance in hot paths
+    pub inline fn is_double(self: Self) bool {
         return self.type == .VAL_DOUBLE;
     }
 
-    pub fn is_obj(self: Self) bool {
+    /// Check if value is an object reference
+    /// Inlined for performance in hot paths
+    pub inline fn is_obj(self: Self) bool {
         return self.type == .VAL_OBJ;
     }
 
-    pub fn is_complex(self: Self) bool {
+    /// Check if value is a complex number
+    /// Inlined for performance in hot paths
+    pub inline fn is_complex(self: Self) bool {
         return self.type == .VAL_COMPLEX;
     }
 
-    pub fn is_prim_num(self: Self) bool {
-        return self.is_int() or self.is_double();
+    /// Check if value is a primitive numeric type (int or double)
+    /// Inlined for performance in hot paths
+    pub inline fn is_prim_num(self: Self) bool {
+        return self.type == .VAL_INT or self.type == .VAL_DOUBLE;
     }
 
-    pub fn is_obj_type(self: Self, ty: obj_h.ObjType) bool {
+    pub fn is_obj_type(self: Self, ty: object_h.ObjType) bool {
         return self.is_obj() and self.as.obj.?.type == ty;
     }
 
@@ -410,23 +541,37 @@ pub const Value = struct {
         return self.is_obj_type(.OBJ_PAIR);
     }
 
-    pub fn as_obj(self: Self) ?*Obj {
+    pub fn is_symbol(self: Self) bool {
+        return self.is_obj_type(.OBJ_SYMBOL);
+    }
+
+    /// Extract object pointer from value
+    /// Inlined for performance in hot paths
+    pub inline fn as_obj(self: Self) ?*Obj {
         return self.as.obj;
     }
 
-    pub fn as_bool(self: Self) bool {
+    /// Extract boolean from value
+    /// Inlined for performance in hot paths
+    pub inline fn as_bool(self: Self) bool {
         return self.as.boolean;
     }
 
-    pub fn as_int(self: Self) i32 {
+    /// Extract integer from value
+    /// Inlined for performance in hot paths
+    pub inline fn as_int(self: Self) i32 {
         return self.as.num_int;
     }
 
-    pub fn as_double(self: Self) f64 {
+    /// Extract double from value
+    /// Inlined for performance in hot paths
+    pub inline fn as_double(self: Self) f64 {
         return self.as.num_double;
     }
 
-    pub fn as_complex(self: Self) Complex {
+    /// Extract complex number from value
+    /// Inlined for performance in hot paths
+    pub inline fn as_complex(self: Self) Complex {
         return self.as.complex;
     }
 
@@ -438,6 +583,10 @@ pub const Value = struct {
         return @ptrCast(@alignCast(self.as.obj));
     }
 
+    pub fn as_tensor(self: Self) *Tensor {
+        return @ptrCast(@alignCast(self.as.obj));
+    }
+
     pub fn as_matrix_row(self: Self) *MatrixRow {
         return @ptrCast(@alignCast(self.as.obj));
     }
@@ -446,11 +595,18 @@ pub const Value = struct {
         return @ptrCast(@alignCast(self.as.obj));
     }
 
-    pub fn as_pair(self: Self) *obj_h.ObjPair {
+    pub fn as_pair(self: Self) *object_h.ObjPair {
         return @ptrCast(@alignCast(self.as.obj));
     }
 
-    pub fn as_num_double(self: Self) f64 {
+    pub fn as_symbol(self: Self) *object_h.ObjSymbol {
+        return @ptrCast(@alignCast(self.as.obj));
+    }
+
+    /// Convert value to double, handling both int and double types
+    /// This is a hot path function used in arithmetic operations
+    /// Inlined for performance
+    pub inline fn as_num_double(self: Self) f64 {
         return switch (self.type) {
             .VAL_INT => @as(f64, @floatFromInt(self.as.num_int)),
             .VAL_DOUBLE => self.as.num_double,
@@ -458,7 +614,10 @@ pub const Value = struct {
         };
     }
 
-    pub fn as_num_int(self: Self) i32 {
+    /// Convert value to integer, handling both int and double types
+    /// This is a hot path function used in arithmetic operations
+    /// Inlined for performance
+    pub inline fn as_num_int(self: Self) i32 {
         return switch (self.type) {
             .VAL_INT => self.as.num_int,
             .VAL_DOUBLE => @as(i32, @intFromFloat(self.as.num_double)),
@@ -474,15 +633,15 @@ pub const Value = struct {
         return @ptrCast(@alignCast(self.as.obj));
     }
 
-    pub fn as_hash_table(self: Self) *obj_h.ObjHashTable {
+    pub fn as_hash_table(self: Self) *object_h.ObjHashTable {
         return @ptrCast(@alignCast(self.as.obj));
     }
 
-    pub fn as_vector(self: Self) *obj_h.FloatVector {
+    pub fn as_vector(self: Self) *object_h.FloatVector {
         return @ptrCast(@alignCast(self.as.obj));
     }
 
-    pub fn as_class(self: Self) *obj_h.ObjClass {
+    pub fn as_class(self: Self) *object_h.ObjClass {
         return @ptrCast(@alignCast(self.as.obj));
     }
 
@@ -505,16 +664,14 @@ pub fn valuesEqual(a: Value, b: Value) bool {
         if (a.type == .VAL_OBJ and a.as.obj != null and a.as.obj.?.type == .OBJ_RANGE and
             (b.type == .VAL_INT or b.type == .VAL_DOUBLE))
         {
-            const range = @import("objects/range.zig");
-            const range_obj: *range.ObjRange = @ptrCast(@alignCast(a.as.obj));
+            const range_obj: *obj_range.ObjRange = @ptrCast(@alignCast(a.as.obj));
             const value = b.as_num_int();
             return range_obj.contains(value);
         }
         if (b.type == .VAL_OBJ and b.as.obj != null and b.as.obj.?.type == .OBJ_RANGE and
             (a.type == .VAL_INT or a.type == .VAL_DOUBLE))
         {
-            const range = @import("objects/range.zig");
-            const range_obj: *range.ObjRange = @ptrCast(@alignCast(b.as.obj));
+            const range_obj: *obj_range.ObjRange = @ptrCast(@alignCast(b.as.obj));
             const value = a.as_num_int();
             return range_obj.contains(value);
         }
@@ -542,10 +699,11 @@ pub fn valuesEqual(a: Value, b: Value) bool {
                             if (str_a.length >= 32) {
                                 const slice_a = str_a.chars[0..str_a.length];
                                 const slice_b = str_b.chars[0..str_b.length];
-                                return SIMDString.equalsSIMD(slice_a, slice_b);
+                                return ObjString.equalsSIMD(slice_a, slice_b);
                             } else {
                                 // Use standard comparison for small strings
-                                return scanner_h.memcmp(@ptrCast(str_a.chars), @ptrCast(str_b.chars), @intCast(str_a.length)) == 0;
+
+                                return mem_utils.memcmp(@ptrCast(str_a.chars), @ptrCast(str_b.chars), @intCast(str_a.length)) == 0;
                             }
                         }
                     },
@@ -589,8 +747,8 @@ pub fn valuesEqual(a: Value, b: Value) bool {
                             range_a.inclusive == range_b.inclusive;
                     },
                     .OBJ_PAIR => {
-                        const pair_a = @as(*obj_h.ObjPair, @ptrCast(@alignCast(a.as.obj)));
-                        const pair_b = @as(*obj_h.ObjPair, @ptrCast(@alignCast(b.as.obj)));
+                        const pair_a = @as(*object_h.ObjPair, @ptrCast(@alignCast(a.as.obj)));
+                        const pair_b = @as(*object_h.ObjPair, @ptrCast(@alignCast(b.as.obj)));
 
                         return valuesEqual(pair_a.key, pair_b.key) and
                             valuesEqual(pair_a.value, pair_b.value);
@@ -697,7 +855,7 @@ pub fn printValue(value: Value) void {
             print("{d} + {d}i", .{ c.r, c.i });
         },
         .VAL_OBJ => {
-            obj_h.printObject(value);
+            object_h.printObject(value);
         },
     }
 }
@@ -709,7 +867,7 @@ fn objToString(value: Value) []const u8 {
     switch (value.as.obj.?.type) {
         .OBJ_STRING => return value.as_zstring(),
         .OBJ_FUNCTION => {
-            const function = @as(*obj_h.ObjFunction, @ptrCast(@alignCast(value.as.obj)));
+            const function = @as(*object_h.ObjFunction, @ptrCast(@alignCast(value.as.obj)));
             if (function.*.name) |name| {
                 return std.fmt.allocPrint(std.heap.page_allocator, "<fn {s}>", .{name.*.chars[0..@intCast(name.*.length)]}) catch unreachable;
             } else {
@@ -717,7 +875,7 @@ fn objToString(value: Value) []const u8 {
             }
         },
         .OBJ_HASH_TABLE => {
-            const ht = @as(*obj_h.ObjHashTable, @ptrCast(@alignCast(value.as.obj)));
+            const ht = @as(*object_h.ObjHashTable, @ptrCast(@alignCast(value.as.obj)));
             var result = std.fmt.allocPrint(std.heap.page_allocator, "{{", .{}) catch unreachable;
 
             var count: i32 = 0;
@@ -746,10 +904,17 @@ fn objToString(value: Value) []const u8 {
         .OBJ_FVECTOR => return "<vector>",
         .OBJ_LINKED_LIST => return "<list>",
         .OBJ_PAIR => {
-            const pair = @as(*obj_h.ObjPair, @ptrCast(@alignCast(value.as.obj)));
+            const pair = @as(*object_h.ObjPair, @ptrCast(@alignCast(value.as.obj)));
             const keyStr = valueToString(pair.key);
             const valueStr = valueToString(pair.value);
             return std.fmt.allocPrint(std.heap.page_allocator, "({s}, {s})", .{ keyStr, valueStr }) catch unreachable;
+        },
+        .OBJ_SYMBOL => {
+            const symbol = @as(*object_h.ObjSymbol, @ptrCast(@alignCast(value.as.obj)));
+            const expr_str = symbol.expr.toString(std.heap.page_allocator) catch unreachable;
+            defer std.heap.page_allocator.free(expr_str);
+            const result = std.fmt.allocPrint(std.heap.page_allocator, "{s}", .{expr_str}) catch unreachable;
+            return result;
         },
         else => return "<object>",
     }

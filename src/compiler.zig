@@ -1,7 +1,12 @@
-const print = @import("std").debug.print;
+/// MufiZ Compiler Module
+/// This module implements the bytecode compiler for the MufiZ language.
+/// It handles parsing, semantic analysis, and bytecode generation.
+/// The compiler uses a single-pass approach with recursive descent parsing.
 const std = @import("std");
+const print = std.debug.print;
 
 const debug_opts = @import("debug");
+const features = @import("features");
 
 const chunk_h = @import("chunk.zig");
 const Chunk = chunk_h.Chunk;
@@ -14,14 +19,26 @@ const compiler_arena = @import("compiler_arena.zig");
 const memcmp = mem_utils.memcmp;
 const object_h = @import("object.zig");
 const ObjFunction = object_h.ObjFunction;
-const scanner_h = @import("scanner.zig");
+const scanner_h = @import("scanner_optimized.zig");
 const Token = scanner_h.Token;
 const TokenType = scanner_h.TokenType;
-const strlen = @import("mem_utils.zig").strlen;
 const value_h = @import("value.zig");
 const Value = value_h.Value;
 const Complex = value_h.Complex;
 const vm_h = @import("vm.zig");
+const type_system = @import("type_system.zig");
+const type_checker = @import("type_checker.zig");
+const type_annotations = @import("type_annotations.zig");
+
+/// Helper to create a Value wrapping a string object (uses copyString — for runtime/dynamic strings).
+fn makeStringValue(start: [*]const u8, length: usize) Value {
+    return Value.init_obj(@ptrCast(object_h.copyString(start, @intCast(length))));
+}
+
+/// Helper to create a Value wrapping a string literal object (uses copyStringLiteral — for compile-time known strings).
+fn makeStringLiteralValue(start: [*]const u8, length: usize) Value {
+    return Value.init_obj(@ptrCast(object_h.copyStringLiteral(start, @intCast(length))));
+}
 
 // Global error manager and variable tracking
 pub var globalErrorManager: errors.ErrorManager = undefined;
@@ -30,11 +47,9 @@ pub var errorManagerInitialized: bool = false;
 
 // Track all declared variables for suggestion system
 pub fn addKnownVariable(name: []const u8) void {
-    if (errorManagerInitialized) {
-        // Use compiler arena for temporary variable tracking
-        const allocator = compiler_arena.getCompilerAllocator();
-        knownVariables.append(allocator, name) catch {};
-    }
+    _ = name;
+    // Variable tracking disabled to avoid memory management issues in REPL
+    // The suggestion system will work without prior variable tracking
 }
 
 pub fn findSimilarVariables(name: []const u8, allocator: std.mem.Allocator) []const []const u8 {
@@ -69,6 +84,41 @@ pub fn setScannerErrorManager() void {
     scanner_h.errorManagerInitialized = errorManagerInitialized;
 }
 
+/// Tracks global variable assignment counts for optimization
+const GlobalAnalyzer = struct {
+    counts: std.AutoHashMap(u64, u32),
+    allocator: std.mem.Allocator,
+
+    pub fn init(allocator: std.mem.Allocator) GlobalAnalyzer {
+        return .{
+            .counts = std.AutoHashMap(u64, u32).init(allocator),
+            .allocator = allocator,
+        };
+    }
+
+    pub fn deinit(self: *GlobalAnalyzer) void {
+        self.counts.deinit();
+    }
+
+    pub fn recordAssignment(self: *GlobalAnalyzer, name: []const u8) void {
+        const h = object_h.hashString(name.ptr, name.len);
+        const entry = self.counts.getOrPut(h) catch return;
+        if (!entry.found_existing) {
+            entry.value_ptr.* = 1;
+        } else {
+            entry.value_ptr.* += 1;
+        }
+    }
+
+    pub fn isConstant(self: *GlobalAnalyzer, name: []const u8) bool {
+        const h = object_h.hashString(name.ptr, name.len);
+        const count = self.counts.get(h) orelse 0;
+        return count <= 1; // Assigned once (definition) or never
+    }
+};
+
+var global_analyzer: ?GlobalAnalyzer = null;
+
 pub const Parser = struct {
     current: Token,
     previous: Token,
@@ -79,18 +129,23 @@ pub const Parser = struct {
 
 pub const PREC_NONE: i32 = 0;
 pub const PREC_ASSIGNMENT: i32 = 1;
-pub const PREC_OR: i32 = 2;
-pub const PREC_AND: i32 = 3;
-pub const PREC_EQUALITY: i32 = 4;
-pub const PREC_COMPARISON: i32 = 5;
-pub const PREC_TERM: i32 = 6;
-pub const PREC_RANGE: i32 = 7; // Between PREC_TERM and PREC_FACTOR
-pub const PREC_FACTOR: i32 = 8;
-pub const PREC_EXPONENT: i32 = 9;
-pub const PREC_UNARY: i32 = 10;
-pub const PREC_CALL: i32 = 11;
-pub const PREC_INDEX: i32 = 12;
-pub const PREC_PRIMARY: i32 = 13;
+pub const PREC_TERNARY: i32 = 2;
+pub const PREC_OR: i32 = 3;
+pub const PREC_AND: i32 = 4;
+pub const PREC_BIT_OR: i32 = 5; // bitwise OR
+pub const PREC_BIT_XOR: i32 = 6; // bitwise XOR
+pub const PREC_BIT_AND: i32 = 7; // bitwise AND
+pub const PREC_EQUALITY: i32 = 8;
+pub const PREC_COMPARISON: i32 = 9;
+pub const PREC_SHIFT: i32 = 10; // bit shifts
+pub const PREC_TERM: i32 = 11;
+pub const PREC_RANGE: i32 = 12; // Between PREC_TERM and PREC_FACTOR
+pub const PREC_FACTOR: i32 = 13;
+pub const PREC_EXPONENT: i32 = 14;
+pub const PREC_UNARY: i32 = 15;
+pub const PREC_CALL: i32 = 16;
+pub const PREC_INDEX: i32 = 17;
+pub const PREC_PRIMARY: i32 = 18;
 pub const Precedence = u32;
 
 pub const ParseFn = ?*const fn (bool) void;
@@ -310,6 +365,18 @@ pub fn emitBytes(byte1: u8, byte2: u8) void {
     emitByte(byte1);
     emitByte(byte2);
 }
+
+/// Emit a global slot instruction with support for slots > 255
+pub fn emitGlobalSlot(op: u8, slot: u32) void {
+    if (slot > 127) {
+        // Use 2-byte encoding: high bit set + upper 8 bits, then lower 8 bits
+        emitBytes(op, @as(u8, @intCast((slot >> 8) | 0x80)));
+        emitByte(@as(u8, @intCast(slot & 0xFF)));
+    } else {
+        emitBytes(op, @as(u8, @intCast(slot)));
+    }
+}
+
 pub fn emitLoop(loopStart: i32) void {
     emitByte(@intFromEnum(OpCode.OP_LOOP));
     const offset: i32 = (currentChunk().*.count - loopStart) + 2;
@@ -334,11 +401,11 @@ pub fn emitJump(instruction: u8) i32 {
 }
 pub fn emitReturn() void {
     if (current.?.type_ == .TYPE_INITIALIZER) {
-        emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_LOCAL)), 0);
+        emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), 0);
     } else {
-        emitByte(@intCast(@intFromEnum(OpCode.OP_NIL)));
+        emitByte(@intFromEnum(OpCode.OP_NIL));
     }
-    emitByte(@intCast(@intFromEnum(OpCode.OP_RETURN)));
+    emitByte(@intFromEnum(OpCode.OP_RETURN));
 }
 pub fn makeConstant(value: Value) u8 {
     const constant: i32 = chunk_h.addConstant(currentChunk(), value);
@@ -357,9 +424,8 @@ pub fn emitConstant(value: Value) void {
     emitBytes(@intFromEnum(OpCode.OP_CONSTANT), makeConstant(value));
 }
 
-// Emit a single byte opcode
-pub fn emitSingleByte(byte: u8) void {
-    chunk_h.writeChunk(currentChunk(), byte, parser.previous.line);
+pub fn emitSymbolVariable(global: u8) void {
+    emitBytes(@intFromEnum(OpCode.OP_SYMBOL), global);
 }
 
 pub fn patchJump(offset: i32) void {
@@ -385,6 +451,12 @@ pub fn initCompiler(compiler: *Compiler, type_: FunctionType) void {
     compiler.*.scopeDepth = 0;
     compiler.*.function = object_h.newFunction();
     compiler.*.innermostLoop = null;
+
+    // Inherit source file from enclosing function
+    if (current) |enclosing| {
+        compiler.*.function.*.source_file = enclosing.function.*.source_file;
+    }
+
     current = compiler;
 
     // Set function name if not a script
@@ -410,29 +482,6 @@ pub fn initCompiler(compiler: *Compiler, type_: FunctionType) void {
         local.*.isCaptured = false;
     }
 }
-// pub fn initCompiler(compiler: [*c]Compiler, type_: FunctionType) void {
-//     compiler.*.enclosing = current;
-//     compiler.*.function = null;
-//     compiler.*.type_ = type_;
-//     compiler.*.localCount = 0;
-//     compiler.*.scopeDepth = 0;
-//     compiler.*.function = object_h.newFunction();
-//     current = compiler;
-//     if (type_ != .TYPE_SCRIPT) {
-//         current.*.function.*.name = object_h.copyString(parser.previous.start, parser.previous.length);
-//     }
-//     current.*.localCount += 1;
-//     const local: [*c]Local = &current.*.locals[@intCast(current.*.localCount)];
-//     local.*.depth = 0;
-//     local.*.isCaptured = false;
-//     if (type_ != .TYPE_FUNCTION) {
-//         local.*.name.start = @ptrCast(@constCast("self"));
-//         local.*.name.length = 4;
-//     } else {
-//         local.*.name.start = @ptrCast(@constCast(""));
-//         local.*.name.length = 0;
-//     }
-// }
 
 pub fn endCompiler() *ObjFunction {
     emitReturn();
@@ -455,9 +504,9 @@ pub fn endScope() void {
     current.?.scopeDepth -= 1;
     while ((current.?.localCount > 0) and (current.?.locals[@as(c_uint, @intCast(current.?.localCount - 1))].depth > current.?.scopeDepth)) {
         if (current.?.locals[@as(c_uint, @intCast(current.?.localCount - 1))].isCaptured) {
-            emitByte(@intCast(@intFromEnum(OpCode.OP_CLOSE_UPVALUE)));
+            emitByte(@intFromEnum(OpCode.OP_CLOSE_UPVALUE));
         } else {
-            emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+            emitByte(@intFromEnum(OpCode.OP_POP));
         }
         current.?.localCount -= 1;
     }
@@ -513,14 +562,22 @@ pub fn statement() void {
     }
 }
 pub fn declaration() void {
-    if (match(.TOKEN_CLASS)) {
+    if (match(.TOKEN_PUB)) {
+        pubDeclaration();
+    } else if (match(.TOKEN_CLASS)) {
         classDeclaration();
     } else if (match(.TOKEN_FUN)) {
         funDeclaration();
     } else if (match(.TOKEN_VAR)) {
         varDeclaration();
+    } else if (match(.TOKEN_SYM)) {
+        symDeclaration();
     } else if (match(.TOKEN_CONST)) {
         constDeclaration();
+    } else if (match(.TOKEN_IMPORT)) {
+        importStatement();
+    } else if (match(.TOKEN_FROM)) {
+        fromImportStatement();
     } else {
         statement();
     }
@@ -588,6 +645,7 @@ pub fn getRule(type_: TokenType) ParseRule {
         .TOKEN_IF => ParseRule{ .precedence = PREC_NONE },
         .TOKEN_NIL => ParseRule{ .prefix = &literal, .precedence = PREC_NONE },
         .TOKEN_OR => ParseRule{ .infix = &or_, .precedence = PREC_OR },
+        .TOKEN_QUESTION => ParseRule{ .infix = &ternary, .precedence = PREC_TERNARY },
         .TOKEN_PRINT => ParseRule{ .precedence = PREC_NONE },
         .TOKEN_RETURN => ParseRule{ .precedence = PREC_NONE },
         .TOKEN_SELF => ParseRule{ .prefix = &self_, .precedence = PREC_NONE },
@@ -601,6 +659,25 @@ pub fn getRule(type_: TokenType) ParseRule {
         .TOKEN_END => ParseRule{ .precedence = PREC_NONE },
         .TOKEN_CONST => ParseRule{ .precedence = PREC_NONE },
         .TOKEN_ARROW => ParseRule{ .infix = &pair, .precedence = PREC_TERM },
+        // Import tokens
+        .TOKEN_IMPORT => ParseRule{ .precedence = PREC_NONE },
+        .TOKEN_FROM => ParseRule{ .precedence = PREC_NONE },
+        .TOKEN_AS => ParseRule{ .precedence = PREC_NONE },
+        // Visibility tokens
+        .TOKEN_PUB => ParseRule{ .precedence = PREC_NONE },
+        // Bitwise operators
+        .TOKEN_BAND => ParseRule{ .infix = &binary, .precedence = PREC_BIT_AND },
+        .TOKEN_BOR => ParseRule{ .infix = &binary, .precedence = PREC_BIT_OR },
+        .TOKEN_BXOR => ParseRule{ .infix = &binary, .precedence = PREC_BIT_XOR },
+        .TOKEN_BNOT => ParseRule{ .prefix = &unary, .precedence = PREC_NONE },
+        .TOKEN_SHL => ParseRule{ .infix = &binary, .precedence = PREC_SHIFT },
+        .TOKEN_SHR => ParseRule{ .infix = &binary, .precedence = PREC_SHIFT },
+        // Element-wise operators for matrices
+        .TOKEN_STAR_DOT => ParseRule{ .infix = &binary, .precedence = PREC_FACTOR },
+        .TOKEN_SLASH_DOT => ParseRule{ .infix = &binary, .precedence = PREC_FACTOR },
+        .TOKEN_HAT_DOT => ParseRule{ .infix = &binary, .precedence = PREC_EXPONENT },
+        // Symbolic variables - @x accesses existing symbolic variables
+        .TOKEN_AT => ParseRule{ .prefix = &symbolVariable, .precedence = PREC_NONE },
         else => ParseRule{ .precedence = PREC_NONE },
     };
 }
@@ -625,7 +702,9 @@ pub fn parsePrecedence(precedence: Precedence) void {
         const infixRule: ParseFn = getRule(parser.previous.type).infix;
         infixRule.?(canAssign);
     }
-    if (canAssign and match(.TOKEN_EQUAL)) {
+    const isAssignment = check(.TOKEN_EQUAL) or check(.TOKEN_PLUS_EQUAL) or check(.TOKEN_MINUS_EQUAL) or check(.TOKEN_STAR_EQUAL) or check(.TOKEN_SLASH_EQUAL);
+    if (canAssign and isAssignment) {
+        advance();
         const suggestions = [_]errors.ErrorSuggestion{
             .{ .message = "You can only assign to variables and object properties" },
             .{ .message = "Check that the left side is a valid assignment target" },
@@ -636,12 +715,7 @@ pub fn parsePrecedence(precedence: Precedence) void {
 }
 
 pub fn identifierConstant(name: *Token) u8 {
-    return makeConstant(Value{
-        .type = .VAL_OBJ,
-        .as = .{
-            .obj = @ptrCast(object_h.copyStringLiteral(name.*.start, @intCast(name.*.length))),
-        },
-    });
+    return makeConstant(makeStringLiteralValue(name.*.start, @intCast(name.*.length)));
 }
 pub fn identifiersEqual(a: *Token, b: *Token) bool {
     if (a.*.length != b.*.length) return false;
@@ -745,113 +819,90 @@ fn addLocalWithConst(name: Token, isConst: bool) void {
     const varName = name.start[0..@intCast(name.length)];
     addKnownVariable(varName);
 }
-pub fn declareVariable() void {
+fn declareVariableImpl(isConst: bool) void {
     if (current.?.scopeDepth == 0) return;
     const name: *Token = &parser.previous;
-    {
-        var i: i32 = current.?.localCount - 1;
-        _ = &i;
-        while (i >= 0) : (i -= 1) {
-            var local: *Local = &current.?.locals[@as(c_uint, @intCast(i))];
-            _ = &local;
-            if ((local.*.depth != -1) and (local.*.depth < current.?.scopeDepth)) {
-                break;
-            }
-            if (identifiersEqual(name, &local.*.name)) {
-                const varName = name.start[0..@intCast(name.length)];
-                const suggestions = [_]errors.ErrorSuggestion{
-                    .{ .message = "Use a different variable name" },
-                    .{ .message = "Variables in the same scope must have unique names" },
-                    .{ .message = "Try alternative names", .example = std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "{s}2, new{s}, {s}Value", .{ varName, varName, varName }) catch "newName, value2" },
-                };
-                errorWithSuggestions(&parser.previous, .REDEFINED_VARIABLE, std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "Variable '{s}' already declared in this scope", .{varName}) catch "Variable already declared", &suggestions);
-                return;
-            }
+    const kind = if (isConst) "Constant" else "Variable";
+    var i: i32 = current.?.localCount - 1;
+    while (i >= 0) : (i -= 1) {
+        const local: *Local = &current.?.locals[@as(c_uint, @intCast(i))];
+        if ((local.*.depth != -1) and (local.*.depth < current.?.scopeDepth)) {
+            break;
+        }
+        if (identifiersEqual(name, &local.*.name)) {
+            const varName = name.start[0..@intCast(name.length)];
+            const suggestions = [_]errors.ErrorSuggestion{
+                .{ .message = if (isConst) "Use a different constant name" else "Use a different variable name" },
+                .{ .message = if (isConst) "Constants in the same scope must have unique names" else "Variables in the same scope must have unique names" },
+                .{ .message = "Try alternative names", .example = std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "{s}2, new{s}, {s}Value", .{ varName, varName, varName }) catch "newName, value2" },
+            };
+            errorWithSuggestions(&parser.previous, .REDEFINED_VARIABLE, std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "{s} '{s}' already declared in this scope", .{ kind, varName }) catch "Already declared in this scope", &suggestions);
+            return;
         }
     }
-    addLocal(name.*);
+    addLocalWithConst(name.*, isConst);
+}
+
+pub fn declareVariable() void {
+    declareVariableImpl(false);
 }
 
 pub fn declareConstVariable() void {
-    if (current.?.scopeDepth == 0) return;
-    const name: *Token = &parser.previous;
-    {
-        var i: i32 = current.?.localCount - 1;
-        _ = &i;
-        while (i >= 0) : (i -= 1) {
-            var local: *Local = &current.?.locals[@as(c_uint, @intCast(i))];
-            _ = &local;
-            if ((local.*.depth != -1) and (local.*.depth < current.?.scopeDepth)) {
-                break;
-            }
-            if (identifiersEqual(name, &local.*.name)) {
-                const varName = name.start[0..@intCast(name.length)];
-                const suggestions = [_]errors.ErrorSuggestion{
-                    .{ .message = "Use a different constant name" },
-                    .{ .message = "Constants in the same scope must have unique names" },
-                    .{ .message = "Try alternative names", .example = std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "{s}2, new{s}, {s}Value", .{ varName, varName, varName }) catch "newName, value2" },
-                };
-                errorWithSuggestions(&parser.previous, .REDEFINED_VARIABLE, std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "Constant '{s}' already declared in this scope", .{varName}) catch "Constant already declared", &suggestions);
-                return;
-            }
-        }
-    }
-    addConstLocal(name.*);
+    declareVariableImpl(true);
+}
+
+fn parseVariableImpl(message: [*]const u8, isConst: bool) u8 {
+    consume(.TOKEN_IDENTIFIER, message);
+    declareVariableImpl(isConst);
+    if (current.?.scopeDepth > 0) return 0;
+    return identifierConstant(&parser.previous);
 }
 
 pub fn parseVariable(message: [*]const u8) u8 {
-    consume(.TOKEN_IDENTIFIER, message);
-    declareVariable();
-    if (current.?.scopeDepth > 0) return 0;
-    return identifierConstant(&parser.previous);
+    return parseVariableImpl(message, false);
 }
 
 pub fn parseConstVariable(message: [*]const u8) u8 {
-    consume(.TOKEN_IDENTIFIER, message);
-    declareConstVariable();
-    if (current.?.scopeDepth > 0) return 0;
-    return identifierConstant(&parser.previous);
+    return parseVariableImpl(message, true);
 }
+
 pub fn markInitialized() void {
     if (current.?.scopeDepth == 0) return;
     current.?.locals[@as(c_uint, @intCast(current.?.localCount - 1))].depth = current.?.scopeDepth;
 }
-pub fn defineVariable(global: u8) void {
+
+fn defineVariableImpl(global: u8, opcode: OpCode) void {
     if (current.?.scopeDepth > 0) {
         markInitialized();
         return;
     }
 
-    // Track global variable for suggestion system
-    if (errorManagerInitialized and global < currentChunk().*.constants.count) {
-        const constant = currentChunk().*.constants.values[@intCast(global)];
-        if (constant.type == .VAL_OBJ and object_h.isObjType(constant, .OBJ_STRING)) {
-            const objString = @as(*object_h.ObjString, @ptrCast(@alignCast(constant.as.obj)));
-            const varName = objString.chars[0..@intCast(objString.length)];
-            addKnownVariable(varName);
-        }
+    // Track global variable/constant for suggestion system
+    const constant = currentChunk().*.constants.values[@intCast(global)];
+    const name_obj = @as(*object_h.ObjString, @ptrCast(@alignCast(constant.as.obj)));
+    const name_slice = name_obj.chars[0..@intCast(name_obj.length)];
+
+    if (errorManagerInitialized) {
+        addKnownVariable(name_slice);
     }
 
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_DEFINE_GLOBAL)), global);
+    emitBytes(@intFromEnum(opcode), global);
+}
+
+pub fn defineVariable(global: u8) void {
+    defineVariableImpl(global, .OP_DEFINE_GLOBAL);
 }
 
 pub fn defineConstVariable(global: u8) void {
-    if (current.?.scopeDepth > 0) {
-        markInitialized();
-        return;
-    }
+    defineVariableImpl(global, .OP_DEFINE_CONST_GLOBAL);
+}
 
-    // Track global constant for suggestion system
-    if (errorManagerInitialized and global < currentChunk().*.constants.count) {
-        const constant = currentChunk().*.constants.values[@intCast(global)];
-        if (constant.type == .VAL_OBJ and object_h.isObjType(constant, .OBJ_STRING)) {
-            const objString = @as(*object_h.ObjString, @ptrCast(@alignCast(constant.as.obj)));
-            const varName = objString.chars[0..@intCast(objString.length)];
-            addKnownVariable(varName);
-        }
-    }
+pub fn definePublicVariable(global: u8) void {
+    defineVariableImpl(global, .OP_DEFINE_PUBLIC_GLOBAL);
+}
 
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_DEFINE_CONST_GLOBAL)), global);
+pub fn definePublicConstVariable(global: u8) void {
+    defineVariableImpl(global, .OP_DEFINE_PUBLIC_CONST_GLOBAL);
 }
 
 pub fn argumentList() u8 {
@@ -874,11 +925,133 @@ pub fn argumentList() u8 {
     consume(.TOKEN_RIGHT_PAREN, "Expect ')' after arguments.");
     return argCount;
 }
+fn getLastConstant(chunk: *Chunk) ?Value {
+    if (chunk.count < 2) return null;
+    if (chunk.code.?[@intCast(chunk.count - 2)] != @intFromEnum(OpCode.OP_CONSTANT)) return null;
+    const constant_idx = chunk.code.?[@intCast(chunk.count - 1)];
+    return chunk.constants.values[constant_idx];
+}
+
+fn foldUnary(operatorType: TokenType) bool {
+    const chunk = currentChunk();
+    if (chunk.count < 3) return false;
+
+    // Check if it is OP_CONSTANT <idx> <operator>
+    if (chunk.code.?[@intCast(chunk.count - 3)] != @intFromEnum(OpCode.OP_CONSTANT)) return false;
+    const value = chunk.constants.values[chunk.code.?[@intCast(chunk.count - 2)]];
+
+    var result: ?Value = null;
+    switch (operatorType) {
+        .TOKEN_BANG => {
+            if (value.type == .VAL_BOOL) {
+                result = Value.init_bool(!value.as.boolean);
+            } else if (value.type == .VAL_NIL) {
+                result = Value.init_bool(true);
+            }
+        },
+        .TOKEN_MINUS => {
+            if (value.type == .VAL_INT) {
+                result = Value.init_int(-value.as.num_int);
+            } else if (value.type == .VAL_DOUBLE) {
+                result = Value.init_double(-value.as.num_double);
+            }
+        },
+        else => {},
+    }
+
+    if (result) |res| {
+        chunk.count -= 3; // Remove OP_CONSTANT, index, and operator
+        emitConstant(res);
+        return true;
+    }
+    return false;
+}
+
+fn foldBinary(operatorType: TokenType) bool {
+    const chunk = currentChunk();
+
+    // Determine how many bytes the operator emitted
+    const op_size: u8 = switch (operatorType) {
+        .TOKEN_BANG_EQUAL, .TOKEN_GREATER_EQUAL, .TOKEN_LESS_EQUAL => 2,
+        else => 1,
+    };
+
+    if (chunk.count < 4 + op_size) return false;
+
+    const b_idx_pos: usize = @intCast(@as(i32, @intCast(chunk.count)) - op_size - 1);
+    const b_op_pos: usize = @intCast(@as(i32, @intCast(chunk.count)) - op_size - 2);
+    const a_idx_pos: usize = @intCast(@as(i32, @intCast(chunk.count)) - op_size - 3);
+    const a_op_pos: usize = @intCast(@as(i32, @intCast(chunk.count)) - op_size - 4);
+
+    if (chunk.code.?[b_op_pos] != @intFromEnum(OpCode.OP_CONSTANT)) return false;
+    if (chunk.code.?[a_op_pos] != @intFromEnum(OpCode.OP_CONSTANT)) return false;
+
+    const b = chunk.constants.values[chunk.code.?[b_idx_pos]];
+    const a = chunk.constants.values[chunk.code.?[a_idx_pos]];
+
+    var result: ?Value = null;
+
+    if (a.is_prim_num() and b.is_prim_num()) {
+        const da = a.as_num_double();
+        const db = b.as_num_double();
+        const is_int = a.is_int() and b.is_int();
+
+        switch (operatorType) {
+            .TOKEN_PLUS => {
+                if (is_int) result = Value.init_int(a.as_int() + b.as_int()) else result = Value.init_double(da + db);
+            },
+            .TOKEN_MINUS => {
+                if (is_int) result = Value.init_int(a.as_int() - b.as_int()) else result = Value.init_double(da - db);
+            },
+            .TOKEN_STAR => {
+                if (is_int) result = Value.init_int(a.as_int() * b.as_int()) else result = Value.init_double(da * db);
+            },
+            .TOKEN_SLASH => {
+                if (db != 0) result = Value.init_double(da / db);
+            },
+            .TOKEN_PERCENT => {
+                if (is_int and b.as_int() != 0) result = Value.init_int(@mod(a.as_int(), b.as_int())) else if (db != 0) result = Value.init_double(@mod(da, db));
+            },
+            .TOKEN_HAT => result = Value.init_double(std.math.pow(f64, da, db)),
+            .TOKEN_EQUAL_EQUAL => result = Value.init_bool(value_h.valuesEqual(a, b)),
+            .TOKEN_BANG_EQUAL => result = Value.init_bool(!value_h.valuesEqual(a, b)),
+            .TOKEN_GREATER => result = Value.init_bool(da > db),
+            .TOKEN_GREATER_EQUAL => result = Value.init_bool(da >= db),
+            .TOKEN_LESS => result = Value.init_bool(da < db),
+            .TOKEN_LESS_EQUAL => result = Value.init_bool(da <= db),
+            else => {},
+        }
+    } else if (a.is_string() and b.is_string() and operatorType == .TOKEN_PLUS) {
+        // String concatenation
+        const sa = a.as_string();
+        const sb = b.as_string();
+        const len = sa.length + sb.length;
+        const allocator = compiler_arena.getCompilerAllocator();
+        const buf = allocator.alloc(u8, len) catch return false;
+        @memcpy(buf[0..sa.length], sa.chars[0..sa.length]);
+        @memcpy(buf[sa.length..len], sb.chars[0..sb.length]);
+        result = Value.init_obj(@ptrCast(object_h.copyStringLiteral(buf.ptr, len)));
+    } else if (a.type == .VAL_BOOL and b.type == .VAL_BOOL) {
+        switch (operatorType) {
+            .TOKEN_EQUAL_EQUAL => result = Value.init_bool(a.as.boolean == b.as.boolean),
+            .TOKEN_BANG_EQUAL => result = Value.init_bool(a.as.boolean != b.as.boolean),
+            else => {},
+        }
+    }
+
+    if (result) |res| {
+        chunk.count -= (4 + op_size); // Remove constants and the operator
+        emitConstant(res);
+        return true;
+    }
+
+    return false;
+}
+
 pub fn and_(canAssign: bool) void {
     _ = canAssign;
-    var endJump: i32 = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP_IF_FALSE)));
-    _ = &endJump;
-    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+    const endJump = emitJump(@intFromEnum(OpCode.OP_JUMP_IF_FALSE));
+    emitByte(@intFromEnum(OpCode.OP_POP));
     parsePrecedence(PREC_AND);
     patchJump(endJump);
 }
@@ -887,95 +1060,73 @@ pub fn binary(canAssign: bool) void {
     const operatorType: TokenType = parser.previous.type;
     const rule: ParseRule = getRule(operatorType);
     parsePrecedence(rule.precedence +% 1);
-    while (true) {
-        switch (operatorType) {
-            .TOKEN_BANG_EQUAL => {
-                emitBytes(@intCast(@intFromEnum(OpCode.OP_EQUAL)), @intCast(@intFromEnum(OpCode.OP_NOT)));
-                break;
-            },
-            .TOKEN_EQUAL_EQUAL => {
-                emitByte(@intCast(@intFromEnum(OpCode.OP_EQUAL)));
-                break;
-            },
-            .TOKEN_GREATER => {
-                emitByte(@intCast(@intFromEnum(OpCode.OP_GREATER)));
-                break;
-            },
-            .TOKEN_GREATER_EQUAL => {
-                emitBytes(@intCast(@intFromEnum(OpCode.OP_LESS)), @intCast(@intFromEnum(OpCode.OP_NOT)));
-                break;
-            },
-            .TOKEN_LESS => {
-                emitByte(@intCast(@intFromEnum(OpCode.OP_LESS)));
-                break;
-            },
-            .TOKEN_LESS_EQUAL => {
-                emitBytes(@intCast(@intFromEnum(OpCode.OP_GREATER)), @intCast(@intFromEnum(OpCode.OP_NOT)));
-                break;
-            },
-            .TOKEN_PLUS => {
-                emitByte(@intCast(@intFromEnum(OpCode.OP_ADD)));
-                break;
-            },
-            .TOKEN_MINUS => {
-                emitByte(@intCast(@intFromEnum(OpCode.OP_SUBTRACT)));
-                break;
-            },
-            .TOKEN_STAR => {
-                emitByte(@intCast(@intFromEnum(OpCode.OP_MULTIPLY)));
-                break;
-            },
-            .TOKEN_SLASH => {
-                emitByte(@intCast(@intFromEnum(OpCode.OP_DIVIDE)));
-                break;
-            },
-            .TOKEN_PERCENT => {
-                emitByte(@intCast(@intFromEnum(OpCode.OP_MODULO)));
-                break;
-            },
-            .TOKEN_HAT => {
-                emitByte(@intCast(@intFromEnum(OpCode.OP_EXPONENT)));
-                break;
-            },
-            else => return,
-        }
-        break;
+
+    switch (operatorType) {
+        .TOKEN_BANG_EQUAL => emitBytes(@intFromEnum(OpCode.OP_EQUAL), @intFromEnum(OpCode.OP_NOT)),
+        .TOKEN_EQUAL_EQUAL => emitByte(@intFromEnum(OpCode.OP_EQUAL)),
+        .TOKEN_GREATER => emitByte(@intFromEnum(OpCode.OP_GREATER)),
+        .TOKEN_GREATER_EQUAL => emitBytes(@intFromEnum(OpCode.OP_LESS), @intFromEnum(OpCode.OP_NOT)),
+        .TOKEN_LESS => emitByte(@intFromEnum(OpCode.OP_LESS)),
+        .TOKEN_LESS_EQUAL => emitBytes(@intFromEnum(OpCode.OP_GREATER), @intFromEnum(OpCode.OP_NOT)),
+        .TOKEN_PLUS => emitByte(@intFromEnum(OpCode.OP_ADD)),
+        .TOKEN_MINUS => emitByte(@intFromEnum(OpCode.OP_SUBTRACT)),
+        .TOKEN_STAR => emitByte(@intFromEnum(OpCode.OP_MULTIPLY)),
+        .TOKEN_SLASH => emitByte(@intFromEnum(OpCode.OP_DIVIDE)),
+        .TOKEN_PERCENT => emitByte(@intFromEnum(OpCode.OP_MODULO)),
+        .TOKEN_HAT => emitByte(@intFromEnum(OpCode.OP_EXPONENT)),
+        .TOKEN_BAND => emitByte(@intFromEnum(OpCode.OP_BAND)),
+        .TOKEN_BOR => emitByte(@intFromEnum(OpCode.OP_BOR)),
+        .TOKEN_BXOR => emitByte(@intFromEnum(OpCode.OP_BXOR)),
+        .TOKEN_SHL => emitByte(@intFromEnum(OpCode.OP_SHL)),
+        .TOKEN_SHR => emitByte(@intFromEnum(OpCode.OP_SHR)),
+        // Element-wise operators
+        .TOKEN_STAR_DOT => emitByte(@intFromEnum(OpCode.OP_ELEMENT_WISE_MULTIPLY)),
+        .TOKEN_SLASH_DOT => emitByte(@intFromEnum(OpCode.OP_ELEMENT_WISE_DIVIDE)),
+        .TOKEN_HAT_DOT => emitByte(@intFromEnum(OpCode.OP_ELEMENT_WISE_POWER)),
+        else => {},
     }
+
+    if (features.constant_folding) _ = foldBinary(operatorType);
 }
 pub fn call(canAssign: bool) void {
-    _ = &canAssign;
-    var argCount: u8 = argumentList();
-    _ = &argCount;
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_CALL)), argCount);
+    _ = canAssign;
+    const argCount = argumentList();
+    emitBytes(@intFromEnum(OpCode.OP_CALL), argCount);
 }
 pub fn dot(canAssign: bool) void {
     consume(.TOKEN_IDENTIFIER, "Expect property name after '.'.");
-    var name: u8 = identifierConstant(&parser.previous);
-    _ = &name;
-    if ((@as(i32, @intFromBool(canAssign)) != 0) and (@as(i32, @intFromBool(match(.TOKEN_EQUAL))) != 0)) {
+    const name = identifierConstant(&parser.previous);
+    if (canAssign and match(.TOKEN_EQUAL)) {
         expression();
-        emitBytes(@intCast(@intFromEnum(OpCode.OP_SET_PROPERTY)), name);
+        emitBytes(@intFromEnum(OpCode.OP_SET_PROPERTY), name);
+    } else if (canAssign and (match(.TOKEN_PLUS_EQUAL) or match(.TOKEN_MINUS_EQUAL) or match(.TOKEN_STAR_EQUAL) or match(.TOKEN_SLASH_EQUAL))) {
+        const operatorType = parser.previous.type;
+        // Duplicate the receiver to use it for both GET and SET
+        emitByte(@intFromEnum(OpCode.OP_DUP));
+        emitBytes(@intFromEnum(OpCode.OP_GET_PROPERTY), name);
+        expression();
+        switch (operatorType) {
+            .TOKEN_PLUS_EQUAL => emitByte(@intFromEnum(OpCode.OP_ADD)),
+            .TOKEN_MINUS_EQUAL => emitByte(@intFromEnum(OpCode.OP_SUBTRACT)),
+            .TOKEN_STAR_EQUAL => emitByte(@intFromEnum(OpCode.OP_MULTIPLY)),
+            .TOKEN_SLASH_EQUAL => emitByte(@intFromEnum(OpCode.OP_DIVIDE)),
+            else => {},
+        }
+        emitBytes(@intFromEnum(OpCode.OP_SET_PROPERTY), name);
     } else if (match(.TOKEN_LEFT_PAREN)) {
-        var argCount: u8 = argumentList();
-        _ = &argCount;
-        emitBytes(@intCast(@intFromEnum(OpCode.OP_INVOKE)), name);
+        const argCount = argumentList();
+        emitBytes(@intFromEnum(OpCode.OP_INVOKE), name);
         emitByte(argCount);
     } else {
-        emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_PROPERTY)), name);
+        emitBytes(@intFromEnum(OpCode.OP_GET_PROPERTY), name);
     }
 }
 pub fn literal(canAssign: bool) void {
     _ = canAssign;
     switch (parser.previous.type) {
-        .TOKEN_FALSE => {
-            emitByte(@intCast(@intFromEnum(OpCode.OP_FALSE)));
-        },
-        .TOKEN_NIL => {
-            emitByte(@intCast(@intFromEnum(OpCode.OP_NIL)));
-        },
-        .TOKEN_TRUE => {
-            emitByte(@intCast(@intFromEnum(OpCode.OP_TRUE)));
-        },
+        .TOKEN_FALSE => emitByte(@intFromEnum(OpCode.OP_FALSE)),
+        .TOKEN_NIL => emitByte(@intFromEnum(OpCode.OP_NIL)),
+        .TOKEN_TRUE => emitByte(@intFromEnum(OpCode.OP_TRUE)),
         else => {},
     }
 }
@@ -1102,17 +1253,42 @@ fn isDigitChar(c: u8) bool {
 }
 pub fn or_(canAssign: bool) void {
     _ = canAssign;
-    var elseJump: i32 = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP_IF_FALSE)));
-    _ = &elseJump;
-    var endJump: i32 = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-    _ = &endJump;
+    const elseJump = emitJump(@intFromEnum(OpCode.OP_JUMP_IF_FALSE));
+    const endJump = emitJump(@intFromEnum(OpCode.OP_JUMP));
     patchJump(elseJump);
-    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+    emitByte(@intFromEnum(OpCode.OP_POP));
     parsePrecedence(PREC_OR);
     patchJump(endJump);
 }
+
+pub fn ternary(canAssign: bool) void {
+    _ = canAssign;
+
+    // Jump to else branch if condition is false
+    const elseJump: i32 = emitJump(@intFromEnum(OpCode.OP_JUMP_IF_FALSE));
+    emitByte(@intFromEnum(OpCode.OP_POP)); // Pop condition
+
+    // Parse the true expression
+    parsePrecedence(PREC_TERNARY);
+
+    // Jump over the false expression
+    const endJump: i32 = emitJump(@intFromEnum(OpCode.OP_JUMP));
+
+    // Patch the else jump to come here
+    patchJump(elseJump);
+    emitByte(@intFromEnum(OpCode.OP_POP)); // Pop condition (for false branch)
+
+    // Expect ':' separator
+    consume(.TOKEN_COLON, "Expect ':' after ternary true expression.");
+
+    // Parse the false expression
+    parsePrecedence(PREC_TERNARY);
+
+    // Patch the end jump
+    patchJump(endJump);
+}
 pub fn string(canAssign: bool) void {
-    _ = &canAssign;
+    _ = canAssign;
 
     var start = parser.previous.start + 1; // Skip opening quote
     var length: i32 = if (parser.previous.length >= 2) parser.previous.length - 2 else 0;
@@ -1210,7 +1386,7 @@ pub fn fstring(canAssign: bool) void {
     }
 
     // Emit format function call
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_GLOBAL)), makeConstant(Value.init_obj(@ptrCast(object_h.copyStringLiteral("format", 6)))));
+    emitBytes(@intFromEnum(OpCode.OP_GET_GLOBAL), makeConstant(Value.init_obj(@ptrCast(object_h.copyStringLiteral("format", 6)))));
 
     // Emit template string as first argument
     const template_value = Value.init_obj(@ptrCast(object_h.copyStringLiteral(template_buffer[0..template_pos].ptr, template_pos)));
@@ -1227,7 +1403,7 @@ pub fn fstring(canAssign: bool) void {
 
         if (expr_text.len == 0) {
             // Empty expression, emit nil
-            emitByte(@intCast(@intFromEnum(OpCode.OP_NIL)));
+            emitByte(@intFromEnum(OpCode.OP_NIL));
         } else {
             // Set up scanner for this expression
             scanner_h.scanner.start = expr_text.ptr;
@@ -1248,43 +1424,21 @@ pub fn fstring(canAssign: bool) void {
     parser.previous = saved_previous;
 
     // Call format function
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_CALL)), arg_count + 1);
+    emitBytes(@intFromEnum(OpCode.OP_CALL), arg_count + 1);
 }
-// pub fn array(canAssign: bool)  void {
-//     _ = &canAssign;
-//     var argCount: u8 = 0;
-//     _ = &argCount;
-//     if (!check(.TOKEN_RIGHT_SQPAREN)) {
-//         while (true) {
-//             expression();
-//             argCount +%= 1;
-//             if (@as(i32, @bitCast(@as(c_uint, argCount))) > 255) {
-//                 @"error"("Can't have more than 255 elements in an array.");
-//             }
-//             if (!match(.TOKEN_COMMA)) break;
-//         }
-//     }
-//     consume(.TOKEN_RIGHT_SQPAREN, "Expect ']' after array elements.");
-//     emitBytes(@intCast(@intFromEnum(OpCode.OP_ARRAY)), argCount);
-// Handle either dictionary or fvector literals
+fn emitRange(opcode: OpCode) void {
+    parsePrecedence(@as(c_uint, @bitCast(PREC_RANGE + 1)));
+    emitByte(@intFromEnum(opcode));
+}
+
 pub fn rangeExclusive(canAssign: bool) void {
     _ = canAssign;
-
-    // Parse the end expression (right hand side)
-    parsePrecedence(@as(c_uint, @bitCast(PREC_RANGE + 1)));
-
-    // Emit the range creation instruction with exclusive flag
-    emitByte(@intCast(@intFromEnum(OpCode.OP_RANGE)));
+    emitRange(.OP_RANGE);
 }
 
 pub fn rangeInclusive(canAssign: bool) void {
     _ = canAssign;
-
-    // Parse the end expression (right hand side)
-    parsePrecedence(@as(c_uint, @bitCast(PREC_RANGE + 1)));
-
-    // Emit the range creation instruction with inclusive flag
-    emitByte(@intCast(@intFromEnum(OpCode.OP_RANGE_INCLUSIVE)));
+    emitRange(.OP_RANGE_INCLUSIVE);
 }
 
 pub fn pair(canAssign: bool) void {
@@ -1294,50 +1448,9 @@ pub fn pair(canAssign: bool) void {
     parsePrecedence(@as(c_uint, @bitCast(PREC_TERM + 1)));
 
     // Emit the pair creation instruction
-    emitByte(@intCast(@intFromEnum(OpCode.OP_PAIR)));
+    emitByte(@intFromEnum(OpCode.OP_PAIR));
 }
 
-// Helper function to determine if the current token sequence looks like a range pattern
-fn isRangePattern() bool {
-    // Save current position
-    const savedCurrent = parser.current;
-    const savedPrevious = parser.previous;
-
-    // Try to parse a value followed by a range operator
-    if (check(.TOKEN_INT) or check(.TOKEN_DOUBLE) or check(.TOKEN_IDENTIFIER)) {
-        advance(); // Consume the start value
-
-        const hasRange = check(.TOKEN_RANGE_EXCLUSIVE) or check(.TOKEN_RANGE_INCLUSIVE);
-
-        // Restore position regardless of result
-        parser.current = savedCurrent;
-        parser.previous = savedPrevious;
-
-        return hasRange;
-    }
-
-    return false;
-}
-
-// Helper function to check the next token without consuming it
-fn checkNext(type_: TokenType) bool {
-    if (parser.current.type == .TOKEN_EOF) return false;
-
-    // Save current position
-    const saved = parser.current;
-
-    // Advance and check
-    advance();
-    const result = parser.current.type == type_;
-
-    // Restore token position
-    parser.current = saved;
-
-    return result;
-}
-
-// Note: This function appears to be unused but is left for historical reference
-// Float vectors are now handled by objectLiteral when isDict is false
 pub fn objectLiteral(canAssign: bool) void {
     _ = canAssign;
 
@@ -1355,7 +1468,7 @@ pub fn objectLiteral(canAssign: bool) void {
 
     if (isDict) {
         // It's a dictionary (hash table)
-        emitByte(@intCast(@intFromEnum(OpCode.OP_HASH_TABLE)));
+        emitByte(@intFromEnum(OpCode.OP_HASH_TABLE));
 
         if (!check(.TOKEN_RIGHT_BRACE)) {
             while (true) {
@@ -1380,7 +1493,7 @@ pub fn objectLiteral(canAssign: bool) void {
                 expression();
 
                 // Emit instruction to add entry to hash table
-                emitByte(@intCast(@intFromEnum(OpCode.OP_ADD_ENTRY)));
+                emitByte(@intFromEnum(OpCode.OP_ADD_ENTRY));
 
                 if (!match(.TOKEN_COMMA)) break;
 
@@ -1410,7 +1523,7 @@ pub fn objectLiteral(canAssign: bool) void {
             }
         }
 
-        emitBytes(@intCast(@intFromEnum(OpCode.OP_FVECTOR)), argCount);
+        emitBytes(@intFromEnum(OpCode.OP_FVECTOR), argCount);
     }
 
     consume(.TOKEN_RIGHT_BRACE, "Expect '}' after object literal");
@@ -1481,7 +1594,7 @@ fn matrixLiteral() void {
     consume(.TOKEN_RIGHT_SQPAREN, "Expect ']' after matrix literal");
 
     // Emit matrix creation instruction with dimensions
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_MATRIX)), rowCount);
+    emitBytes(@intFromEnum(OpCode.OP_MATRIX), rowCount);
     emitByte(colCount);
 }
 
@@ -1503,128 +1616,138 @@ fn regularVector() void {
         }
     }
     consume(.TOKEN_RIGHT_SQPAREN, "Expect ']' after vector elements.");
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_FVECTOR)), argCount);
+    emitBytes(@intFromEnum(OpCode.OP_FVECTOR), argCount);
 }
+/// Check if a local variable is const and emit an error if so. Returns true if const (caller should return).
+fn checkConstAssignment(name: Token, arg: i32, isLocal: bool) bool {
+    const varName = name.start[0..@intCast(name.length)];
+    var is_const = false;
+
+    if (isLocal) {
+        if (current.?.locals[@intCast(arg)].isConst) is_const = true;
+    }
+
+    if (is_const) {
+        const suggestions = [_]errors.ErrorSuggestion{
+            .{ .message = "Use 'var' instead of 'const' if you need to modify this variable" },
+            .{ .message = "Constants cannot be modified after declaration" },
+            .{ .message = "Declare as mutable", .example = "var myVariable = value;" },
+        };
+        var mutable_name = name;
+        errorWithSuggestions(&mutable_name, .INVALID_ASSIGNMENT, std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "Cannot assign to constant variable '{s}'", .{varName}) catch "Cannot assign to constant variable", &suggestions);
+        return true;
+    }
+    return false;
+}
+
+/// Emit an increment or decrement operation: get var, add/subtract 1, set var.
+fn emitIncDec(getOp: u8, setOp: u8, arg: i32, opcode: OpCode) void {
+    const argByte = @as(u8, @bitCast(@as(i8, @truncate(arg))));
+    emitBytes(getOp, argByte);
+    emitConstant(Value.init_int(1));
+    emitByte(@intFromEnum(opcode));
+    emitBytes(setOp, argByte);
+}
+
+fn emitIncDecGlobal(getOp: u8, setOp: u8, arg: i32, opcode: OpCode, isSingleByte: bool) void {
+    if (isSingleByte) {
+        const argByte = @as(u8, @bitCast(@as(i8, @truncate(arg))));
+        emitBytes(getOp, argByte);
+        emitConstant(Value.init_int(1));
+        emitByte(@intFromEnum(opcode));
+        emitBytes(setOp, argByte);
+    } else {
+        const slot = @as(u32, @intCast(arg));
+        emitGlobalSlot(getOp, slot);
+        emitConstant(Value.init_int(1));
+        emitByte(@intFromEnum(opcode));
+        emitGlobalSlot(setOp, slot);
+    }
+}
+
 pub fn namedVariable(name: Token, canAssign: bool) void {
     var getOp: u8 = undefined;
     var setOp: u8 = undefined;
     var arg: i32 = resolveLocal(current.?, @constCast(&name));
     var isLocal: bool = false;
 
+    const name_slice = name.start[0..@intCast(name.length)];
+
     if (arg != -1) {
-        getOp = @intCast(@intFromEnum(OpCode.OP_GET_LOCAL));
-        setOp = @intCast(@intFromEnum(OpCode.OP_SET_LOCAL));
+        getOp = @intFromEnum(OpCode.OP_GET_LOCAL);
+        setOp = @intFromEnum(OpCode.OP_SET_LOCAL);
         isLocal = true;
     } else if ((blk: {
         arg = resolveUpvalue(current.?, @constCast(&name));
         break :blk arg;
     }) != -1) {
-        getOp = @intCast(@intFromEnum(OpCode.OP_GET_UPVALUE));
-        setOp = @intCast(@intFromEnum(OpCode.OP_SET_UPVALUE));
+        getOp = @intFromEnum(OpCode.OP_GET_UPVALUE);
+        setOp = @intFromEnum(OpCode.OP_SET_UPVALUE);
     } else {
-        // For now, we'll let undefined globals be caught at runtime
-        // since compile-time detection is complex with dynamic scoping
-        arg = @intCast(identifierConstant(@constCast(&name)));
-        getOp = @intCast(@intFromEnum(OpCode.OP_GET_GLOBAL));
-        setOp = @intCast(@intFromEnum(OpCode.OP_SET_GLOBAL));
+        const name_idx = identifierConstant(@constCast(&name));
+        const name_str_val = currentChunk().constants.values[name_idx];
+        const name_obj = @as(*object_h.ObjString, @ptrCast(@alignCast(name_str_val.as.obj)));
+
+        // Use name-based lookup for builtins (always available)
+        const module_registry = @import("module_registry.zig");
+        const is_builtin = module_registry.isBuiltInModule(name_slice);
+
+        if (is_builtin) {
+            getOp = @intFromEnum(OpCode.OP_GET_GLOBAL);
+            setOp = @intFromEnum(OpCode.OP_SET_GLOBAL);
+            arg = @intCast(name_idx);
+        } else {
+            // Project globals use slot-based access
+            getOp = @intFromEnum(OpCode.OP_GET_GLOBAL_SLOT);
+            setOp = @intFromEnum(OpCode.OP_SET_GLOBAL_SLOT_KEEP);
+            arg = @intCast(vm_h.getGlobalSlot(name_obj));
+        }
     }
-    if ((@as(i32, @intFromBool(canAssign)) != 0) and (@as(i32, @intFromBool(match(.TOKEN_EQUAL))) != 0)) {
-        // Check if trying to assign to a const local variable (only for locals)
-        if (isLocal and current.?.locals[@intCast(arg)].isConst) {
-            const varName = name.start[0..@intCast(name.length)];
-            const suggestions = [_]errors.ErrorSuggestion{
-                .{ .message = "Use 'var' instead of 'const' if you need to modify this variable" },
-                .{ .message = "Constants cannot be modified after declaration" },
-                .{ .message = "Declare as mutable", .example = "var myVariable = value;" },
-            };
-            errorWithSuggestions(&parser.previous, .INVALID_ASSIGNMENT, std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "Cannot assign to constant variable '{s}'", .{varName}) catch "Cannot assign to constant variable", &suggestions);
-            return;
+
+    if (canAssign and match(.TOKEN_EQUAL)) {
+        if (checkConstAssignment(name, arg, isLocal)) return;
+        expression();
+        if (isLocal or getOp == @intFromEnum(OpCode.OP_GET_GLOBAL)) {
+            const argByte = @as(u8, @bitCast(@as(i8, @truncate(arg))));
+            emitBytes(setOp, argByte);
+        } else {
+            emitGlobalSlot(setOp, @as(u32, @intCast(arg)));
+        }
+    } else if (canAssign and (match(.TOKEN_PLUS_EQUAL) or match(.TOKEN_MINUS_EQUAL) or match(.TOKEN_STAR_EQUAL) or match(.TOKEN_SLASH_EQUAL))) {
+        if (checkConstAssignment(name, arg, isLocal)) return;
+        if (isLocal or getOp == @intFromEnum(OpCode.OP_GET_GLOBAL)) {
+            const argByte = @as(u8, @bitCast(@as(i8, @truncate(arg))));
+            emitBytes(getOp, argByte);
+        } else {
+            emitGlobalSlot(getOp, @as(u32, @intCast(arg)));
         }
         expression();
-        emitBytes(setOp, @as(u8, @bitCast(@as(i8, @truncate(arg)))));
-    } else if ((((@as(i32, @intFromBool(match(.TOKEN_PLUS_EQUAL))) != 0) or (@as(i32, @intFromBool(match(.TOKEN_MINUS_EQUAL))) != 0)) or (@as(i32, @intFromBool(match(.TOKEN_STAR_EQUAL))) != 0)) or (@as(i32, @intFromBool(match(.TOKEN_SLASH_EQUAL))) != 0)) {
-        // Check if trying to assign to a const local variable (only for locals)
-        if (isLocal and current.?.locals[@intCast(arg)].isConst) {
-            const varName = name.start[0..@intCast(name.length)];
-            const suggestions = [_]errors.ErrorSuggestion{
-                .{ .message = "Use 'var' instead of 'const' if you need to modify this variable" },
-                .{ .message = "Constants cannot be modified with assignment operators" },
-                .{ .message = "Declare as mutable", .example = "var myVariable = value;" },
-            };
-            errorWithSuggestions(&parser.previous, .INVALID_ASSIGNMENT, std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "Cannot assign to constant variable '{s}'", .{varName}) catch "Cannot assign to constant variable", &suggestions);
-            return;
+        switch (parser.previous.type) {
+            .TOKEN_PLUS_EQUAL => emitByte(@intFromEnum(OpCode.OP_ADD)),
+            .TOKEN_MINUS_EQUAL => emitByte(@intFromEnum(OpCode.OP_SUBTRACT)),
+            .TOKEN_STAR_EQUAL => emitByte(@intFromEnum(OpCode.OP_MULTIPLY)),
+            .TOKEN_SLASH_EQUAL => emitByte(@intFromEnum(OpCode.OP_DIVIDE)),
+            else => {},
         }
-        emitBytes(getOp, @as(u8, @bitCast(@as(i8, @truncate(arg)))));
-        expression();
-        while (true) {
-            switch (parser.previous.type) {
-                .TOKEN_PLUS_EQUAL => {
-                    emitByte(@intCast(@intFromEnum(OpCode.OP_ADD)));
-                    break;
-                },
-                .TOKEN_MINUS_EQUAL => {
-                    emitByte(@intCast(@intFromEnum(OpCode.OP_SUBTRACT)));
-                    break;
-                },
-                .TOKEN_STAR_EQUAL => {
-                    emitByte(@intCast(@intFromEnum(OpCode.OP_MULTIPLY)));
-                    break;
-                },
-                .TOKEN_SLASH_EQUAL => {
-                    emitByte(@intCast(@intFromEnum(OpCode.OP_DIVIDE)));
-                    break;
-                },
-                else => return,
-            }
-            break;
+        if (isLocal or getOp == @intFromEnum(OpCode.OP_GET_GLOBAL)) {
+            const argByte = @as(u8, @bitCast(@as(i8, @truncate(arg))));
+            emitBytes(setOp, argByte);
+        } else {
+            emitGlobalSlot(setOp, @as(u32, @intCast(arg)));
         }
-        emitBytes(setOp, @as(u8, @bitCast(@as(i8, @truncate(arg)))));
-    } else if (match(.TOKEN_PLUS_PLUS)) {
-        // Check if trying to increment a const local variable (only for locals)
-        if (isLocal and current.?.locals[@intCast(arg)].isConst) {
-            const varName = name.start[0..@intCast(name.length)];
-            const suggestions = [_]errors.ErrorSuggestion{
-                .{ .message = "Use 'var' instead of 'const' if you need to modify this variable" },
-                .{ .message = "Constants cannot be incremented" },
-                .{ .message = "Declare as mutable", .example = "var myVariable = value;" },
-            };
-            errorWithSuggestions(&parser.previous, .INVALID_ASSIGNMENT, std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "Cannot assign to constant variable '{s}'", .{varName}) catch "Cannot assign to constant variable", &suggestions);
-            return;
-        }
-        emitBytes(getOp, @as(u8, @bitCast(@as(i8, @truncate(arg)))));
-        emitByte(@intCast(@intFromEnum(OpCode.OP_CONSTANT)));
-        emitByte(makeConstant(Value{
-            .type = .VAL_INT,
-            .as = .{
-                .num_int = 1,
-            },
-        }));
-        emitByte(@intCast(@intFromEnum(OpCode.OP_ADD)));
-        emitBytes(setOp, @as(u8, @bitCast(@as(i8, @truncate(arg)))));
-    } else if (match(.TOKEN_MINUS_MINUS)) {
-        // Check if trying to decrement a const local variable (only for locals)
-        if (isLocal and current.?.locals[@intCast(arg)].isConst) {
-            const varName = name.start[0..@intCast(name.length)];
-            const suggestions = [_]errors.ErrorSuggestion{
-                .{ .message = "Use 'var' instead of 'const' if you need to modify this variable" },
-                .{ .message = "Constants cannot be decremented" },
-                .{ .message = "Declare as mutable", .example = "var myVariable = value;" },
-            };
-            errorWithSuggestions(&parser.previous, .INVALID_ASSIGNMENT, std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "Cannot assign to constant variable '{s}'", .{varName}) catch "Cannot assign to constant variable", &suggestions);
-            return;
-        }
-        emitBytes(getOp, @as(u8, @bitCast(@as(i8, @truncate(arg)))));
-        emitByte(@intCast(@intFromEnum(OpCode.OP_CONSTANT)));
-        emitByte(makeConstant(Value{
-            .type = .VAL_INT,
-            .as = .{
-                .num_int = 1,
-            },
-        }));
-        emitByte(@intCast(@intFromEnum(OpCode.OP_SUBTRACT)));
-        emitBytes(setOp, @as(u8, @bitCast(@as(i8, @truncate(arg)))));
+    } else if (canAssign and match(.TOKEN_PLUS_PLUS)) {
+        if (checkConstAssignment(name, arg, isLocal)) return;
+        emitIncDecGlobal(getOp, setOp, arg, .OP_ADD, isLocal or getOp == @intFromEnum(OpCode.OP_GET_GLOBAL));
+    } else if (canAssign and match(.TOKEN_MINUS_MINUS)) {
+        if (checkConstAssignment(name, arg, isLocal)) return;
+        emitIncDecGlobal(getOp, setOp, arg, .OP_SUBTRACT, isLocal or getOp == @intFromEnum(OpCode.OP_GET_GLOBAL));
     } else {
-        emitBytes(getOp, @as(u8, @bitCast(@as(i8, @truncate(arg)))));
+        if (isLocal or getOp == @intFromEnum(OpCode.OP_GET_GLOBAL)) {
+            const argByte = @as(u8, @bitCast(@as(i8, @truncate(arg))));
+            emitBytes(getOp, argByte);
+        } else {
+            emitGlobalSlot(getOp, @as(u32, @intCast(arg)));
+        }
     }
 }
 
@@ -1632,18 +1755,28 @@ pub fn variable(canAssign: bool) void {
     namedVariable(parser.previous, canAssign);
 }
 
+pub fn symbolVariable(canAssign: bool) void {
+    _ = canAssign;
+    // When @x is used in an expression, look up variable x as a symbol
+    if (!check(.TOKEN_IDENTIFIER)) {
+        errorAtCurrent("Expect variable name after '@'");
+        return;
+    }
+    const nameConstant = identifierConstant(&parser.current);
+    advance(); // consume the identifier
+    emitBytes(@intFromEnum(OpCode.OP_SYMBOL), nameConstant);
+}
+
 pub fn syntheticToken(text: [*]const u8) Token {
-    // Calculate the length to create a proper slice
     const length = mem_utils.strlen(text);
-    var token: Token = Token{
+    return Token{
         .type = .TOKEN_IDENTIFIER,
         .start = @ptrCast(@constCast(text)),
         .length = @as(i32, @intCast(length)),
         .line = 0,
     };
-    _ = &token;
-    return token;
 }
+
 pub fn super_(canAssign: bool) void {
     _ = canAssign;
     if (currentClass == null) {
@@ -1665,26 +1798,19 @@ pub fn super_(canAssign: bool) void {
     }
     consume(.TOKEN_DOT, "Expect '.' after 'super'.");
     consume(.TOKEN_IDENTIFIER, "Expect superclass method name.");
-    var name: u8 = identifierConstant(&parser.previous);
-    _ = &name;
+    const name = identifierConstant(&parser.previous);
 
     // Push 'self' as the receiver (this)
     namedVariable(syntheticToken("self"), false);
 
     if (match(.TOKEN_LEFT_PAREN)) {
-        var argCount: u8 = argumentList();
-        _ = &argCount;
-
-        // Use the "super" local variable that stores the superclass
+        const argCount = argumentList();
         namedVariable(syntheticToken("super"), false);
-
-        emitBytes(@intCast(@intFromEnum(OpCode.OP_SUPER_INVOKE)), name);
+        emitBytes(@intFromEnum(OpCode.OP_SUPER_INVOKE), name);
         emitByte(argCount);
     } else {
-        // Use the "super" local variable that stores the superclass
         namedVariable(syntheticToken("super"), false);
-
-        emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_SUPER)), name);
+        emitBytes(@intFromEnum(OpCode.OP_GET_SUPER), name);
     }
 }
 pub fn self_(canAssign: bool) void {
@@ -1705,87 +1831,81 @@ pub fn item_(canAssign: bool) void {
     _ = &canAssign;
     variable(false);
 }
-pub fn index_(canAssign: bool) void {
-    // Check if we're doing a slice operation or regular index
-    var isSlice = false;
 
-    // Parse the first index
+/// Parse an index expression that may be `end`, `end - offset`, or a regular expression.
+fn parseIndexExpression() void {
     if (check(.TOKEN_END)) {
-        advance(); // consume 'end'
-
+        advance();
+        emitConstant(Value.init_int(-1));
         if (match(.TOKEN_MINUS)) {
-            // Parse the offset value for 'end - offset'
-            // Emit -1 first, then parse offset, then subtract
-            emitConstant(Value.init_int(-1));
             parsePrecedence(@as(c_uint, @bitCast(PREC_UNARY)));
-            emitByte(@intCast(@intFromEnum(OpCode.OP_SUBTRACT)));
-        } else {
-            // Simple 'end', use -1 as sentinel value
-            emitConstant(Value.init_int(-1));
+            emitByte(@intFromEnum(OpCode.OP_SUBTRACT));
         }
     } else {
-        // Regular index expression
         expression();
     }
+}
+
+pub fn index_(canAssign: bool) void {
+    var isSlice = false;
+    var is2DSlice = false;
+
+    // Parse the first index
+    parseIndexExpression();
 
     // Check if we have a colon for slice operation
     if (match(.TOKEN_COLON)) {
         isSlice = true;
+        parseIndexExpression();
 
-        // Parse the end index
-        if (check(.TOKEN_END)) {
-            advance(); // consume 'end'
-
-            if (match(.TOKEN_MINUS)) {
-                // Parse the offset value for 'end - offset'
-                // Emit -1 first, then parse offset, then subtract
-                emitConstant(Value.init_int(-1));
-                parsePrecedence(@as(c_uint, @bitCast(PREC_UNARY)));
-                emitByte(@intCast(@intFromEnum(OpCode.OP_SUBTRACT)));
+        // Check for 2D slicing: m[r1:r2, c1:c2]
+        if (match(.TOKEN_COMMA)) {
+            is2DSlice = true;
+            // Parse column start:end
+            parseIndexExpression();
+            if (match(.TOKEN_COLON)) {
+                parseIndexExpression();
             } else {
-                // Simple 'end', use -1 as sentinel value
-                emitConstant(Value.init_int(-1));
+                // If no colon after comma, treat as single column index
+                // Emit a constant for the end (same as start)
+                emitConstant(Value.init_int(0)); // Will be fixed by VM
             }
-        } else {
-            // Regular end index
-            expression();
         }
+    } else if (match(.TOKEN_COMMA)) {
+        // 2D indexing without slice: m[r, c]
+        // We emit OP_GET_INDEX now to get the row, then the final OP_GET_INDEX
+        // will get the column from that row.
+        emitByte(@intFromEnum(OpCode.OP_GET_INDEX));
+        parseIndexExpression();
     }
 
     consume(.TOKEN_RIGHT_SQPAREN, "Expect ']' after index expression.");
 
-    if (isSlice) {
-        // Handle slice operation
-        emitByte(@intCast(@intFromEnum(OpCode.OP_SLICE)));
+    if (is2DSlice) {
+        emitByte(@intFromEnum(OpCode.OP_MATRIX_SLICE));
+    } else if (isSlice) {
+        emitByte(@intFromEnum(OpCode.OP_SLICE));
     } else if (canAssign and match(.TOKEN_EQUAL)) {
-        // Handle assignment to index
         expression();
-        emitByte(@intCast(@intFromEnum(OpCode.OP_SET_INDEX)));
+        emitByte(@intFromEnum(OpCode.OP_SET_INDEX));
     } else {
-        // Handle regular indexing (VM will detect matrices and return matrix row objects)
-        emitByte(@intCast(@intFromEnum(OpCode.OP_GET_INDEX)));
+        emitByte(@intFromEnum(OpCode.OP_GET_INDEX));
     }
 }
 
 pub fn unary(canAssign: bool) void {
-    _ = &canAssign;
-    var operatorType: TokenType = parser.previous.type;
-    _ = &operatorType;
+    _ = canAssign;
+    const operatorType = parser.previous.type;
     parsePrecedence(@as(c_uint, @bitCast(PREC_UNARY)));
-    while (true) {
-        switch (operatorType) {
-            .TOKEN_BANG => {
-                emitByte(@intCast(@intFromEnum(OpCode.OP_NOT)));
-                break;
-            },
-            .TOKEN_MINUS => {
-                emitByte(@intCast(@intFromEnum(OpCode.OP_NEGATE)));
-                break;
-            },
-            else => break,
-        }
-        break;
+
+    switch (operatorType) {
+        .TOKEN_BANG => emitByte(@intFromEnum(OpCode.OP_NOT)),
+        .TOKEN_MINUS => emitByte(@intFromEnum(OpCode.OP_NEGATE)),
+        .TOKEN_BNOT => emitByte(@intFromEnum(OpCode.OP_BNOT)),
+        else => {},
     }
+
+    if (features.constant_folding) _ = foldUnary(operatorType);
 }
 
 pub fn block() void {
@@ -1796,7 +1916,6 @@ pub fn block() void {
 }
 pub fn function(type_: FunctionType) void {
     var compiler: Compiler = undefined;
-    _ = &compiler;
     initCompiler(&compiler, type_);
     beginScope();
     consume(.TOKEN_LEFT_PAREN, "Expect '(' after function name.");
@@ -1806,8 +1925,7 @@ pub fn function(type_: FunctionType) void {
             if (current.?.function.*.arity > 255) {
                 errorAtCurrent("Can't have more than 255 parameters.");
             }
-            var constant: u8 = parseVariable("Expect parameter name.");
-            _ = &constant;
+            const constant = parseVariable("Expect parameter name.");
             defineVariable(constant);
             if (!match(.TOKEN_COMMA)) break;
         }
@@ -1815,47 +1933,33 @@ pub fn function(type_: FunctionType) void {
     consume(.TOKEN_RIGHT_PAREN, "Expect ')' after parameters.");
     consume(.TOKEN_LEFT_BRACE, "Expect '{' before function body.");
     block();
-    var function_1: *ObjFunction = endCompiler();
-    _ = &function_1;
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_CLOSURE)), makeConstant(Value{
-        .type = .VAL_OBJ,
-        .as = .{
-            .obj = @ptrCast(function_1),
-        },
-    }));
-    {
-        var i: i32 = 0;
-        _ = &i;
-        while (i < function_1.*.upvalueCount) : (i += 1) {
-            emitByte(if (compiler.upvalues[@as(c_uint, @intCast(i))].isLocal) 1 else 0);
-            emitByte(compiler.upvalues[@as(c_uint, @intCast(i))].index);
-        }
+    const function_1 = endCompiler();
+    emitBytes(@intFromEnum(OpCode.OP_CLOSURE), makeConstant(Value.init_obj(@ptrCast(function_1))));
+    var i: i32 = 0;
+    while (i < function_1.*.upvalueCount) : (i += 1) {
+        emitByte(if (compiler.upvalues[@as(c_uint, @intCast(i))].isLocal) 1 else 0);
+        emitByte(compiler.upvalues[@as(c_uint, @intCast(i))].index);
     }
 }
 pub fn method() void {
     consume(.TOKEN_IDENTIFIER, "Expect method name.");
-    var constant: u8 = identifierConstant(&parser.previous);
-    _ = &constant;
+    const constant = identifierConstant(&parser.previous);
     var type_: FunctionType = .TYPE_METHOD;
-    _ = &type_;
     if ((parser.previous.length == @as(i32, 4)) and (mem_utils.memcmp(@ptrCast(parser.previous.start), @ptrCast("init"), 4) == 0)) {
         type_ = .TYPE_INITIALIZER;
     }
     function(type_);
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_METHOD)), constant);
+    emitBytes(@intFromEnum(OpCode.OP_METHOD), constant);
 }
 
 pub fn classDeclaration() void {
     consume(.TOKEN_IDENTIFIER, "Expect class name.");
-    var className: Token = parser.previous;
-    _ = &className;
-    var nameConstant: u8 = identifierConstant(&parser.previous);
-    _ = &nameConstant;
+    const className = parser.previous;
+    const nameConstant = identifierConstant(&parser.previous);
     declareVariable();
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_CLASS)), nameConstant);
+    emitBytes(@intFromEnum(OpCode.OP_CLASS), nameConstant);
     defineVariable(nameConstant);
     var classCompiler: ClassCompiler = undefined;
-    _ = &classCompiler;
     classCompiler.enclosing = currentClass;
     classCompiler.hasSuperclass = false;
     currentClass = &classCompiler;
@@ -1867,7 +1971,7 @@ pub fn classDeclaration() void {
     if (match(.TOKEN_LESS)) {
         consume(.TOKEN_IDENTIFIER, "Expect superclass name.");
         variable(false);
-        if (identifiersEqual(&className, &parser.previous)) {
+        if (identifiersEqual(@constCast(&className), &parser.previous)) {
             const className_str = className.start[0..@intCast(className.length)];
             const suggestions = [_]errors.ErrorSuggestion{
                 .{ .message = "Inherit from a different class" },
@@ -1883,7 +1987,7 @@ pub fn classDeclaration() void {
         defineVariable(0);
 
         namedVariable(className, false);
-        emitByte(@intCast(@intFromEnum(OpCode.OP_INHERIT)));
+        emitByte(@intFromEnum(OpCode.OP_INHERIT));
         currentClass.?.hasSuperclass = true;
     }
 
@@ -1893,35 +1997,369 @@ pub fn classDeclaration() void {
         method();
     }
     consume(.TOKEN_RIGHT_BRACE, "Expect '}' after class body.");
-    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+    emitByte(@intFromEnum(OpCode.OP_POP));
 
     // End scope for methods, self, and super
     endScope();
 
     currentClass = currentClass.?.enclosing;
 }
+
+// Import statement handling functions
+pub fn importStatement() void {
+    if (check(.TOKEN_STRING)) {
+        // File import: import "file_path"
+        fileImportStatement();
+    } else if (check(.TOKEN_IDENTIFIER)) {
+        // Module import: import math
+        moduleImportStatement();
+    } else {
+        const suggestions = [_]errors.ErrorSuggestion{
+            .{ .message = "Provide a module name or file path after 'import'" },
+            .{ .message = "Use: import module_name; or import \"file.mufi\";" },
+        };
+        errorWithSuggestions(&parser.current, .EXPECTED_EXPRESSION, "Expect module name or file path after 'import'.", &suggestions);
+    }
+}
+
+pub fn moduleImportStatement() void {
+    consume(.TOKEN_IDENTIFIER, "Expect module name.");
+    const moduleName = parser.previous;
+
+    var alias: ?Token = null;
+    if (match(.TOKEN_AS)) {
+        consume(.TOKEN_IDENTIFIER, "Expect identifier after 'as'.");
+        alias = parser.previous;
+    }
+
+    consume(.TOKEN_SEMICOLON, "Expect ';' after import statement.");
+
+    // Emit the module name as a constant
+    const nameConstant = makeConstant(makeStringValue(moduleName.start, @intCast(moduleName.length)));
+
+    // If there's an alias, emit it too
+    if (alias) |aliasToken| {
+        var mutableAliasToken = aliasToken;
+        const aliasConstant = identifierConstant(&mutableAliasToken);
+        declareVariable();
+        emitByte(@intFromEnum(OpCode.OP_IMPORT_MODULE_AS));
+        emitByte(nameConstant);
+        emitByte(aliasConstant);
+
+        if (current.?.scopeDepth > 0) {
+            markInitialized();
+        }
+    } else {
+        emitBytes(@intFromEnum(OpCode.OP_IMPORT_MODULE), nameConstant);
+    }
+}
+
+pub fn fileImportStatement() void {
+    consume(.TOKEN_STRING, "Expect file path string.");
+    const filePath = parser.previous;
+
+    var alias: ?Token = null;
+    if (match(.TOKEN_AS)) {
+        consume(.TOKEN_IDENTIFIER, "Expect identifier after 'as'.");
+        alias = parser.previous;
+    }
+
+    consume(.TOKEN_SEMICOLON, "Expect ';' after import statement.");
+
+    // The file path token already includes quotes, so we need to remove them
+    const pathStart = filePath.start + 1; // Skip opening quote
+    const pathLength = filePath.length - 2; // Remove both quotes
+
+    const pathConstant = makeConstant(makeStringValue(pathStart, @intCast(pathLength)));
+
+    // Always execute the file first so its globals (pub and private) are defined
+    emitBytes(@intFromEnum(OpCode.OP_IMPORT_FILE), pathConstant);
+    // Pop the return value from the imported file
+    emitByte(@intFromEnum(OpCode.OP_POP));
+
+    if (alias) |aliasToken| {
+        // import "file.mufi" as helpers;
+        // Now create a module object with only pub members from the already-executed file
+        const aliasConstant = makeConstant(makeStringValue(aliasToken.start, @intCast(aliasToken.length)));
+        emitByte(@intFromEnum(OpCode.OP_IMPORT_FILE_AS));
+        emitByte(pathConstant);
+        emitByte(aliasConstant);
+    }
+}
+
+// from math import sin, cos;
+// from "file.mufi" import func1, func2;
+pub fn fromImportStatement() void {
+    // Check if it's a file import (string) or module import (identifier)
+    if (check(.TOKEN_STRING)) {
+        fromFileImportStatement();
+        return;
+    }
+
+    consume(.TOKEN_IDENTIFIER, "Expect module name after 'from'.");
+    const moduleName = parser.previous;
+
+    consume(.TOKEN_IMPORT, "Expect 'import' after module name.");
+
+    // Parse list of function names
+    var count: u8 = 0; // Track number of imports (reserved for future validation/limits)
+    while (true) {
+        consume(.TOKEN_IDENTIFIER, "Expect function name.");
+        const funcName = parser.previous;
+
+        // Emit module name and function name as constants
+        const moduleConstant = makeConstant(makeStringValue(moduleName.start, @intCast(moduleName.length)));
+        const funcConstant = makeConstant(makeStringValue(funcName.start, @intCast(funcName.length)));
+
+        emitByte(@intFromEnum(OpCode.OP_IMPORT_SPECIFIC));
+        emitByte(moduleConstant);
+        emitByte(funcConstant);
+
+        count += 1;
+
+        if (!match(.TOKEN_COMMA)) {
+            break;
+        }
+    }
+
+    consume(.TOKEN_SEMICOLON, "Expect ';' after import statement.");
+}
+
+// from "file.mufi" import func1, func2;
+// Validates that each imported name is pub in the file
+pub fn fromFileImportStatement() void {
+    consume(.TOKEN_STRING, "Expect file path string after 'from'.");
+    const filePath = parser.previous;
+
+    consume(.TOKEN_IMPORT, "Expect 'import' after file path.");
+
+    // The file path token includes quotes, so we need to remove them
+    const pathStart = filePath.start + 1; // Skip opening quote
+    const pathLength = filePath.length - 2; // Remove both quotes
+
+    // First, import the file so its globals are available
+    const pathConstant = makeConstant(makeStringValue(pathStart, @intCast(pathLength)));
+    emitBytes(@intFromEnum(OpCode.OP_IMPORT_FILE), pathConstant);
+    emitByte(@intFromEnum(OpCode.OP_POP));
+
+    // Then validate each imported name is public
+    var count: u8 = 0;
+    while (true) {
+        consume(.TOKEN_IDENTIFIER, "Expect function name.");
+        const funcName = parser.previous;
+
+        const pathConst = makeConstant(makeStringValue(pathStart, @intCast(pathLength)));
+        const funcConst = makeConstant(makeStringValue(funcName.start, @intCast(funcName.length)));
+
+        emitByte(@intFromEnum(OpCode.OP_FROM_IMPORT_FILE));
+        emitByte(pathConst);
+        emitByte(funcConst);
+
+        count += 1;
+
+        if (!match(.TOKEN_COMMA)) {
+            break;
+        }
+    }
+
+    consume(.TOKEN_SEMICOLON, "Expect ';' after import statement.");
+}
+
+pub fn pubDeclaration() void {
+    // pub can only be used at the top level (global scope)
+    if (current.?.scopeDepth > 0) {
+        const suggestions = [_]errors.ErrorSuggestion{
+            .{ .message = "'pub' can only be used for top-level declarations" },
+            .{ .message = "Move the declaration to the top level, or remove 'pub'" },
+        };
+        errorWithSuggestions(&parser.previous, .EXPECTED_EXPRESSION, "'pub' can only be used at the top level.", &suggestions);
+        return;
+    }
+
+    if (match(.TOKEN_FUN)) {
+        pubFunDeclaration();
+    } else if (match(.TOKEN_VAR)) {
+        pubVarDeclaration();
+    } else if (match(.TOKEN_SYM)) {
+        pubSymDeclaration();
+    } else if (match(.TOKEN_CONST)) {
+        pubConstDeclaration();
+    } else if (match(.TOKEN_CLASS)) {
+        pubClassDeclaration();
+    } else {
+        const suggestions = [_]errors.ErrorSuggestion{
+            .{ .message = "'pub' must be followed by 'fun', 'var', 'const', or 'class'" },
+            .{ .message = "Example: pub fun myFunc() { ... }", .example = "pub var x = 5;" },
+        };
+        errorWithSuggestions(&parser.current, .EXPECTED_EXPRESSION, "Expect declaration after 'pub'.", &suggestions);
+    }
+}
+
+pub fn pubFunDeclaration() void {
+    const global = parseVariable("Expect function name.");
+    markInitialized();
+    function(.TYPE_FUNCTION);
+    definePublicVariable(global);
+}
+
+pub fn pubVarDeclaration() void {
+    const global = parseVariable("Expect variable name.");
+    if (match(.TOKEN_EQUAL)) {
+        expression();
+    } else {
+        emitByte(@intFromEnum(OpCode.OP_NIL));
+    }
+    consume(.TOKEN_SEMICOLON, "Expect ';' after variable declaration.");
+    definePublicVariable(global);
+}
+
+pub fn pubSymDeclaration() void {
+    // Parse public symbolic variable declarations: pub sym x; or pub sym x, y, z;
+    const name = parseVariable("Expect variable name after 'sym'.");
+    
+    // Emit the symbolic variable declaration
+    emitSymbolVariable(name);
+    
+    // Define the variable in the current scope as public
+    definePublicVariable(name);
+    
+    // Handle multiple declarations: pub sym x, y, z;
+    while (match(.TOKEN_COMMA)) {
+        const next_name = parseVariable("Expect variable name after ','.");
+        emitSymbolVariable(next_name);
+        definePublicVariable(next_name);
+    }
+    
+    consume(.TOKEN_SEMICOLON, "Expect ';' after symbolic variable declaration.");
+}
+
+pub fn pubConstDeclaration() void {
+    const global = parseConstVariable("Expect constant name.");
+
+    if (!match(.TOKEN_EQUAL)) {
+        const suggestions = [_]errors.ErrorSuggestion{
+            .{ .message = "Add an initialization value after '='" },
+            .{ .message = "Constants must be given a value when declared" },
+            .{ .message = "Initialize the constant", .example = "pub const PI = 3.14159;" },
+        };
+        errorWithSuggestions(&parser.current, .EXPECTED_EXPRESSION, "Constants must be initialized.", &suggestions);
+        return;
+    }
+
+    expression();
+    consume(.TOKEN_SEMICOLON, "Expect ';' after constant declaration.");
+    definePublicConstVariable(global);
+}
+
+pub fn pubClassDeclaration() void {
+    consume(.TOKEN_IDENTIFIER, "Expect class name.");
+    const className = parser.previous;
+    const nameConstant = identifierConstant(&parser.previous);
+    declareVariable();
+    emitBytes(@intFromEnum(OpCode.OP_CLASS), nameConstant);
+    // Use pub define for the class
+    definePublicVariable(nameConstant);
+    var classCompiler: ClassCompiler = undefined;
+    classCompiler.enclosing = currentClass;
+    classCompiler.hasSuperclass = false;
+    currentClass = &classCompiler;
+
+    // Begin scope for methods and self
+    beginScope();
+    addLocal(syntheticToken("self"));
+
+    if (match(.TOKEN_LESS)) {
+        consume(.TOKEN_IDENTIFIER, "Expect superclass name.");
+        variable(false);
+        if (identifiersEqual(@constCast(&className), &parser.previous)) {
+            const className_str = className.start[0..@intCast(className.length)];
+            const suggestions = [_]errors.ErrorSuggestion{
+                .{ .message = "Inherit from a different class" },
+                .{ .message = "Remove the inheritance if not needed" },
+                .{ .message = "Classes cannot inherit from themselves" },
+            };
+            errorWithSuggestions(&parser.previous, .CLASS_INHERITANCE_ERROR, std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "Class '{s}' cannot inherit from itself", .{className_str}) catch "Class cannot inherit from itself", &suggestions);
+        }
+
+        // Store the superclass in a local variable named "super"
+        addLocal(syntheticToken("super"));
+        namedVariable(parser.previous, false);
+        defineVariable(0);
+
+        namedVariable(className, false);
+        emitByte(@intFromEnum(OpCode.OP_INHERIT));
+        currentClass.?.hasSuperclass = true;
+    }
+
+    namedVariable(className, false);
+    consume(.TOKEN_LEFT_BRACE, "Expect '{' before class body.");
+    while (!check(.TOKEN_RIGHT_BRACE) and !check(.TOKEN_EOF)) {
+        method();
+    }
+    consume(.TOKEN_RIGHT_BRACE, "Expect '}' after class body.");
+    emitByte(@intFromEnum(OpCode.OP_POP));
+
+    // End scope for methods, self, and super
+    endScope();
+
+    currentClass = currentClass.?.enclosing;
+}
+
 pub fn funDeclaration() void {
-    var global: u8 = parseVariable("Expect function name.");
-    _ = &global;
+    const global = parseVariable("Expect function name.");
     markInitialized();
     function(.TYPE_FUNCTION);
     defineVariable(global);
 }
 pub fn varDeclaration() void {
-    var global: u8 = parseVariable("Expect variable name.");
-    _ = &global;
+    const global = parseVariable("Expect variable name.");
+
+    // Check for optional type annotation: ": typename"
+    if (match(.TOKEN_COLON)) {
+        if (parser.current.type == .TOKEN_IDENTIFIER) {
+            const type_name = parser.current.start[0..@intCast(parser.current.length)];
+            const annotated_type = type_annotations.parseTypeNameString(type_name);
+
+            if (annotated_type == null) {
+                errorAtCurrent("Unknown type name");
+            }
+            advance();
+        } else {
+            errorAtCurrent("Expect type name after ':'");
+        }
+    }
+
     if (match(.TOKEN_EQUAL)) {
         expression();
     } else {
-        emitByte(@intCast(@intFromEnum(OpCode.OP_NIL)));
+        emitByte(@intFromEnum(OpCode.OP_NIL));
     }
     consume(.TOKEN_SEMICOLON, "Expect ';' after variable declaration.");
     defineVariable(global);
 }
 
+pub fn symDeclaration() void {
+    // Parse symbolic variable declarations: sym x; or sym x, y, z;
+    const name = parseVariable("Expect variable name after 'sym'.");
+    
+    // Emit the symbolic variable declaration
+    emitSymbolVariable(name);
+    
+    // Define the variable in the current scope
+    defineVariable(name);
+    
+    // Handle multiple declarations: sym x, y, z;
+    while (match(.TOKEN_COMMA)) {
+        const next_name = parseVariable("Expect variable name after ','.");
+        emitSymbolVariable(next_name);
+        defineVariable(next_name);
+    }
+    
+    consume(.TOKEN_SEMICOLON, "Expect ';' after symbolic variable declaration.");
+}
+
 pub fn constDeclaration() void {
-    var global: u8 = parseConstVariable("Expect constant name.");
-    _ = &global;
+    const global = parseConstVariable("Expect constant name.");
 
     // Constants MUST be initialized
     if (!match(.TOKEN_EQUAL)) {
@@ -1942,7 +2380,7 @@ pub fn constDeclaration() void {
 pub fn expressionStatement() void {
     expression();
     consume(.TOKEN_SEMICOLON, "Expect ';' after expression.");
-    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+    emitByte(@intFromEnum(OpCode.OP_POP));
 }
 pub fn forStatement() void {
     beginScope();
@@ -1953,14 +2391,12 @@ pub fn forStatement() void {
         expressionStatement();
     }
     var loopStart: i32 = currentChunk().*.count;
-    _ = &loopStart;
     var exitJump: i32 = -1;
-    _ = &exitJump;
     if (!match(.TOKEN_SEMICOLON)) {
         expression();
         consume(.TOKEN_SEMICOLON, "Expect ';' after loop condition.");
-        exitJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP_IF_FALSE)));
-        emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+        exitJump = emitJump(@intFromEnum(OpCode.OP_JUMP_IF_FALSE));
+        emitByte(@intFromEnum(OpCode.OP_POP));
     }
 
     // Set up loop tracking for break/continue
@@ -1969,12 +2405,10 @@ pub fn forStatement() void {
     current.?.innermostLoop = &loop;
 
     if (!match(.TOKEN_RIGHT_PAREN)) {
-        var bodyJump: i32 = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-        _ = &bodyJump;
-        var incrementStart: i32 = currentChunk().*.count;
-        _ = &incrementStart;
+        const bodyJump = emitJump(@intFromEnum(OpCode.OP_JUMP));
+        const incrementStart: i32 = currentChunk().*.count;
         expression();
-        emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+        emitByte(@intFromEnum(OpCode.OP_POP));
         consume(.TOKEN_RIGHT_PAREN, "Expect ')' after for clauses.");
         emitLoop(loopStart);
         loopStart = incrementStart;
@@ -1985,7 +2419,7 @@ pub fn forStatement() void {
     emitLoop(loopStart);
     if (exitJump != -1) {
         patchJump(exitJump);
-        emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+        emitByte(@intFromEnum(OpCode.OP_POP));
     }
 
     // Patch all break jumps to point here
@@ -2033,27 +2467,27 @@ pub fn foreachStatement() void {
     const itemSlot = current.?.localCount;
     addLocal(itemName);
     markInitialized();
-    emitByte(@intCast(@intFromEnum(OpCode.OP_NIL)));
+    emitByte(@intFromEnum(OpCode.OP_NIL));
 
     // Main loop start
     const loopStart: i32 = @intCast(currentChunk().*.count);
 
     // Condition: index < collection.length
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_LOCAL)), @intCast(indexSlot));
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_LOCAL)), @intCast(collectionSlot));
-    emitByte(@intCast(@intFromEnum(OpCode.OP_LENGTH)));
-    emitByte(@intCast(@intFromEnum(OpCode.OP_LESS)));
+    emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), @intCast(indexSlot));
+    emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), @intCast(collectionSlot));
+    emitByte(@intFromEnum(OpCode.OP_LENGTH));
+    emitByte(@intFromEnum(OpCode.OP_LESS));
 
     // Exit if condition is false
-    const exitJump: i32 = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP_IF_FALSE)));
-    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+    const exitJump: i32 = emitJump(@intFromEnum(OpCode.OP_JUMP_IF_FALSE));
+    emitByte(@intFromEnum(OpCode.OP_POP));
 
     // Set item = collection[index]
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_LOCAL)), @intCast(collectionSlot));
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_LOCAL)), @intCast(indexSlot));
-    emitByte(@intCast(@intFromEnum(OpCode.OP_GET_INDEX)));
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_SET_LOCAL)), @intCast(itemSlot));
-    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+    emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), @intCast(collectionSlot));
+    emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), @intCast(indexSlot));
+    emitByte(@intFromEnum(OpCode.OP_GET_INDEX));
+    emitBytes(@intFromEnum(OpCode.OP_SET_LOCAL), @intCast(itemSlot));
+    emitByte(@intFromEnum(OpCode.OP_POP));
 
     // Set up loop tracking for break/continue before executing body
     // For foreach, we'll patch continue jumps later to jump to increment
@@ -2074,18 +2508,18 @@ pub fn foreachStatement() void {
     }
 
     // Increment: index = index + 1
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_LOCAL)), @intCast(indexSlot));
+    emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), @intCast(indexSlot));
     emitConstant(Value.init_int(1));
-    emitByte(@intCast(@intFromEnum(OpCode.OP_ADD)));
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_SET_LOCAL)), @intCast(indexSlot));
-    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+    emitByte(@intFromEnum(OpCode.OP_ADD));
+    emitBytes(@intFromEnum(OpCode.OP_SET_LOCAL), @intCast(indexSlot));
+    emitByte(@intFromEnum(OpCode.OP_POP));
 
     // Jump back to condition check
     emitLoop(loopStart);
 
     // Patch exit jump
     patchJump(exitJump);
-    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+    emitByte(@intFromEnum(OpCode.OP_POP));
 
     // Patch all break jumps to point here
     for (loop.breakJumps.items) |breakJump| {
@@ -2102,14 +2536,12 @@ pub fn ifStatement() void {
     consume(.TOKEN_LEFT_PAREN, "Expect '(' after 'if'.");
     expression();
     consume(.TOKEN_RIGHT_PAREN, "Expect ')' after condition.");
-    var thenJump: i32 = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP_IF_FALSE)));
-    _ = &thenJump;
-    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+    const thenJump = emitJump(@intFromEnum(OpCode.OP_JUMP_IF_FALSE));
+    emitByte(@intFromEnum(OpCode.OP_POP));
     statement();
-    var elseJump: i32 = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-    _ = &elseJump;
+    const elseJump = emitJump(@intFromEnum(OpCode.OP_JUMP));
     patchJump(thenJump);
-    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+    emitByte(@intFromEnum(OpCode.OP_POP));
     if (match(.TOKEN_ELSE)) {
         statement();
     }
@@ -2118,7 +2550,7 @@ pub fn ifStatement() void {
 pub fn printStatement() void {
     expression();
     consume(.TOKEN_SEMICOLON, "Expect ';' after value.");
-    emitByte(@intCast(@intFromEnum(OpCode.OP_PRINT)));
+    emitByte(@intFromEnum(OpCode.OP_PRINT));
 }
 pub fn returnStatement() void {
     if (current.?.type_ == .TYPE_SCRIPT) {
@@ -2140,14 +2572,29 @@ pub fn returnStatement() void {
             };
             errorWithSuggestions(&parser.previous, .INVALID_RETURN, "Cannot return a value from an initializer", &suggestions);
         }
+
+        // Simple approach: parse the expression and check if last instruction was OP_CALL
+        const chunkBeforeExpr = currentChunk().count;
         expression();
         consume(.TOKEN_SEMICOLON, "Expect ';' after return value.");
-        emitByte(@intCast(@intFromEnum(OpCode.OP_RETURN)));
+
+        // Check if the last two bytes were OP_CALL + argCount, and convert to tail call
+        const chunk = currentChunk();
+        if (chunk.count >= chunkBeforeExpr + 2 and
+            chunk.code.?[@intCast(chunk.count - 2)] == @intFromEnum(OpCode.OP_CALL))
+        {
+            // Replace OP_CALL with OP_TAIL_CALL for tail position calls
+            chunk.code.?[@intCast(chunk.count - 2)] = @intFromEnum(OpCode.OP_TAIL_CALL);
+            // Don't emit OP_RETURN for tail calls - the tail call handles it
+        } else {
+            emitByte(@intFromEnum(OpCode.OP_RETURN));
+        }
     }
 }
 pub fn whileStatement() void {
-    var loopStart: i32 = @intCast(currentChunk().*.count);
-    _ = &loopStart;
+    beginScope();
+
+    const loopStart: i32 = @intCast(currentChunk().*.count);
 
     // Set up loop tracking for break/continue
     var loop = Loop.init(current.?.innermostLoop, loopStart, current.?.scopeDepth, .WHILE);
@@ -2157,27 +2604,27 @@ pub fn whileStatement() void {
     consume(.TOKEN_LEFT_PAREN, "Expect '(' after 'while'.");
     expression();
     consume(.TOKEN_RIGHT_PAREN, "Expect ')' after condition.");
-    var exitJump: i32 = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP_IF_FALSE)));
-    _ = &exitJump;
-    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+    const exitJump = emitJump(@intFromEnum(OpCode.OP_JUMP_IF_FALSE));
+    emitByte(@intFromEnum(OpCode.OP_POP));
     statement();
     emitLoop(loopStart);
     patchJump(exitJump);
-    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+    emitByte(@intFromEnum(OpCode.OP_POP));
 
     // Patch all break jumps to point here
     for (loop.breakJumps.items) |breakJump| {
         patchJump(breakJump);
     }
 
-    // While loops shouldn't have continue jumps to patch (they use direct loops)
-    // But let's be safe and patch them if they exist
+    // Patch all continue jumps to point to loop start
     for (loop.continueJumps.items) |continueJump| {
         patchJump(continueJump);
     }
 
-    // Restore the enclosing loop
+    // Restore previous loop
     current.?.innermostLoop = loop.enclosing;
+
+    endScope();
 }
 
 pub fn breakStatement() void {
@@ -2190,7 +2637,7 @@ pub fn breakStatement() void {
     consume(.TOKEN_SEMICOLON, "Expect ';' after 'break'.");
 
     // Emit a jump that will be patched to jump to the end of the loop
-    const jump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
+    const jump = emitJump(@intFromEnum(OpCode.OP_JUMP));
     current.?.innermostLoop.?.breakJumps.append(compiler_arena.getCompilerAllocator(), jump) catch unreachable;
 }
 
@@ -2207,7 +2654,7 @@ pub fn continueStatement() void {
     // For other loops, we can emit the loop instruction directly
     if (current.?.innermostLoop.?.loopType == .FOREACH) {
         // Emit a jump that will be patched to jump to the increment section
-        const jump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
+        const jump = emitJump(@intFromEnum(OpCode.OP_JUMP));
         current.?.innermostLoop.?.continueJumps.append(compiler_arena.getCompilerAllocator(), jump) catch unreachable;
     } else {
         // Emit a loop instruction to jump back to the start of the loop
@@ -2215,98 +2662,106 @@ pub fn continueStatement() void {
     }
 }
 
+/// Record a jump-to-end in the switch statement's end jump table.
+fn recordEndJump(endJumps: *[256]i32, endJumpCount: *usize) void {
+    const jump = emitJump(@intFromEnum(OpCode.OP_JUMP));
+    if (endJumpCount.* < 256) {
+        endJumps.*[endJumpCount.*] = jump;
+        endJumpCount.* += 1;
+    }
+}
+
+/// Parse a switch case body (block `{ ... }` or single expression) with break handling.
+/// After the body, emits a jump to the end of the switch.
+fn parseSwitchCaseBody(endJumps: *[256]i32, endJumpCount: *usize) void {
+    if (match(.TOKEN_LEFT_BRACE)) {
+        beginScope();
+        while (!check(.TOKEN_RIGHT_BRACE) and !check(.TOKEN_EOF)) {
+            if (match(.TOKEN_BREAK)) {
+                consume(.TOKEN_SEMICOLON, "Expect ';' after break.");
+                recordEndJump(endJumps, endJumpCount);
+                break;
+            } else {
+                statement();
+            }
+        }
+        consume(.TOKEN_RIGHT_BRACE, "Expect '}' after case body.");
+        endScope();
+    } else {
+        expression();
+        emitByte(@intFromEnum(OpCode.OP_POP));
+        if (match(.TOKEN_BREAK)) {
+            consume(.TOKEN_SEMICOLON, "Expect ';' after break.");
+            recordEndJump(endJumps, endJumpCount);
+        }
+    }
+    // Jump to end of switch after executing case
+    recordEndJump(endJumps, endJumpCount);
+}
+
+/// Emit a standard equality comparison against the switch variable.
+/// Emits: GET_LOCAL(switchVarSlot), OP_EQUAL, JUMP_IF_FALSE, OP_POP.
+/// Returns the skip jump offset to patch later.
+fn emitCaseComparison(switchVarSlot: i32) i32 {
+    emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), @intCast(switchVarSlot));
+    emitByte(@intFromEnum(OpCode.OP_EQUAL));
+    const skipJump = emitJump(@intFromEnum(OpCode.OP_JUMP_IF_FALSE));
+    emitByte(@intFromEnum(OpCode.OP_POP));
+    return skipJump;
+}
+
 pub fn switchStatement() void {
     consume(.TOKEN_LEFT_PAREN, "Expect '(' after 'switch'.");
-    expression(); // Parse the switch expression
+    expression();
     consume(.TOKEN_RIGHT_PAREN, "Expect ')' after switch condition.");
-
-    // Store the switch value for later comparisons
     consume(.TOKEN_LEFT_BRACE, "Expect '{' before switch cases.");
 
-    // Store the switch expression value in a local variable for later use
-    // This will let us compare it against case values, including ranges
+    // Store the switch expression value in a local variable for reuse
     beginScope();
     const switchVarSlot = current.?.localCount;
     addLocal(syntheticToken("__switch_value"));
     markInitialized();
+    emitBytes(@intFromEnum(OpCode.OP_SET_LOCAL), @intCast(switchVarSlot));
 
-    // Store the switch value in a local variable
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_SET_LOCAL)), @intCast(switchVarSlot));
-    // No need to pop here since OP_SET_LOCAL doesn't consume the value
-
-    // Keep track of all end jumps - simplified for now
     var endJumps: [256]i32 = undefined;
     var endJumpCount: usize = 0;
-
-    // Track default case location and whether we've seen one
     var hasDefault: bool = false;
     var defaultJump: i32 = -1;
 
-    // Track if we're in a case block for break statement handling
-    var inCaseBlock: bool = false;
-    var breakJumpPos: i32 = -1;
-
-    // Process each case until we reach the end of the switch block
     while (!check(.TOKEN_RIGHT_BRACE) and !check(.TOKEN_EOF)) {
         if (check(.TOKEN_IDENTIFIER) and parser.current.length == 1 and parser.current.start[0] == '_') {
-            // Handle default case: _ => ...
-            advance(); // consume '_'
+            // Default case: _ => ...
+            advance();
             consume(.TOKEN_ARROW, "Expect '=>' after default case.");
 
             if (hasDefault) {
                 @"error"("Cannot have more than one default case in a switch statement.");
             }
             hasDefault = true;
-
-            // Remember where the default case starts
             defaultJump = @intCast(currentChunk().*.count);
 
-            // Parse the default case body
+            // Parse default body
             if (match(.TOKEN_LEFT_BRACE)) {
-                inCaseBlock = true;
                 beginScope();
-
-                // Capture current position for break statements
-                breakJumpPos = @intCast(currentChunk().*.count);
-
                 block();
-
-                // Check for unconsumed break statements and handle them
-                if (inCaseBlock) {
-                    inCaseBlock = false;
-                }
-
                 endScope();
             } else {
                 expression();
-                emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
+                emitByte(@intFromEnum(OpCode.OP_POP));
             }
-
-            // After the default case, jump to the end
-            const endJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-            if (endJumpCount < 256) {
-                endJumps[endJumpCount] = endJump;
-                endJumpCount += 1;
-            }
+            recordEndJump(&endJumps, &endJumpCount);
         } else if (check(.TOKEN_CASE)) {
-            // Handle case statement: case expr => ...
             advance(); // consume 'case'
 
-            // Parse the first part of the case value
-            // For range patterns, we need to handle them specially
             if (check(.TOKEN_INT) or check(.TOKEN_DOUBLE) or check(.TOKEN_IDENTIFIER)) {
-                // Parse the first value
                 parsePrecedence(@as(c_uint, @bitCast(PREC_RANGE + 1)));
 
-                // Check if this is a range pattern
                 if (check(.TOKEN_RANGE_EXCLUSIVE) or check(.TOKEN_RANGE_INCLUSIVE)) {
-                    // This is a range pattern
+                    // Range pattern: case 1..5 => or case 1..=5 =>
                     const isInclusive = match(.TOKEN_RANGE_INCLUSIVE);
                     if (!isInclusive) {
                         consume(.TOKEN_RANGE_EXCLUSIVE, "Expect range operator '..' or '..='");
                     }
-
-                    // Parse the end value
                     parsePrecedence(@as(c_uint, @bitCast(PREC_RANGE + 1)));
 
                     // Store end value in a temporary local
@@ -2314,432 +2769,154 @@ pub fn switchStatement() void {
                     addLocal(syntheticToken("__case_range_end"));
                     markInitialized();
                     const rangeEndSlot = current.?.localCount - 1;
-                    emitBytes(@intCast(@intFromEnum(OpCode.OP_SET_LOCAL)), @intCast(rangeEndSlot));
+                    emitBytes(@intFromEnum(OpCode.OP_SET_LOCAL), @intCast(rangeEndSlot));
 
-                    // Check if switch value >= start
-                    // Stack before: [start_value]
-                    emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_LOCAL)), @intCast(switchVarSlot));
-                    // Stack: [start_value, switch_value]
-                    // We need switch_value >= start_value, which is !(switch_value < start_value)
-                    emitByte(@intCast(@intFromEnum(OpCode.OP_LESS)));
-                    emitByte(@intCast(@intFromEnum(OpCode.OP_NOT)));
+                    // Check: switch_value >= start (i.e. !(start < switch_value is false) => !(switch < start))
+                    emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), @intCast(switchVarSlot));
+                    emitByte(@intFromEnum(OpCode.OP_LESS));
+                    emitByte(@intFromEnum(OpCode.OP_NOT));
+                    const skipStartCheck = emitJump(@intFromEnum(OpCode.OP_JUMP_IF_FALSE));
+                    emitByte(@intFromEnum(OpCode.OP_POP));
 
-                    const skipStartCheck = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP_IF_FALSE)));
-                    emitByte(@intCast(@intFromEnum(OpCode.OP_POP))); // Pop comparison result
-
-                    // Check if switch value <= end (or < for exclusive)
-                    emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_LOCAL)), @intCast(switchVarSlot));
-                    emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_LOCAL)), @intCast(rangeEndSlot));
-
+                    // Check: switch_value <= end (inclusive) or switch_value < end (exclusive)
+                    emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), @intCast(switchVarSlot));
+                    emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), @intCast(rangeEndSlot));
                     if (isInclusive) {
-                        emitByte(@intCast(@intFromEnum(OpCode.OP_GREATER)));
-                        emitByte(@intCast(@intFromEnum(OpCode.OP_NOT)));
+                        emitByte(@intFromEnum(OpCode.OP_GREATER));
+                        emitByte(@intFromEnum(OpCode.OP_NOT));
                     } else {
-                        emitByte(@intCast(@intFromEnum(OpCode.OP_LESS)));
+                        emitByte(@intFromEnum(OpCode.OP_LESS));
                     }
-
-                    const skipEndCheck = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP_IF_FALSE)));
-                    emitByte(@intCast(@intFromEnum(OpCode.OP_POP))); // Pop comparison result
+                    const skipEndCheck = emitJump(@intFromEnum(OpCode.OP_JUMP_IF_FALSE));
+                    emitByte(@intFromEnum(OpCode.OP_POP));
 
                     consume(.TOKEN_ARROW, "Expect '=>' after range pattern.");
+                    parseSwitchCaseBody(&endJumps, &endJumpCount);
 
-                    // Parse case body
-                    if (match(.TOKEN_LEFT_BRACE)) {
-                        beginScope();
-
-                        while (!check(.TOKEN_RIGHT_BRACE) and !check(.TOKEN_EOF)) {
-                            if (match(.TOKEN_BREAK)) {
-                                consume(.TOKEN_SEMICOLON, "Expect ';' after break.");
-                                const breakJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-                                if (endJumpCount < 256) {
-                                    endJumps[endJumpCount] = breakJump;
-                                    endJumpCount += 1;
-                                }
-                                break;
-                            } else {
-                                statement();
-                            }
-                        }
-
-                        consume(.TOKEN_RIGHT_BRACE, "Expect '}' after case body.");
-                        endScope();
-                    } else {
-                        expression();
-                        emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
-
-                        if (match(.TOKEN_BREAK)) {
-                            consume(.TOKEN_SEMICOLON, "Expect ';' after break.");
-                            const breakJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-                            if (endJumpCount < 256) {
-                                endJumps[endJumpCount] = breakJump;
-                                endJumpCount += 1;
-                            }
-                        }
-                    }
-
-                    // Jump to end of switch after executing case
-                    const endJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-                    if (endJumpCount < 256) {
-                        endJumps[endJumpCount] = endJump;
-                        endJumpCount += 1;
-                    }
-
-                    // Patch skip jumps
+                    // Patch skip jumps for failed range checks
                     patchJump(skipStartCheck);
                     patchJump(skipEndCheck);
-                    emitByte(@intCast(@intFromEnum(OpCode.OP_POP))); // Pop comparison result
-
-                    endScope(); // End scope for range end variable
-                } else {
-                    // Not a range, just a regular case value
-                    // We already parsed the value, now consume the arrow
-                    consume(.TOKEN_ARROW, "Expect '=>' after case value.");
-
-                    // Get the switch value for comparison (gets the value we stored in the local)
-                    emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_LOCAL)), @intCast(switchVarSlot));
-
-                    // Compare the case value with the switch value (on stack as: case_value, switch_value)
-                    emitByte(@intCast(@intFromEnum(OpCode.OP_EQUAL)));
-
-                    // If they're not equal, skip this case
-                    const skipCaseJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP_IF_FALSE)));
-
-                    // Pop the comparison result only when we execute the case
-                    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
-
-                    // Parse case body
-                    if (match(.TOKEN_LEFT_BRACE)) {
-                        inCaseBlock = true;
-                        beginScope();
-
-                        // Capture current position for break statements
-                        breakJumpPos = @intCast(currentChunk().*.count);
-
-                        // Parse statements until we hit a break or the end of the block
-                        while (!check(.TOKEN_RIGHT_BRACE) and !check(.TOKEN_EOF)) {
-                            if (match(.TOKEN_BREAK)) {
-                                consume(.TOKEN_SEMICOLON, "Expect ';' after break.");
-
-                                // Jump to the end of the switch statement
-                                const breakJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-                                if (endJumpCount < 256) {
-                                    endJumps[endJumpCount] = breakJump;
-                                    endJumpCount += 1;
-                                }
-
-                                // No need to continue parsing this block
-                                break;
-                            } else {
-                                statement();
-                            }
-                        }
-
-                        // Reset case block tracking
-                        inCaseBlock = false;
-
-                        consume(.TOKEN_RIGHT_BRACE, "Expect '}' after case body.");
-                        endScope();
-                    } else {
-                        expression();
-                        emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
-
-                        // Handle single-statement break
-                        if (match(.TOKEN_BREAK)) {
-                            consume(.TOKEN_SEMICOLON, "Expect ';' after break.");
-
-                            // Jump to the end of the switch statement
-                            const breakJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-                            if (endJumpCount < 256) {
-                                endJumps[endJumpCount] = breakJump;
-                                endJumpCount += 1;
-                            }
-                        }
-                    }
-
-                    // After case body, jump to the end of the switch (if no break was encountered)
-                    const endJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-                    if (endJumpCount < 256) {
-                        endJumps[endJumpCount] = endJump;
-                        endJumpCount += 1;
-                    }
-
-                    // If comparison was false, skip to here (next case)
-                    patchJump(skipCaseJump);
-
-                    // No need to pop the switch value as we're using a local variable
-                }
-            } else {
-                // Parse other types of expressions
-                parsePrecedence(@as(c_uint, @bitCast(PREC_TERM + 1)));
-                consume(.TOKEN_ARROW, "Expect '=>' after case value.");
-
-                // Get the switch value for comparison (gets the value we stored in the local)
-                emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_LOCAL)), @intCast(switchVarSlot));
-
-                // Compare the case value with the switch value (on stack as: case_value, switch_value)
-                emitByte(@intCast(@intFromEnum(OpCode.OP_EQUAL)));
-
-                // If they're not equal, skip this case
-                const skipCaseJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP_IF_FALSE)));
-
-                // Pop the comparison result only when we execute the case
-                emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
-
-                // Parse case body
-                if (match(.TOKEN_LEFT_BRACE)) {
-                    inCaseBlock = true;
-                    beginScope();
-
-                    // Capture current position for break statements
-                    breakJumpPos = @intCast(currentChunk().*.count);
-
-                    // Parse statements until we hit a break or the end of the block
-                    while (!check(.TOKEN_RIGHT_BRACE) and !check(.TOKEN_EOF)) {
-                        if (match(.TOKEN_BREAK)) {
-                            consume(.TOKEN_SEMICOLON, "Expect ';' after break.");
-
-                            // Jump to the end of the switch statement
-                            const breakJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-                            if (endJumpCount < 256) {
-                                endJumps[endJumpCount] = breakJump;
-                                endJumpCount += 1;
-                            }
-
-                            // No need to continue parsing this block
-                            break;
-                        } else {
-                            statement();
-                        }
-                    }
-
-                    // Reset case block tracking
-                    inCaseBlock = false;
-
-                    consume(.TOKEN_RIGHT_BRACE, "Expect '}' after case body.");
+                    emitByte(@intFromEnum(OpCode.OP_POP));
                     endScope();
                 } else {
-                    expression();
-                    emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
-
-                    // Handle single-statement break
-                    if (match(.TOKEN_BREAK)) {
-                        consume(.TOKEN_SEMICOLON, "Expect ';' after break.");
-
-                        // Jump to the end of the switch statement
-                        const breakJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-                        if (endJumpCount < 256) {
-                            endJumps[endJumpCount] = breakJump;
-                            endJumpCount += 1;
-                        }
-                    }
+                    // Regular case value (already parsed)
+                    consume(.TOKEN_ARROW, "Expect '=>' after case value.");
+                    const skipCaseJump = emitCaseComparison(switchVarSlot);
+                    parseSwitchCaseBody(&endJumps, &endJumpCount);
+                    patchJump(skipCaseJump);
                 }
-
-                // After case body, jump to the end of the switch (if no break was encountered)
-                const endJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-                if (endJumpCount < 256) {
-                    endJumps[endJumpCount] = endJump;
-                    endJumpCount += 1;
-                }
-
-                // If comparison was false, skip to here (next case)
+            } else {
+                // Other expression types
+                parsePrecedence(@as(c_uint, @bitCast(PREC_TERM + 1)));
+                consume(.TOKEN_ARROW, "Expect '=>' after case value.");
+                const skipCaseJump = emitCaseComparison(switchVarSlot);
+                parseSwitchCaseBody(&endJumps, &endJumpCount);
                 patchJump(skipCaseJump);
-
-                // No need to pop the switch value as we're using a local variable
             }
         } else {
             // Original syntax: expr => ...
-
-            // Parse with precedence that stops before => operator
             parsePrecedence(@as(c_uint, @bitCast(PREC_TERM + 1)));
-
-            // Get the switch value for comparison
-            emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_LOCAL)), @intCast(switchVarSlot));
-
+            emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), @intCast(switchVarSlot));
             consume(.TOKEN_ARROW, "Expect '=>' after case value.");
-
-            // Get the switch value for comparison
-            emitBytes(@intCast(@intFromEnum(OpCode.OP_GET_LOCAL)), @intCast(switchVarSlot));
-
-            // Compare the values (stack now has: case_value, switch_value)
-            emitByte(@intCast(@intFromEnum(OpCode.OP_EQUAL)));
-
-            // If comparison result is false (not equal), skip this case
-            const skipCaseJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP_IF_FALSE)));
-
-            // Pop the comparison result when we're executing the case
-            emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
-
-            // Parse case body
-            if (match(.TOKEN_LEFT_BRACE)) {
-                inCaseBlock = true;
-                beginScope();
-
-                // Capture current position for break statements
-                breakJumpPos = @intCast(currentChunk().*.count);
-
-                // Parse statements until we hit a break or the end of the block
-                while (!check(.TOKEN_RIGHT_BRACE) and !check(.TOKEN_EOF)) {
-                    if (match(.TOKEN_BREAK)) {
-                        consume(.TOKEN_SEMICOLON, "Expect ';' after break.");
-
-                        // Jump to the end of the switch statement
-                        const breakJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-                        if (endJumpCount < 256) {
-                            endJumps[endJumpCount] = breakJump;
-                            endJumpCount += 1;
-                        }
-
-                        // No need to continue parsing this block
-                        break;
-                    } else {
-                        statement();
-                    }
-                }
-
-                // Reset case block tracking
-                inCaseBlock = false;
-
-                consume(.TOKEN_RIGHT_BRACE, "Expect '}' after case body.");
-                endScope();
-            } else {
-                expression();
-                emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
-
-                // Handle single-statement break
-                if (match(.TOKEN_BREAK)) {
-                    consume(.TOKEN_SEMICOLON, "Expect ';' after break.");
-
-                    // Jump to the end of the switch statement
-                    const breakJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-                    if (endJumpCount < 256) {
-                        endJumps[endJumpCount] = breakJump;
-                        endJumpCount += 1;
-                    }
-                }
-            }
-
-            // After case body, jump to the end of the switch
-            const endJump = emitJump(@intCast(@intFromEnum(OpCode.OP_JUMP)));
-            if (endJumpCount < 256) {
-                endJumps[endJumpCount] = endJump;
-                endJumpCount += 1;
-            }
-
-            // If comparison was false, skip to here (next case)
+            emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), @intCast(switchVarSlot));
+            emitByte(@intFromEnum(OpCode.OP_EQUAL));
+            const skipCaseJump = emitJump(@intFromEnum(OpCode.OP_JUMP_IF_FALSE));
+            emitByte(@intFromEnum(OpCode.OP_POP));
+            parseSwitchCaseBody(&endJumps, &endJumpCount);
             patchJump(skipCaseJump);
-            // Pop the comparison result that's still on the stack if we skip this case
-            emitByte(@intCast(@intFromEnum(OpCode.OP_POP)));
-
-            // No need to pop the switch value as we're using a local variable
+            emitByte(@intFromEnum(OpCode.OP_POP));
         }
 
-        // Optional comma between cases
         _ = match(.TOKEN_COMMA);
     }
 
-    // If no case matched and we have a default case, jump to it
     if (hasDefault) emitLoop(defaultJump);
 
-    // Patch all the end jumps to point to here
     for (0..endJumpCount) |i| {
         patchJump(endJumps[i]);
     }
 
-    // End the scope we created for the switch value
     endScope();
-
     consume(.TOKEN_RIGHT_BRACE, "Expect '}' after switch cases.");
-}
-
-// Future enhancement: Parse range cases like 1..5 =>
-fn parseRangeCase() void {
-    // Parse start expression
-    expression();
-
-    // Expect .. token (would need to add TOKEN_DOT_DOT to scanner)
-    // consume(.TOKEN_DOT_DOT, "Expect '..' in range case.");
-
-    // Parse end expression
-    expression();
-
-    consume(.TOKEN_ARROW, "Expect '=>' after range case.");
-
-    // Emit OP_SWITCH_CASE with range type (1)
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_SWITCH_CASE)), 1);
-
-    // Range comparison logic would be handled in VM
-}
-
-// Future enhancement: Parse multiple value cases like 1 | 2 | 3 =>
-fn parseMultipleValueCase() void {
-    var valueCount: u8 = 1;
-
-    // Parse first value
-    expression();
-
-    // Parse additional values separated by |
-    while (match(.TOKEN_OR)) { // TOKEN_OR is |
-        if (valueCount >= 255) {
-            @"error"("Too many values in case (max 255).");
-        }
-        expression();
-        valueCount += 1;
-    }
-
-    consume(.TOKEN_ARROW, "Expect '=>' after case values.");
-
-    // Emit OP_SWITCH_CASE with multiple value type (2) and count
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_SWITCH_CASE)), 2);
-    emitByte(valueCount);
-
-    // Multiple value comparison logic would be handled in VM
-}
-
-// Future enhancement: Parse guard clauses like value when condition =>
-fn parseGuardCase() void {
-    // Parse case value
-    expression();
-
-    // Expect 'when' keyword (would need to add TOKEN_WHEN)
-    // consume(.TOKEN_WHEN, "Expect 'when' in guard case.");
-
-    // Parse guard condition
-    expression();
-
-    consume(.TOKEN_ARROW, "Expect '=>' after guard case.");
-
-    // Emit OP_SWITCH_CASE with guard type (3)
-    emitBytes(@intCast(@intFromEnum(OpCode.OP_SWITCH_CASE)), 3);
-
-    // Guard evaluation logic would be handled in VM
 }
 
 pub fn synchronize() void {
     parser.panicMode = false;
     while (parser.current.type != .TOKEN_EOF) {
         if (parser.previous.type == .TOKEN_SEMICOLON) return;
-        while (true) {
-            switch (parser.current.type) {
-                else => return,
-            }
-            break;
+        switch (parser.current.type) {
+            else => return,
         }
         advance();
     }
 }
 
-pub fn compile(source: [*]const u8) ?*ObjFunction {
+pub fn compile(source: [*]const u8, file_path: ?[]const u8) ?*ObjFunction {
     // Initialize compiler arena for temporary allocations
     compiler_arena.initCompilerArena();
     defer compiler_arena.deinitCompilerArena();
 
+    // NOTE: Removed resetGlobals() - it was clearing stdlib functions!
+    // TODO: Implement proper separation between stdlib and user globals
+    // vm_h.resetGlobals();
+
+    // Initialize Global Analyzer for this script
+    const analyzer_allocator = compiler_arena.getCompilerAllocator();
+    var analyzer = GlobalAnalyzer.init(analyzer_allocator);
+    defer analyzer.deinit();
+
+    // Pre-pass: Scan for assignments to globals
+    scanner_h.init_scanner(@constCast(source));
+    var nesting: i32 = 0;
+    var prev_token: scanner_h.Token = undefined;
+    prev_token.type = .TOKEN_EOF;
+
+    while (true) {
+        const token = scanner_h.scanToken();
+        if (token.type == .TOKEN_EOF) break;
+        if (token.type == .TOKEN_LEFT_BRACE) nesting += 1;
+        if (token.type == .TOKEN_RIGHT_BRACE) nesting -= 1;
+
+        // We only care about global declarations (nesting == 0)
+        if (nesting == 0 and (token.type == .TOKEN_VAR or token.type == .TOKEN_CONST or token.type == .TOKEN_PUB)) {
+            // Found a declaration, record it
+            var is_var = token.type == .TOKEN_VAR;
+            var next = scanner_h.scanToken();
+            if (token.type == .TOKEN_PUB and next.type == .TOKEN_VAR) {
+                is_var = true;
+                next = scanner_h.scanToken();
+            } else if (token.type == .TOKEN_PUB and (next.type == .TOKEN_CONST or next.type == .TOKEN_FUN or next.type == .TOKEN_CLASS)) {
+                next = scanner_h.scanToken();
+            }
+            if (next.type == .TOKEN_IDENTIFIER) {
+                const name = next.start[0..@intCast(next.length)];
+                if (is_var) {
+                    analyzer.recordAssignment(name);
+                    analyzer.recordAssignment(name); // Force var to be mutable
+                } else {
+                    analyzer.recordAssignment(name);
+                }
+            }
+            prev_token = next;
+            continue;
+        } else if (token.type == .TOKEN_EQUAL or token.type == .TOKEN_PLUS_EQUAL or token.type == .TOKEN_MINUS_EQUAL or token.type == .TOKEN_STAR_EQUAL or token.type == .TOKEN_SLASH_EQUAL or token.type == .TOKEN_PLUS_PLUS or token.type == .TOKEN_MINUS_MINUS) {
+            // Any assignment re-evaluates the constness
+            if (prev_token.type == .TOKEN_IDENTIFIER) {
+                const name = prev_token.start[0..@intCast(prev_token.length)];
+                analyzer.recordAssignment(name);
+            }
+        }
+
+        prev_token = token;
+    }
+    global_analyzer = analyzer;
+    defer global_analyzer = null;
+
     // Initialize error manager if not already done
     if (!errorManagerInitialized) {
-        globalErrorManager = errors.ErrorManager.init(mem_utils.getAllocator());
-        knownVariables = std.ArrayList([]const u8){};
-        knownVariables.items = &[_][]const u8{};
-        knownVariables.capacity = 0;
-        // Note: allocator field doesn't exist in Zig 0.15 ArrayList
+        const allocator = mem_utils.getAllocator();
+        globalErrorManager = errors.ErrorManager.init(allocator);
+        knownVariables = std.ArrayList([]const u8).initCapacity(allocator, 0) catch unreachable;
         errorManagerInitialized = true;
     } else {
         globalErrorManager.reset();
@@ -2751,17 +2928,22 @@ pub fn compile(source: [*]const u8) ?*ObjFunction {
 
     scanner_h.init_scanner(@constCast(source));
     var compiler: Compiler = undefined;
-    _ = &compiler;
     initCompiler(&compiler, .TYPE_SCRIPT);
+
+    // Set source file on the top-level script function
+    if (file_path) |path| {
+        compiler.function.*.source_file = object_h.copyStringLiteral(path.ptr, path.len);
+        parser.currentFile = path;
+    } else {
+        parser.currentFile = "<script>";
+    }
+
     parser.hadError = false;
     parser.panicMode = false;
-    parser.currentFile = "<script>";
     advance();
     while (!match(.TOKEN_EOF)) {
         declaration();
     }
-    var function_1: *ObjFunction = endCompiler();
-    _ = &function_1;
-
-    return if (@as(i32, @intFromBool(parser.hadError)) != 0) null else function_1;
+    const function_1 = endCompiler();
+    return if (parser.hadError) null else function_1;
 }
