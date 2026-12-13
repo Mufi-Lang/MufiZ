@@ -2,7 +2,6 @@ const std = @import("std");
 const fs = std.fs;
 const mem = std.mem;
 
-const conv = @import("conv.zig");
 const mem_utils = @import("mem_utils.zig");
 const SimpleLineEditor = @import("simple_line.zig").SimpleLineEditor;
 const syntax = @import("syntax_min.zig");
@@ -191,9 +190,9 @@ pub const InterpreterError = error{
 };
 
 pub const Runner = struct {
-    main: []u8 = &.{},
+    main: ?[:0]u8 = null,
     main_path: []const u8 = "script",
-    link: ?[]u8 = null,
+    link: ?[:0]u8 = null,
     allocator: std.mem.Allocator,
 
     const max_bytes: usize = @intCast(std.math.maxInt(u16));
@@ -204,52 +203,52 @@ pub const Runner = struct {
     }
 
     pub fn deinit(self: *Self) void {
-        self.allocator.free(self.main);
+        if (self.main) |source| {
+            self.allocator.free(source);
+            self.main = null;
+        }
         if (self.link) |l| {
             self.allocator.free(l);
             self.link = null;
         }
     }
 
-    fn read_file(self: *Self, path: []u8) ![]u8 {
-        return try std.Io.Dir.cwd().readFileAlloc(global_io, path, self.allocator, std.Io.Limit.limited(max_bytes));
+    fn read_file(self: *Self, path: []const u8) ![:0]u8 {
+        return std.Io.Dir.cwd().readFileAllocOptions(global_io, path, self.allocator, .limited(max_bytes), .of(u8), 0);
     }
 
-    fn run(str: []u8) InterpreterError!void {
-        const result = vm_h.interpret(conv.cstr(str));
+    fn run(source: [:0]const u8) InterpreterError!void {
+        const result = vm_h.interpret(source.ptr);
         if (result == .INTERPRET_COMPILE_ERROR) return InterpreterError.CompileError;
         if (result == .INTERPRET_RUNTIME_ERROR) return InterpreterError.RuntimeError;
     }
 
     pub fn setMain(self: *Self, main: []u8) !void {
-        self.main = try self.read_file(main);
+        const source = try self.read_file(main);
+        if (self.main) |previous| self.allocator.free(previous);
+        self.main = source;
         self.main_path = main;
     }
 
     pub fn setLink(self: *Self, link: []u8) !void {
-        self.link = try self.read_file(link);
-    }
-
-    fn linkSize(self: Self) usize {
-        return self.link.?.len;
-    }
-
-    fn mainSize(self: Self) usize {
-        return self.main.len;
+        const source = try self.read_file(link);
+        if (self.link) |previous| self.allocator.free(previous);
+        self.link = source;
     }
 
     pub fn runFile(self: Self) !void {
         // Set the source file path for error reporting
         vm_h.setSourceFile(self.main_path);
 
-        if (self.link) |l| {
-            var str = try self.allocator.alloc(u8, self.mainSize() + self.linkSize());
-            defer self.allocator.free(str);
-            @memcpy(str[0..l.len], l[0..]);
-            @memcpy(str[l.len..], self.main[0..]);
-            try run(str);
+        const main: [:0]const u8 = self.main orelse "";
+        if (self.link) |link| {
+            const source = try self.allocator.allocSentinel(u8, link.len + main.len, 0);
+            defer self.allocator.free(source);
+            @memcpy(source[0..link.len], link);
+            @memcpy(source[link.len..], main);
+            try run(source);
         } else {
-            try run(self.main);
+            try run(main);
         }
     }
 };
@@ -266,15 +265,10 @@ fn executeStatement(statement_buffer: *std.ArrayList(u8), line_editor: *SimpleLi
     // Append the current statement to accumulated source
     try accumulated_source.appendSlice(allocator, statement_buffer.items);
 
-    // Create a null-terminated buffer for the interpreter with all accumulated code
-    var exec_buffer = try allocator.alloc(u8, accumulated_source.items.len + 1);
-    defer allocator.free(exec_buffer);
+    const source = try allocator.dupeSentinel(u8, accumulated_source.items, 0);
+    defer allocator.free(source);
 
-    @memcpy(exec_buffer[0..accumulated_source.items.len], accumulated_source.items);
-    exec_buffer[accumulated_source.items.len] = 0; // null terminate
-
-    // Execute with accumulated source code for proper variable persistence
-    const result = vm_h.interpret(conv.cstr(exec_buffer[0..accumulated_source.items.len]));
+    const result = vm_h.interpret(source.ptr);
 
     // Provide feedback based on result
     switch (result) {

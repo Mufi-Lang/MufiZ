@@ -135,7 +135,7 @@ pub const AnalysisContext = struct {
     }
 
     pub fn addDiagnostic(self: *AnalysisContext, info: errors.ErrorInfo) !void {
-        const msg_copy = try self.allocator.dupeZ(u8, info.message);
+        const msg_copy = try self.allocator.dupeSentinel(u8, info.message, 0);
         
         const diag = MufizDiagnostic{
             .range = .{
@@ -187,9 +187,9 @@ pub const AnalysisContext = struct {
              _ = column;
             
             const item = MufizCompletionItem{
-                .name = try self.allocator.dupeZ(u8, sym.name),
-                .type_name = try self.allocator.dupeZ(u8, sym.type_name),
-                .doc_string = try self.allocator.dupeZ(u8, sym.doc_string),
+                .name = try self.allocator.dupeSentinel(u8, sym.name, 0),
+                .type_name = try self.allocator.dupeSentinel(u8, sym.type_name, 0),
+                .doc_string = try self.allocator.dupeSentinel(u8, sym.doc_string, 0),
                 .kind = @intFromEnum(sym.kind),
             };
             try self.completion_results.append(self.allocator, item);
@@ -203,9 +203,9 @@ pub const AnalysisContext = struct {
              if (sym.line == line) {
                  if (column >= sym.column and column <= sym.column + sym.name.len) {
                      return MufizCompletionItem{
-                        .name = try self.allocator.dupeZ(u8, sym.name),
-                        .type_name = try self.allocator.dupeZ(u8, sym.type_name),
-                        .doc_string = try self.allocator.dupeZ(u8, sym.doc_string),
+                        .name = try self.allocator.dupeSentinel(u8, sym.name, 0),
+                        .type_name = try self.allocator.dupeSentinel(u8, sym.type_name, 0),
+                        .doc_string = try self.allocator.dupeSentinel(u8, sym.doc_string, 0),
                         .kind = @intFromEnum(sym.kind),
                      };
                  }

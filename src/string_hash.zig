@@ -208,7 +208,8 @@ test "string hash algorithms" {
         "hello",
         "hello world",
         "The quick brown fox jumps over the lazy dog",
-        "0123456789abcdef" ** 10, // Long string
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ++
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", // Long string
     };
 
     // Test that all algorithms produce consistent results

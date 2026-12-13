@@ -263,7 +263,7 @@ pub inline fn canUseShortJump(offset: i32) bool {
 pub const InstructionStats = struct {
     total_instructions: usize = 0,
     total_bytes: usize = 0,
-    format_counts: [9]usize = [_]usize{0} ** 9,
+    format_counts: [9]usize = @splat(0),
 
     pub fn record(self: *InstructionStats, format: InstructionFormat, length: usize) void {
         self.total_instructions += 1;

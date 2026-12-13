@@ -651,7 +651,7 @@ test "SIMD capabilities detection" {
 
 test "SimdMemory.copy basic" {
     var src = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
-    var dst = [_]u8{0} ** 10;
+    var dst: [10]u8 = @splat(0);
 
     SimdMemory.copy(&dst, &src, 10);
 
@@ -667,7 +667,7 @@ test "SimdMemory.compare equal" {
 }
 
 test "SimdMemory.set" {
-    var buf = [_]u8{0} ** 20;
+    var buf: [20]u8 = @splat(0);
     SimdMemory.set(&buf, 42, 20);
 
     for (buf) |byte| {
@@ -678,7 +678,7 @@ test "SimdMemory.set" {
 test "SimdF64.add" {
     var a = [_]f64{ 1.0, 2.0, 3.0, 4.0 };
     var b = [_]f64{ 5.0, 6.0, 7.0, 8.0 };
-    var result = [_]f64{0.0} ** 4;
+    var result: [4]f64 = @splat(0.0);
 
     SimdF64.add(&result, &a, &b);
 

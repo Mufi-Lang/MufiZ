@@ -78,7 +78,7 @@ const PERFECT_HASH_TABLE = blk: {
     findPerfectHashMultipliers();
 
     // Initialize table with null entries
-    var table: [PERFECT_HASH_SIZE]?PerfectHashEntry = [_]?PerfectHashEntry{null} ** PERFECT_HASH_SIZE;
+    var table: [PERFECT_HASH_SIZE]?PerfectHashEntry = @splat(null);
 
     // Insert all keywords into their perfect hash positions
     const keywords = [_]struct { str: []const u8, tok: TokenType }{
@@ -308,7 +308,7 @@ inline fn match_internal(expected: u8) bool {
 
 // Optimized character classification using lookup tables
 const ALPHA_TABLE = blk: {
-    var table: [256]bool = [_]bool{false} ** 256;
+    var table: [256]bool = @splat(false);
     for ('a'..('z' + 1)) |c| table[c] = true;
     for ('A'..('Z' + 1)) |c| table[c] = true;
     table['_'] = true;
@@ -316,13 +316,13 @@ const ALPHA_TABLE = blk: {
 };
 
 const DIGIT_TABLE = blk: {
-    var table: [256]bool = [_]bool{false} ** 256;
+    var table: [256]bool = @splat(false);
     for ('0'..('9' + 1)) |c| table[c] = true;
     break :blk table;
 };
 
 const WHITESPACE_TABLE = blk: {
-    var table: [256]bool = [_]bool{false} ** 256;
+    var table: [256]bool = @splat(false);
     table[' '] = true;
     table['\r'] = true;
     table['\t'] = true;
@@ -577,7 +577,7 @@ fn handleUnknown() Token {
 // Dispatch table: 256 entries mapping each ASCII char to a handler
 // Built after all handler functions are defined
 const DISPATCH_TABLE = blk: {
-    var table: [256]TokenHandlerFn = [_]TokenHandlerFn{handleUnknown} ** 256;
+    var table: [256]TokenHandlerFn = @splat(handleUnknown);
 
     // Identifiers and keywords
     for ('a'..('z' + 1)) |c| table[c] = handleIdentifier;

@@ -22,7 +22,7 @@ pub const Formatter = struct {
         // Initialize scanner
         // The scanner expects a null-terminated string or at least a stable pointer.
         // We'll create a null-terminated copy to be safe.
-        const source_z = try self.allocator.dupeZ(u8, source);
+        const source_z = try self.allocator.dupeSentinel(u8, source, 0);
         defer self.allocator.free(source_z);
 
         scanner_h.init_scanner(source_z.ptr);

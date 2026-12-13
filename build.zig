@@ -72,10 +72,10 @@ pub fn build(b: *std.Build) !void {
     // Check-only exe for 'zig build check'
     const exe_check = createExecutable(b, "mufiz", "src/main.zig", target, optimize);
     configureModule(exe_check.root_module, features, debug);
-
-    if (target.query.cpu_arch == .wasm32) {
-        b.enable_wasmtime = true;
-    }
+    //
+    //     if (target.query.cpu_arch == .wasm32) {
+    //         b.enable_wasmtime = true;
+    //     }
 
     // Check step
     const check = b.step("check", "Check if MufiZ compiles");
@@ -194,8 +194,12 @@ fn createWasmExecutable(
 fn setupRunStep(b: *std.Build, exe: *std.Build.Step.Compile) void {
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
+    if (@hasField(std.Build, "args")) {
+        if (b.args) |args| run_cmd.addArgs(args);
+    } else {
+        if (b.option([]const []const u8, "args", "Arguments to pass to MufiZ")) |args| {
+            run_cmd.addArgs(args);
+        }
     }
     const run_step = b.step("run", "Run the app");
     run_step.dependOn(&run_cmd.step);

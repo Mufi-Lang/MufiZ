@@ -22,8 +22,8 @@ pub const BytecodeStats = struct {
     total_bytes: usize = 0,
 
     // Instruction frequency counters
-    instruction_counts: [256]usize = [_]usize{0} ** 256,
-    instruction_bytes: [256]usize = [_]usize{0} ** 256,
+    instruction_counts: [256]usize = @splat(0),
+    instruction_bytes: [256]usize = @splat(0),
 
     // Optimization opportunity counters
     small_constant_loads: usize = 0, // Constants 0-15
