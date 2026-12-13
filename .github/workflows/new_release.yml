@@ -23,7 +23,7 @@ jobs:
       - name: Setup Zig
         uses: goto-bus-stop/setup-zig@v2
         with:
-          version: 0.15.2
+          version: 0.17.1
 
       - name: Set up Python
         uses: actions/setup-python@v4
@@ -94,7 +94,7 @@ jobs:
           retention-days: 7
 
       - name: Run Build Multi
-        run: zig build --build-file build_multi.zig
+        run: zig build -Dmulti=true -Doptimize=ReleaseFast
 
       - name: Build WASM
         run: zig build wasm
@@ -114,9 +114,6 @@ jobs:
           chmod +x scripts/prepare_release_artifacts.sh
           ./scripts/prepare_release_artifacts.sh ${{ steps.get_version.outputs.VERSION }}
 
-          # Remove C-library zip generated on Ubuntu (macOS job will provide the authoritative C-library)
-          rm -f pkg/artifacts/mufiz-c-library-*.zip
-
       - name: Create release (only if tests passed)
         id: create_release
         uses: softprops/action-gh-release@v1
@@ -128,7 +125,7 @@ jobs:
             🚀 **MufiZ ${{env.version}} "${{env.codename}}" Release**
 
             ✅ All test suite tests passed
-            🔧 Built with Zig 0.15.2
+            🔧 Built with Zig 0.17.1
             📦 Generated from commit: ${{ github.sha }}
 
             ### 📦 Included Artifacts
@@ -136,7 +133,6 @@ jobs:
             - **Multi-platform Packages**: `.zip`, `.deb`, `.rpm`
             - **Metadata**: `mufiz_keywords.json`, `mufiz_stdlib.json`
             - **WebAssembly** (`mufiz-wasm-*.zip`): Platform-independent WASM binary
-            - **C Library** (`mufiz-c-library-*.zip`): **Attached separately from macOS build** (contains macOS ARM dylib)
 
           generate_release_notes: true
           draft: true
@@ -146,50 +142,8 @@ jobs:
             pkg/*.deb
             pkg/*.rpm
             pkg/ARTIFACTS.md
-            pkg/artifacts/mufiz-wasm-*.zip
             mufiz_keywords.json
             mufiz_stdlib.json
 
       - name: Upload deb and rpm to packagecloud
         run: ./upload.sh -u ${{env.version}}
-
-  build-c-library-macos:
-    name: Build C Library (macOS)
-    needs: build-ubuntu
-    runs-on: macos-14
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Zig
-        uses: goto-bus-stop/setup-zig@v2
-        with:
-          version: 0.15.2
-
-      - name: Set up Python
-        uses: actions/setup-python@v4
-        with:
-          python-version: "3.x"
-
-      - name: Build C Library
-        run: zig build -Doptimize=ReleaseFast
-
-      - name: Get version
-        id: get_version
-        run: |
-          VERSION=$(python3 -c "import re; data = open('build.zig.zon').read(); match = re.search(r'\.version\s*=\s*\"([\d.]+)\"', data); print(match.group(1) if match else 'unknown')")
-          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-
-      - name: Prepare C Library Artifact
-        run: |
-          chmod +x scripts/prepare_release_artifacts.sh
-          # This will generate the C-lib zip (and other artifacts; we only care about the C-lib here)
-          ./scripts/prepare_release_artifacts.sh ${{ steps.get_version.outputs.VERSION }}
-
-      - name: Upload C Library to Release
-        uses: softprops/action-gh-release@v1
-        with:
-          token: ${{secrets.SECRET}}
-          tag_name: v${{env.version}}
-          files: |
-            pkg/artifacts/mufiz-c-library-*.zip

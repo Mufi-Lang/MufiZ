@@ -1,91 +1,85 @@
 const std = @import("std");
-const builtin = @import("builtin");
+
+const release_targets: []const std.Target.Query = &.{
+    .{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .gnu },
+    .{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .musl },
+    .{ .cpu_arch = .aarch64, .os_tag = .linux },
+    .{ .cpu_arch = .arm, .os_tag = .linux, .abi = .gnueabihf },
+    .{ .cpu_arch = .arm, .os_tag = .linux, .abi = .musleabihf },
+    .{ .cpu_arch = .arm, .os_tag = .linux, .abi = .gnueabi },
+    .{ .cpu_arch = .arm, .os_tag = .linux, .abi = .musleabi },
+    .{ .cpu_arch = .aarch64, .os_tag = .macos },
+    .{ .cpu_arch = .aarch64, .os_tag = .windows },
+    .{ .cpu_arch = .aarch64, .os_tag = .windows, .abi = .gnu },
+    .{ .cpu_arch = .mips64, .os_tag = .linux, .abi = .musl },
+    .{ .cpu_arch = .mips64el, .os_tag = .linux, .abi = .musl },
+    .{ .cpu_arch = .mipsel, .os_tag = .linux, .abi = .musl },
+    .{ .cpu_arch = .mips, .os_tag = .linux, .abi = .musl },
+    .{ .cpu_arch = .powerpc64, .os_tag = .linux, .abi = .gnu },
+    .{ .cpu_arch = .powerpc64, .os_tag = .linux, .abi = .musl },
+    .{ .cpu_arch = .powerpc64, .os_tag = .linux },
+    .{ .cpu_arch = .powerpc, .os_tag = .linux, .abi = .musl },
+    .{ .cpu_arch = .powerpc, .os_tag = .linux },
+    .{ .cpu_arch = .powerpc64le, .os_tag = .linux, .abi = .gnu },
+    .{ .cpu_arch = .powerpc64le, .os_tag = .linux, .abi = .musl },
+    .{ .cpu_arch = .powerpc64le, .os_tag = .linux },
+    .{ .cpu_arch = .riscv64, .os_tag = .linux, .abi = .musl },
+    .{ .cpu_arch = .riscv64, .os_tag = .linux },
+    .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu },
+    .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .musl },
+    .{ .cpu_arch = .x86_64, .os_tag = .linux },
+    .{ .cpu_arch = .x86, .os_tag = .linux, .abi = .gnu },
+    .{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl },
+    .{ .cpu_arch = .x86, .os_tag = .linux },
+    .{ .cpu_arch = .x86, .os_tag = .windows, .abi = .gnu },
+    .{ .cpu_arch = .x86_64, .os_tag = .macos },
+    .{ .cpu_arch = .x86_64, .os_tag = .windows },
+    .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu },
+    .{ .cpu_arch = .loongarch64, .os_tag = .linux },
+};
 
 pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-
-    // Feature flags
+    const multi = b.option(bool, "multi", "Build executables for all release targets") orelse false;
     const features = createFeatureOptions(b);
     const debug = createDebugOptions(b);
 
-    // Main library (Zig consumers)
-    const lib = createStaticLibrary(b, "mufiz", "src/lib.zig", target, optimize);
+    const lib = b.addLibrary(.{
+        .name = "mufiz",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/lib.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
     configureModule(lib.root_module, features, debug);
     b.installArtifact(lib);
 
-    // Shared library (C ABI)
-    const shlib = createSharedLibrary(b, "mufiz", "src/c_api.zig", target, optimize);
-    configureModule(shlib.root_module, features, debug);
-    b.installArtifact(shlib);
-
-    // // Generate C header file
-    // const gen_header = b.addExecutable(.{
-    //     .name = "gen_header",
-    //     .root_module = b.createModule(.{
-    //         .root_source_file = b.path("scripts/gen_header.zig"),
-    //         .target = target,
-    //         .optimize = optimize,
-    //     }),
-    // });
-
-    // const run_gen_header = b.addRunArtifact(gen_header);
-    // run_gen_header.addArg("zig-out/include/mufiz.h");
-
-    // const header_step = b.step("header", "Generate C header file");
-    // header_step.dependOn(&run_gen_header.step);
-
-    // Validate header matches c_api.zig
-    // const validate_header = b.addExecutable(.{
-    //     .name = "validate_header",
-    //     .root_module = b.createModule(.{
-    //         .root_source_file = b.path("scripts/validate_header.zig"),
-    //         .target = target,
-    //         .optimize = optimize,
-    //     }),
-    // });
-
-    // const run_validate = b.addRunArtifact(validate_header);
-    // run_validate.step.dependOn(&run_gen_header.step);
-
-    // const validate_step = b.step("validate-header", "Validate C header matches c_api.zig");
-    // validate_step.dependOn(&run_validate.step);
-
-    // // Ensure header is generated when building shared library
-    // b.getInstallStep().dependOn(&run_gen_header.step);
-
-    // // WASM build support
-    // const wasm_exe = createWasmExecutable(b, "mufiz", "src/c_api.zig");
-    // configureModule(wasm_exe.root_module, features, debug);
-
-    // const install_wasm = b.addInstallArtifact(wasm_exe, .{
-    //     .dest_dir = .{ .override = .{ .custom = "wasm" } },
-    // });
-    // const wasm_step = b.step("wasm", "Build WebAssembly library");
-    // wasm_step.dependOn(&install_wasm.step);
-
-    // Executable (native)
-    const exe = createExecutable(b, "mufiz", "src/main.zig", target, optimize);
-    configureModule(exe.root_module, features, debug);
+    const exe = createExecutable(b, target, optimize, features, debug);
     b.installArtifact(exe);
-
-    // Check-only exe for 'zig build check'
-    const exe_check = createExecutable(b, "mufiz", "src/main.zig", target, optimize);
-    configureModule(exe_check.root_module, features, debug);
-    //
-    //     if (target.query.cpu_arch == .wasm32) {
-    //         b.enable_wasmtime = true;
-    //     }
-
-    // Check step
-    const check = b.step("check", "Check if MufiZ compiles");
-    check.dependOn(&exe_check.step);
-
-    // Run step
+    b.step("check", "Check if MufiZ compiles").dependOn(&exe.step);
     setupRunStep(b, exe);
-
-    // Tests
     setupTests(b, target, optimize, features, debug);
+
+    const wasm = createExecutable(b, b.resolveTargetQuery(.{
+        .cpu_arch = .wasm32,
+        .os_tag = .wasi,
+    }), optimize, features, debug);
+    const install_wasm = b.addInstallArtifact(wasm, .{
+        .dest_dir = .{ .override = .{ .custom = "wasm" } },
+    });
+    b.step("wasm", "Build the WebAssembly WASI interpreter").dependOn(&install_wasm.step);
+
+    if (multi) {
+        for (release_targets) |query| {
+            const release_exe = createExecutable(b, b.resolveTargetQuery(query), optimize, features, debug);
+            const install = b.addInstallArtifact(release_exe, .{
+                .dest_dir = .{ .override = .{ .custom = try query.zigTriple(b.allocator) } },
+            });
+            b.getInstallStep().dependOn(&install.step);
+        }
+    }
 }
 
 fn createFeatureOptions(b: *std.Build) *std.Build.Step.Options {
@@ -114,82 +108,31 @@ fn configureModule(
     module.addOptions("debug", debug);
 }
 
-fn createStaticLibrary(
-    b: *std.Build,
-    name: []const u8,
-    root_source: []const u8,
-    target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
-) *std.Build.Step.Compile {
-    return b.addLibrary(.{
-        .name = name,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path(root_source),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-}
-
-fn createSharedLibrary(
-    b: *std.Build,
-    name: []const u8,
-    root_source: []const u8,
-    target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
-) *std.Build.Step.Compile {
-    return b.addLibrary(.{
-        .name = name,
-        .linkage = .dynamic,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path(root_source),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-}
-
 fn createExecutable(
     b: *std.Build,
-    name: []const u8,
-    root_source: []const u8,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
+    features: *std.Build.Step.Options,
+    debug: *std.Build.Step.Options,
 ) *std.Build.Step.Compile {
-    return b.addExecutable(.{
-        .name = name,
+    const exe = b.addExecutable(.{
+        .name = "mufiz",
         .root_module = b.createModule(.{
-            .root_source_file = b.path(root_source),
+            .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
         }),
     });
-}
-
-fn createWasmExecutable(
-    b: *std.Build,
-    name: []const u8,
-    root_source: []const u8,
-) *std.Build.Step.Compile {
-    const wasm_exe = b.addExecutable(.{
-        .name = name,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path(root_source),
-            .target = b.resolveTargetQuery(.{
-                .cpu_arch = .wasm32,
-                .os_tag = .wasi,
-            }),
-            .optimize = .ReleaseSmall,
-        }),
-    });
-    wasm_exe.rdynamic = true;
-    wasm_exe.entry = .disabled;
-    return wasm_exe;
+    configureModule(exe.root_module, features, debug);
+    return exe;
 }
 
 fn setupRunStep(b: *std.Build, exe: *std.Build.Step.Compile) void {
-    const run_cmd = b.addRunArtifact(exe);
+    const run_cmd = if (exe.root_module.resolved_target.?.result.os.tag == .wasi) wasi: {
+        const command = b.addSystemCommand(&.{ "wasmtime", "run", "--dir", "." });
+        command.addArtifactArg(exe);
+        break :wasi command;
+    } else b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
     if (@hasField(std.Build, "args")) {
         if (b.args) |args| run_cmd.addArgs(args);
@@ -222,61 +165,3 @@ fn setupTests(
     const test_step = b.step("test", "Run library tests");
     test_step.dependOn(&run_lib_tests.step);
 }
-
-// fn setupBenchmarks(
-//     b: *std.Build,
-//     target: std.Build.ResolvedTarget,
-//     features: *std.Build.Step.Options,
-//     debug: *std.Build.Step.Options,
-// ) void {
-//     const scanner_bench = b.addExecutable(.{
-//         .name = "scanner_bench",
-//         .root_module = b.createModule(.{
-//             .root_source_file = b.path("benchmark/scanner_bench.zig"),
-//             .target = target,
-//             .optimize = .ReleaseFast,
-//         }),
-//     });
-//     configureModule(scanner_bench.root_module, features, debug);
-
-//     // Add scanner module as import
-//     scanner_bench.root_module.addAnonymousImport("scanner", .{
-//         .root_source_file = b.path("src/scanner_optimized.zig"),
-//     });
-
-//     const run_scanner_bench = b.addRunArtifact(scanner_bench);
-//     const bench_step = b.step("bench-scanner", "Run scanner benchmarks");
-//     bench_step.dependOn(&run_scanner_bench.step);
-
-//     // Parallel scanner benchmark
-//     const parallel_scanner_bench = b.addExecutable(.{
-//         .name = "parallel_scanner_bench",
-//         .root_module = b.createModule(.{
-//             .root_source_file = b.path("benchmark/parallel_scanner_bench.zig"),
-//             .target = target,
-//             .optimize = .ReleaseFast,
-//         }),
-//     });
-//     configureModule(parallel_scanner_bench.root_module, features, debug);
-
-//     // Create scanner module
-//     const scanner_module = b.createModule(.{
-//         .root_source_file = b.path("src/scanner_optimized.zig"),
-//     });
-
-//     // Add scanner module as import
-//     parallel_scanner_bench.root_module.addImport("scanner", scanner_module);
-
-//     // Create parallel scanner module with scanner dependency
-//     const parallel_scanner_module = b.createModule(.{
-//         .root_source_file = b.path("src/parallel/scanner_parallel.zig"),
-//     });
-//     parallel_scanner_module.addImport("../scanner_optimized.zig", scanner_module);
-
-//     // Add parallel scanner module as import
-//     parallel_scanner_bench.root_module.addImport("parallel_scanner", parallel_scanner_module);
-
-//     const run_parallel_scanner_bench = b.addRunArtifact(parallel_scanner_bench);
-//     const parallel_bench_step = b.step("bench-parallel", "Run parallel scanner benchmarks");
-//     parallel_bench_step.dependOn(&run_parallel_scanner_bench.step);
-// }

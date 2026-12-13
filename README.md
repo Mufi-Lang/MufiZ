@@ -1,6 +1,6 @@
 # MufiZ
 
-> This project uses the Zig `v0.14.0`
+> Build with Zig 0.17.1.
 
 🌐 [mufi-lang.mokareads.org](https://mufi-lang.mokareads.org)
 
@@ -68,11 +68,8 @@ Modules available:
 # Build both the library and executable
 zig build
 
-# Build only the library
-zig build install-lib
-
-# Build only the executable  
-zig build install
+# Build the release matrix under zig-out/<target>/
+zig build -Dmulti=true -Doptimize=ReleaseFast
 
 # Run the executable
 zig build run
@@ -86,71 +83,42 @@ zig build run-example
 
 See `examples/library_usage.zig` for a complete example of using MufiZ as a library.
 
-## C Library / FFI
+## WebAssembly and output
 
-MufiZ can also be embedded in C/C++ applications via the C API (`libmufiz`). The shared library and header file are generated during the build process.
+Build the WASI interpreter and run the same integration suite used for the native CLI.
+The WebAssembly suite requires Wasmtime on your PATH.
 
-### Building the C Library
-
-```bash
-zig build
-# Output: zig-out/lib/libmufiz.{so,dylib,dll}
-#         zig-out/include/mufiz.h
+```sh
+zig build wasm
+python3 test_suite.py --wasm
+wasmtime run --dir . zig-out/wasm/mufiz.wasm -r test_suite/test_simple.mufi
 ```
 
-### Platform-Specific Libraries
+Script output goes to stdout. Use `--output-file log.txt` to write it to a fresh
+file instead. Compiler and runtime diagnostics go to stderr. Builds with
+`-Dtrace_exec=true` or `-Dprint_code=true` send opcode output to the same
+destination as script output.
 
-The build system automatically generates the correct library format for your platform:
-- **macOS**: `libmufiz.dylib` (dynamic library)
-- **Linux**: `libmufiz.so` (shared object)
-- **Windows**: `libmufiz.dll` (dynamic link library)
-
-### C API Example
-
-```c
-#include "mufiz.h"
-#include <stdio.h>
-
-int main() {
-    // Initialize MufiZ
-    if (mufiz_init(false, false, false) != 0) {
-        fprintf(stderr, "Failed to initialize MufiZ\n");
-        return 1;
-    }
-
-    // Run MufiZ code
-    const char* code = "var x = 42; print(x);";
-    uint8_t result = mufiz_interpret(code);
-
-    // Clean up
-    mufiz_deinit();
-
-    return result;
-}
+```sh
+./zig-out/bin/mufiz --output-file log.txt -r test_suite/test_simple.mufi
+wasmtime run --dir . zig-out/wasm/mufiz.wasm --output-file log.txt -r test_suite/test_simple.mufi
 ```
 
-Compile with:
-```bash
-# Linux
-gcc -o myapp main.c -L./zig-out/lib -lmufiz -Wl,-rpath,'$ORIGIN'
+On Zig 0.17, `zig build run` accepts one `-Dargs` option per interpreter
+argument. With a WASI target, the run step launches Wasmtime with the project
+directory available to the interpreter.
 
-# macOS
-gcc -o myapp main.c -L./zig-out/lib -lmufiz
-
-# Windows
-gcc -o myapp.exe main.c -L./zig-out/lib -lmufiz
+```sh
+zig build run -Dtarget=wasm32-wasi \
+  -Dargs=-r -Dargs=test_suite/frame_stack_growth_test.mufi \
+  -Dargs=--output-file -Dargs=log.txt
 ```
 
-### Release Artifacts
-
-🍎 **Important**: Pre-built C library releases are **macOS ARM only** (built on Apple Silicon, includes `libmufiz.dylib` for ARM64).
-
-For Intel Mac, Linux, and Windows users, you must build from source to get the platform-specific library:
-- Intel Mac users will get `libmufiz.dylib` (x86_64)
-- Linux users will get `libmufiz.so`
-- Windows users will get `libmufiz.dll`
-
-The header file (`mufiz.h`) is platform-independent and can be used on all platforms.
+For a browser IDE, run `mufiz.wasm` with a WASI Preview 1 host. Add the editor
+contents to the host's virtual filesystem, pass `-r main.mufi` as arguments, and
+display writes to stdout (file descriptor 1) in the output panel. Capture stderr
+(file descriptor 2) for diagnostics. If you pass `--output-file log.txt`, read that
+file from the virtual filesystem after the run. Start a fresh instance for each run.
 
 ## Recent Updates
 
@@ -270,7 +238,6 @@ For detailed information about the package manager and ZON format migration, see
 
 Each release includes:
 - **macOS Packages**: `.zip` archives for macOS ARM systems
-- **C Library** (`mufiz-c-library-*.zip`): **macOS ARM only** - Contains `libmufiz.dylib` (ARM64) + `mufiz.h`
   - 🍎 Optimized for Apple Silicon (M1/M2/M3/M4)
   - ⚠️ Intel Mac/Linux/Windows users: Build from source with `zig build`
 - **WebAssembly** (`mufiz-wasm-*.zip`): Platform-independent WASM binary

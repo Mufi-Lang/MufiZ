@@ -1,3 +1,4 @@
+const output = @import("output.zig");
 const system = @import("system.zig");
 
 /// VM Tracing and Instrumentation Module
@@ -287,19 +288,19 @@ fn getOpcodeName(opcode: u8) []const u8 {
 pub fn printReport() void {
     if (!pair_map_initialized) return;
 
-    std.debug.print("\n", .{});
-    std.debug.print("═══════════════════════════════════════════════════════════\n", .{});
-    std.debug.print("         VM Instruction Trace Report\n", .{});
-    std.debug.print("═══════════════════════════════════════════════════════════\n", .{});
-    std.debug.print("\n", .{});
+    output.print("\n", .{});
+    output.print("═══════════════════════════════════════════════════════════\n", .{});
+    output.print("         VM Instruction Trace Report\n", .{});
+    output.print("═══════════════════════════════════════════════════════════\n", .{});
+    output.print("\n", .{});
 
-    std.debug.print("📊 Trace Statistics:\n", .{});
-    std.debug.print("───────────────────────────────────────────────────────────\n", .{});
-    std.debug.print("  Total instructions:      {d}\n", .{stats.total_instructions});
-    std.debug.print("  Unique pairs:            {d}\n", .{pair_map.count()});
-    std.debug.print("  Max stack depth:         {d}\n", .{stats.max_stack_depth});
-    std.debug.print("  Trace buffer usage:      {d} / {d}\n", .{ trace_index, trace_buffer.len });
-    std.debug.print("\n", .{});
+    output.print("📊 Trace Statistics:\n", .{});
+    output.print("───────────────────────────────────────────────────────────\n", .{});
+    output.print("  Total instructions:      {d}\n", .{stats.total_instructions});
+    output.print("  Unique pairs:            {d}\n", .{pair_map.count()});
+    output.print("  Max stack depth:         {d}\n", .{stats.max_stack_depth});
+    output.print("  Trace buffer usage:      {d} / {d}\n", .{ trace_index, trace_buffer.len });
+    output.print("\n", .{});
 
     // Convert map to sorted list
     const allocator = std.heap.page_allocator;
@@ -319,8 +320,8 @@ pub fn printReport() void {
     }.lessThan);
 
     // Print top instruction pairs
-    std.debug.print("🔥 Top Instruction Pairs (Superinstruction Candidates):\n", .{});
-    std.debug.print("───────────────────────────────────────────────────────────\n", .{});
+    output.print("🔥 Top Instruction Pairs (Superinstruction Candidates):\n", .{});
+    output.print("───────────────────────────────────────────────────────────\n", .{});
 
     const max_pairs = @min(30, pairs.items.len);
     for (pairs.items[0..max_pairs]) |pair| {
@@ -328,7 +329,7 @@ pub fn printReport() void {
         const second_name = getOpcodeName(pair.second);
 
         if (pair.first_operand != 0 or pair.second_operand != 0) {
-            std.debug.print("  {s: <24} → {s: <24} ({d:2}, {d:2})  {d:4}×\n", .{
+            output.print("  {s: <24} → {s: <24} ({d:2}, {d:2})  {d:4}×\n", .{
                 first_name,
                 second_name,
                 pair.first_operand,
@@ -336,7 +337,7 @@ pub fn printReport() void {
                 pair.count,
             });
         } else {
-            std.debug.print("  {s: <24} → {s: <24}         {d:4}×\n", .{
+            output.print("  {s: <24} → {s: <24}         {d:4}×\n", .{
                 first_name,
                 second_name,
                 pair.count,
@@ -344,9 +345,9 @@ pub fn printReport() void {
         }
     }
 
-    std.debug.print("\n", .{});
-    std.debug.print("═══════════════════════════════════════════════════════════\n", .{});
-    std.debug.print("\n", .{});
+    output.print("\n", .{});
+    output.print("═══════════════════════════════════════════════════════════\n", .{});
+    output.print("\n", .{});
 }
 
 /// Get statistics

@@ -98,12 +98,12 @@ fn isValidCapacity(capacity: i32) bool {
 }
 
 fn hash1(hash: u64, capacity: usize) usize {
-    return @as(usize, @intCast(hash)) & (capacity - 1);
+    return @intCast(hash & (capacity - 1));
 }
 
 fn hash2(hash: u64) usize {
     // Secondary hash for double hashing - must be odd
-    return (@as(usize, @intCast(hash)) >> 16) | 1;
+    return @truncate((hash >> 16) | 1);
 }
 
 pub fn findEntry(entries: [*]Entry, capacity: i32, key: ?*ObjString) ?*Entry {
@@ -130,7 +130,7 @@ pub fn findEntry(entries: [*]Entry, capacity: i32, key: ?*ObjString) ?*Entry {
             return entry;
         }
 
-        index = (index + step) & (cap - 1);
+        index = (index +% step) & (cap - 1);
         probeCount += 1;
     }
 
@@ -278,7 +278,7 @@ pub fn tableFindString(table: *Table, chars: [*]const u8, length: usize, hash: u
             }
         }
 
-        index = (index + step) & (cap - 1);
+        index = (index +% step) & (cap - 1);
         probeCount += 1;
     }
 

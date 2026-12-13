@@ -42,7 +42,7 @@
 
 const std = @import("std");
 const system = @import("system.zig");
-const print = std.debug.print;
+const print = @import("output.zig").print;
 
 const memcpy = @import("mem_utils.zig").memcpyFast;
 const mem_utils = @import("mem_utils.zig");

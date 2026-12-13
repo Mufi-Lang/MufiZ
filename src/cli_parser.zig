@@ -13,6 +13,7 @@ pub const Args = struct {
     analyze_bytecode: ?[]const u8 = null,
     trace_sequences: ?[]const u8 = null,
     full_stdlib: bool = false,
+    output_file: ?[]const u8 = null,
     positional: std.ArrayList([]const u8),
     allocator: std.mem.Allocator,
 
@@ -66,6 +67,10 @@ pub fn parseArgs(allocator: std.mem.Allocator, argv: []const []const u8) !Args {
                 i += 1;
                 args.trace_sequences = argv[i];
             }
+        } else if (mem.eql(u8, arg, "--output-file")) {
+            if (i + 1 == argv.len) return error.MissingOutputPath;
+            i += 1;
+            args.output_file = argv[i];
         } else if (mem.eql(u8, arg, "--full-stdlib")) {
             args.full_stdlib = true;
         } else if (mem.startsWith(u8, arg, "-")) {
@@ -96,6 +101,7 @@ pub fn printHelp() void {
         \\    --test-gen                   Generates synthetic Mufi tests
         \\    --analyze-bytecode <str>     Analyze bytecode and show optimization opportunities
         \\    --trace-sequences <str>      Trace instruction sequences for optimization analysis
+        \\    --output-file <path>         Write script output and opcode traces to a file
         \\    --full-stdlib                Initialize all standard library modules (compat mode)
     ;
     std.debug.print("{s}\n", .{help_text});

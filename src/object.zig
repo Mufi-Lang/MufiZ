@@ -79,7 +79,7 @@
 /// - SIMD optimizations integrated in String and FloatVector as bounded methods
 /// - Field reordering minimizes cache misses (24-byte headers)
 const std = @import("std");
-const print = std.debug.print;
+const print = @import("output.zig").print;
 
 const debug_opts = @import("debug");
 
@@ -137,6 +137,15 @@ const valuesEqual = value_h.valuesEqual;
 
 const push = vm_h.push;
 const pop = vm_h.pop;
+
+comptime {
+    for (.{ ObjBoundMethod, ObjClass, ObjClosure, ObjFunction, ObjInstance, ObjNative,
+        ObjString, ObjUpvalue, FloatVector, LinkedList, ObjHashTable, ObjRange,
+        Matrix, MatrixRow, ObjPair, ObjModule, Tensor, ObjSymbol }) |T|
+    {
+        if (@offsetOf(T, "obj") != 0) @compileError(@typeName(T) ++ " must start with its object header");
+    }
+}
 
 // Object allocation and factory functions
 pub fn allocateObject(size: usize, type_: ObjType) *Obj {

@@ -1,5 +1,5 @@
 const std = @import("std");
-const print = std.debug.print;
+const print = @import("output.zig").print;
 
 const chunk_h = @import("chunk.zig");
 const object_h = @import("object.zig");
@@ -92,9 +92,9 @@ pub fn disassembleInstruction(chunk: *chunk_h.Chunk, offset: i32) i32 {
             var offset_: i32 = offset + 1;
             const constant: u8 = chunk.*.code.?[@as(c_uint, @intCast(offset_))];
             offset_ += 1;
-            std.debug.print("{s:<16} {d:4} ", .{ "OP_CLOSURE", constant });
+            print("{s:<16} {d:4} ", .{ "OP_CLOSURE", constant });
             value_h.printValue(chunk.*.constants.values[constant]);
-            std.debug.print("\n", .{});
+            print("\n", .{});
 
             const function: *object_h.ObjFunction = @as(*object_h.ObjFunction, @ptrCast(@alignCast(chunk.*.constants.values[constant].as.obj)));
             {
@@ -107,7 +107,7 @@ pub fn disassembleInstruction(chunk: *chunk_h.Chunk, offset: i32) i32 {
                     var index: i32 = @as(i32, chunk.*.code.?[@as(c_uint, @intCast((offset_) + 1))]);
                     _ = &index;
                     offset_ += 1;
-                    std.debug.print("{d:04}      |                     {s} {d}\n", .{ offset_ - 2, if (isLocal != 0) "local" else "upvalue", index });
+                    print("{d:04}      |                     {s} {d}\n", .{ offset_ - 2, if (isLocal != 0) "local" else "upvalue", index });
                 }
             }
 
@@ -233,7 +233,7 @@ pub fn disassembleInstruction(chunk: *chunk_h.Chunk, offset: i32) i32 {
         200 => return superinstructionTwoOp("OP_GET_LOCAL_LESS", chunk, offset),
 
         else => {
-            std.debug.print("Unknown opcode {d}\n", .{instruction});
+            print("Unknown opcode {d}\n", .{instruction});
             return offset + 1;
         },
     }

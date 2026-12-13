@@ -1,3 +1,4 @@
+const output = @import("../output.zig");
 const std = @import("std");
 
 const mem_utils = @import("../mem_utils.zig");
@@ -60,12 +61,12 @@ pub const FloatVector = struct {
     }
 
     pub fn print(self: Self) void {
-        std.debug.print("[", .{});
+        output.print("[", .{});
         for (0..self.count) |i| {
-            std.debug.print("{d:.2}", .{self.data[i]});
-            if (i < self.count - 1) std.debug.print(", ", .{});
+            output.print("{d:.2}", .{self.data[i]});
+            if (i < self.count - 1) output.print(", ", .{});
         }
-        std.debug.print("]", .{});
+        output.print("]", .{});
     }
 
     fn write(self: Self, i: usize, val: f64) void {

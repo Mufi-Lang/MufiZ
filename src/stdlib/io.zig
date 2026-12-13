@@ -1,4 +1,7 @@
 const std = @import("std");
+const builtin = @import("builtin");
+const system = @import("../system.zig");
+const output = @import("../output.zig");
 const Value = @import("../value.zig").Value;
 const stdlib_core = @import("../stdlib_core.zig");
 const DefineFunction = stdlib_core.DefineFunction;
@@ -13,16 +16,21 @@ fn input_impl(argc: i32, args: [*]Value) Value {
     // Optional prompt message
     if (argc == 1) {
         const message = args[0].as_zstring();
-        std.debug.print("{s}", .{message});
+        output.print("{s}", .{message});
     }
 
     var input_buffer: [256]u8 = undefined;
     var pos: usize = 0;
 
+    const use_io = builtin.target.os.tag == .wasi or builtin.target.os.tag == .windows;
+    var stdin = if (use_io) std.Io.File.stdin().readerStreaming(system.global_io, &.{}) else {};
     // Read characters until newline or buffer full
     while (pos < input_buffer.len - 1) {
         var byte_buffer: [1]u8 = undefined;
-        const amt = std.posix.read(std.posix.STDIN_FILENO, &byte_buffer) catch return Value.init_nil();
+        const amt = if (use_io)
+            stdin.interface.readSliceShort(&byte_buffer) catch return Value.init_nil()
+        else
+            std.posix.read(std.posix.STDIN_FILENO, &byte_buffer) catch return Value.init_nil();
 
         if (amt == 0) break; // EOF
         const byte = byte_buffer[0];
@@ -47,22 +55,22 @@ fn input_impl(argc: i32, args: [*]Value) Value {
 fn print_impl(argc: i32, args: [*]Value) Value {
     var i: usize = 0;
     while (i < @as(usize, @intCast(argc))) {
-        if (i > 0) std.debug.print(" ", .{});
+        if (i > 0) output.print(" ", .{});
 
         switch (args[i].type) {
-            .VAL_INT => std.debug.print("{d}", .{args[i].as_int()}),
-            .VAL_DOUBLE => std.debug.print("{d}", .{args[i].as_double()}),
-            .VAL_BOOL => std.debug.print("{any}", .{args[i].as_bool()}),
-            .VAL_NIL => std.debug.print("nil", .{}),
+            .VAL_INT => output.print("{d}", .{args[i].as_int()}),
+            .VAL_DOUBLE => output.print("{d}", .{args[i].as_double()}),
+            .VAL_BOOL => output.print("{any}", .{args[i].as_bool()}),
+            .VAL_NIL => output.print("nil", .{}),
             .VAL_COMPLEX => {
                 const c = args[i].as_complex();
-                std.debug.print("{d}+{d}i", .{ c.r, c.i });
+                output.print("{d}+{d}i", .{ c.r, c.i });
             },
             .VAL_OBJ => {
                 if (args[i].is_string()) {
-                    std.debug.print("{s}", .{args[i].as_zstring()});
+                    output.print("{s}", .{args[i].as_zstring()});
                 } else {
-                    std.debug.print("[object]", .{});
+                    output.print("[object]", .{});
                 }
             },
         }
@@ -73,7 +81,7 @@ fn print_impl(argc: i32, args: [*]Value) Value {
 
 fn println_impl(argc: i32, args: [*]Value) Value {
     _ = print_impl(argc, args);
-    std.debug.print("\n", .{});
+    output.print("\n", .{});
     return Value.init_nil();
 }
 
@@ -89,19 +97,19 @@ fn printf_impl(argc: i32, args: [*]Value) Value {
             // Found placeholder
             if (arg_index < @as(usize, @intCast(argc))) {
                 switch (args[arg_index].type) {
-                    .VAL_INT => std.debug.print("{d}", .{args[arg_index].as_int()}),
-                    .VAL_DOUBLE => std.debug.print("{d}", .{args[arg_index].as_double()}),
-                    .VAL_BOOL => std.debug.print("{any}", .{args[arg_index].as_bool()}),
-                    .VAL_NIL => std.debug.print("nil", .{}),
+                    .VAL_INT => output.print("{d}", .{args[arg_index].as_int()}),
+                    .VAL_DOUBLE => output.print("{d}", .{args[arg_index].as_double()}),
+                    .VAL_BOOL => output.print("{any}", .{args[arg_index].as_bool()}),
+                    .VAL_NIL => output.print("nil", .{}),
                     .VAL_COMPLEX => {
                         const c = args[arg_index].as_complex();
-                        std.debug.print("{d}+{d}i", .{ c.r, c.i });
+                        output.print("{d}+{d}i", .{ c.r, c.i });
                     },
                     .VAL_OBJ => {
                         if (args[arg_index].is_string()) {
-                            std.debug.print("{s}", .{args[arg_index].as_zstring()});
+                            output.print("{s}", .{args[arg_index].as_zstring()});
                         } else {
-                            std.debug.print("[object]", .{});
+                            output.print("[object]", .{});
                         }
                     },
                 }
@@ -109,7 +117,7 @@ fn printf_impl(argc: i32, args: [*]Value) Value {
             }
             i += 2;
         } else {
-            std.debug.print("{c}", .{format_str[i]});
+            output.print("{c}", .{format_str[i]});
             i += 1;
         }
     }

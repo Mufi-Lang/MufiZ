@@ -1,3 +1,4 @@
+const output = @import("../output.zig");
 const std = @import("std");
 const mem_utils = @import("../mem_utils.zig");
 const allocateObject = @import("../object.zig").allocateObject;
@@ -516,30 +517,30 @@ pub const Tensor = struct {
     /// Print tensor (basic formatting)
     pub fn print(self: Self) void {
         if (self.rank == 1) {
-            std.debug.print("[", .{});
+            output.print("[", .{});
             for (0..self.shape[0]) |i| {
-                if (i > 0) std.debug.print(", ", .{});
-                std.debug.print("{d:.2}", .{self.get1D(i)});
+                if (i > 0) output.print(", ", .{});
+                output.print("{d:.2}", .{self.get1D(i)});
             }
-            std.debug.print("]", .{});
+            output.print("]", .{});
         } else if (self.rank == 2) {
-            std.debug.print("[\n", .{});
+            output.print("[\n", .{});
             for (0..self.shape[0]) |i| {
-                std.debug.print("  [", .{});
+                output.print("  [", .{});
                 for (0..self.shape[1]) |j| {
-                    if (j > 0) std.debug.print(", ", .{});
-                    std.debug.print("{d:.2}", .{self.get2D(i, j)});
+                    if (j > 0) output.print(", ", .{});
+                    output.print("{d:.2}", .{self.get2D(i, j)});
                 }
-                std.debug.print("]\n", .{});
+                output.print("]\n", .{});
             }
-            std.debug.print("]", .{});
+            output.print("]", .{});
         } else {
-            std.debug.print("Tensor({}-D: shape=[", .{self.rank});
+            output.print("Tensor({}-D: shape=[", .{self.rank});
             for (0..self.rank) |i| {
-                if (i > 0) std.debug.print("×", .{});
-                std.debug.print("{}", .{self.shape[i]});
+                if (i > 0) output.print("×", .{});
+                output.print("{}", .{self.shape[i]});
             }
-            std.debug.print("])", .{});
+            output.print("])", .{});
         }
     }
 };

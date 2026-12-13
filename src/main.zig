@@ -10,6 +10,7 @@ const features = @import("features");
 const mufiz = @import("lib.zig");
 const pm = @import("pm.zig");
 const system = @import("system.zig");
+const output = @import("output.zig");
 
 // Interpreter exit codes (re-exported from library)
 pub const OK: u8 = mufiz.OK;
@@ -35,7 +36,8 @@ pub fn main(init: std.process.Init) !void {
         args_list.deinit(gpa_allocator);
     }
 
-    var args_iter = std.process.Args.Iterator.init(init.minimal.args);
+    var args_iter = try std.process.Args.Iterator.initAllocator(init.minimal.args, gpa_allocator);
+    defer args_iter.deinit();
     while (args_iter.next()) |arg| {
         try args_list.append(gpa_allocator, try gpa_allocator.dupe(u8, arg));
     }
@@ -48,14 +50,29 @@ pub fn main(init: std.process.Init) !void {
     });
     defer mufiz.deinit();
 
+    var args = try cli_parser.parseArgs(gpa_allocator, args_list.items);
+    defer args.deinit();
+
+    const log = if (args.output_file) |path|
+        try std.Io.Dir.cwd().createFile(init.io, path, .{})
+    else
+        null;
+    defer if (log) |file| file.close(init.io);
+
+    var output_writer = (log orelse std.Io.File.stdout()).writerStreaming(init.io, &.{});
+    output.writer = &output_writer.interface;
+    output.write_failed = false;
+    defer output.writer = null;
+
+    try run(args, gpa_allocator);
+    if (output.write_failed) return error.OutputWriteFailed;
+}
+
+fn run(args: cli_parser.Args, allocator: std.mem.Allocator) !void {
     // Check if running in sandbox mode (REPL-only)
     if (features.sandbox) {
         try mufiz.startRepl();
     } else {
-        // Parse command-line arguments
-        var args = try cli_parser.parseArgs(gpa_allocator, args_list.items);
-        defer args.deinit();
-
         if (args.full_stdlib) {
             // Compatibility helper: initialize and register all stdlib modules on demand.
             // By default the library init registers a core-only stdlib (for faster startup
@@ -72,7 +89,7 @@ pub fn main(init: std.process.Init) !void {
         } else if (args.version) {
             mufiz.printVersion();
         } else if (args.run) |s| {
-            var runner = mufiz.system.Runner.init(gpa_allocator);
+            var runner = mufiz.system.Runner.init(allocator);
             defer runner.deinit();
             try runner.setMain(@constCast(s));
             if (args.link) |l| {
@@ -105,13 +122,9 @@ fn traceSequences(path: []const u8) !void {
     const vm_trace = @import("vm_trace.zig");
     const allocator = getGlobalAllocator();
 
-    // Read the file
-    const file = try std.Io.Dir.cwd().openFile(mufiz.system.global_io, path, .{});
-    defer file.close(mufiz.system.global_io);
-
-    var buf: [4096]u8 = undefined;
-    var reader = file.reader(mufiz.system.global_io, &buf);
-    const source = try reader.interface.readAlloc(allocator, 10 * 1024 * 1024); // Max 10MB
+    const source = try std.Io.Dir.cwd().readFileAllocOptions(
+        system.global_io, path, allocator, .limited(10 * 1024 * 1024), .of(u8), 0,
+    );
     defer allocator.free(source);
 
     // Initialize tracing
@@ -121,8 +134,8 @@ fn traceSequences(path: []const u8) !void {
     // Enable tracing
     vm_trace.enable();
 
-    std.debug.print("\n🔍 Tracing instruction sequences: {s}\n", .{path});
-    std.debug.print("Running script with instrumentation enabled...\n\n", .{});
+    output.print("\n🔍 Tracing instruction sequences: {s}\n", .{path});
+    output.print("Running script with instrumentation enabled...\n\n", .{});
 
     // Run the script (this will populate trace data)
     const result = mufiz.interpret(source);
@@ -132,7 +145,7 @@ fn traceSequences(path: []const u8) !void {
 
     // Print results
     if (result == OK) {
-        std.debug.print("\n✅ Script completed successfully\n", .{});
+        output.print("\n✅ Script completed successfully\n", .{});
         vm_trace.printReport();
 
         // Optionally export to file
@@ -140,10 +153,10 @@ fn traceSequences(path: []const u8) !void {
         vm_trace.exportToFile(trace_file) catch |err| {
             std.debug.print("Warning: Could not export trace to file: {}\n", .{err});
         };
-        std.debug.print("📁 Trace data exported to: {s}\n", .{trace_file});
+        output.print("📁 Trace data exported to: {s}\n", .{trace_file});
     } else {
         std.debug.print("\n❌ Script failed with error code: {d}\n", .{result});
-        std.debug.print("Trace data collected before error:\n", .{});
+        output.print("Trace data collected before error:\n", .{});
         vm_trace.printReport();
     }
 }
@@ -154,17 +167,13 @@ fn analyzeBytecode(path: []const u8) !void {
     const compiler_h = @import("compiler.zig");
     const allocator = getGlobalAllocator();
 
-    // Read the file
-    const file = try std.Io.Dir.cwd().openFile(mufiz.system.global_io, path, .{});
-    defer file.close(mufiz.system.global_io);
-
-    var buf: [4096]u8 = undefined;
-    var reader = file.reader(mufiz.system.global_io, &buf);
-    const source = try reader.interface.readAlloc(allocator, 10 * 1024 * 1024); // Max 10MB
+    const source = try std.Io.Dir.cwd().readFileAllocOptions(
+        system.global_io, path, allocator, .limited(10 * 1024 * 1024), .of(u8), 0,
+    );
     defer allocator.free(source);
 
-    std.debug.print("\n📊 Analyzing bytecode for: {s}\n", .{path});
-    std.debug.print("Source size: {d} bytes\n", .{source.len});
+    output.print("\n📊 Analyzing bytecode for: {s}\n", .{path});
+    output.print("Source size: {d} bytes\n", .{source.len});
 
     // Compile the source (compiler expects null-terminated string)
     const function = compiler_h.compile(source.ptr, path);

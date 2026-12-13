@@ -16,12 +16,14 @@ fn ensureGPAInitialized() void {
 pub fn initAllocator(config: allocator_mod.AllocatorConfig) void {
     _ = config; // Ignore config for now
     ensureGPAInitialized();
-    arena_allocator = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+    arena_allocator = std.heap.ArenaAllocator.init(getAllocator());
     is_initialized = true;
 }
 
 /// Get the global allocator - use this throughout the codebase
 pub fn getAllocator() std.mem.Allocator {
+    if (builtin.target.cpu.arch == .wasm32) return std.heap.wasm_allocator;
+    if (builtin.single_threaded) return std.heap.page_allocator;
     return std.heap.smp_allocator;
 }
 
@@ -53,6 +55,8 @@ pub fn getVMArenaAllocator() std.mem.Allocator {
         return arena.allocator();
     }
     // Fallback if arena not initialized
+    if (builtin.target.cpu.arch == .wasm32) return std.heap.wasm_allocator;
+    if (builtin.single_threaded) return std.heap.page_allocator;
     return std.heap.smp_allocator;
 }
 

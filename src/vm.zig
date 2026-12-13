@@ -9,7 +9,7 @@
 /// - Complex number support
 const std = @import("std");
 const system = @import("system.zig");
-const print = std.debug.print;
+const print = @import("output.zig").print;
 const sqrt = std.math.sqrt;
 const atan2 = std.math.atan2;
 const cos = std.math.cos;
@@ -3808,14 +3808,14 @@ pub fn run() InterpretResult {
     while (true) {
         const frame = vm.currentFrame.?;
         if (debug_opts.trace_exec) {
-            std.debug.print("          ", .{});
+            print("          ", .{});
             var i: usize = 0;
             while (i < vm.stackTop) : (i += 1) {
-                std.debug.print("[ ", .{});
+                print("[ ", .{});
                 printValue(vm.stack[i]);
-                std.debug.print(" ]", .{});
+                print(" ]", .{});
             }
-            std.debug.print("\n", .{});
+            print("\n", .{});
             const offset = @intFromPtr(frame.ip) - @intFromPtr(frame.closure.function.chunk.code);
             _ = debug_h.disassembleInstruction(&frame.closure.function.chunk, @intCast(offset));
         }

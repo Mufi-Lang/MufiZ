@@ -597,6 +597,5 @@ pub fn analyzeAndReport(chunk: *chunk_h.Chunk, allocator: std.mem.Allocator) !vo
 
     try analyzeChunk(chunk, &stats);
 
-    const stdout = std.debug;
-    try printReport(&stats, stdout);
+    try printReport(&stats, @import("output.zig"));
 }

@@ -1,5 +1,5 @@
+const output = @import("../output.zig");
 const std = @import("std");
-const debug_print = std.debug.print;
 const Random = std.Random;
 const mem_utils = @import("../mem_utils.zig");
 const allocateObject = @import("../object.zig").allocateObject;
@@ -129,16 +129,16 @@ pub const Matrix = struct {
 
     /// Print matrix in Octave format
     pub fn print(self: Self) void {
-        debug_print("\n", .{});
+        output.print("\n", .{});
         for (0..self.rows) |i| {
-            debug_print("   ", .{});
+            output.print("   ", .{});
             for (0..self.cols) |j| {
                 const value = self.get(i, j);
-                debug_print("{d:8.4}  ", .{value});
+                output.print("{d:8.4}  ", .{value});
             }
-            debug_print("\n", .{});
+            output.print("\n", .{});
         }
-        debug_print("\n", .{});
+        output.print("\n", .{});
     }
 
     /// Convert linear index to (row, col) - column-major order

@@ -1,3 +1,4 @@
+const output = @import("../output.zig");
 const std = @import("std");
 
 const mem_utils = @import("../mem_utils.zig");
@@ -56,16 +57,16 @@ pub const LinkedList = struct {
 
     /// Prints the linked list
     pub fn print(self: Self) void {
-        std.debug.print("[", .{});
+        output.print("[", .{});
         var current = self.head;
         var first = true;
         while (current) |node| {
-            if (!first) std.debug.print(", ", .{});
+            if (!first) output.print(", ", .{});
             first = false;
             printValue(node.data);
             current = node.next;
         }
-        std.debug.print("]", .{});
+        output.print("]", .{});
     }
 
     /// Adds a value to the front of the list
