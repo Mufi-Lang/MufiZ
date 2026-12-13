@@ -10,8 +10,15 @@
 - fix: update header validator to handle complex return types
 - fix: io reader
 ### Other Changes
-
+- refactor: zig 0.17 and fix(runner): prevent out-of-bounds writes when loading scripts
 ### All Commits
+- 56508e0 add: benchmarking suite, kept constant folding optimization and removed multiple unused optimizations that didnt bring much benefit
+- 5b70d5e feat(build): unify release builds and add WASI test support
+- 13d11f0 Merge branch 'next' of github.com:Mufi-Lang/MufiZ into next
+- c122ee4 remove test_results.md
+- 492f3a6 refactor: zig 0.17 and fix(runner): prevent out-of-bounds writes when loading scripts
+- 57cb497 Merge branch 'next' of github.com:Mufi-Lang/MufiZ into next
+- eb1127f remove useless stuff
 - 11697cc remove waste
 - e47715e Merge pull request #80 from Mufi-Lang/next-symbolic
 - 5f79fe4 update next-release workflow to 0.16.0
@@ -260,6 +267,13 @@
 - e6fb2f8 added foreach loop support
 ## Full History
 
+- **56508e0** *add: benchmarking suite, kept constant folding optimization and removed multiple unused optimizations that didnt bring much benefit* (Sat Dec 12 22:09:35 2026 -0500)
+- **5b70d5e** *feat(build): unify release builds and add WASI test support* (Sat Dec 12 20:37:46 2026 -0500)
+- **13d11f0** *Merge branch 'next' of github.com:Mufi-Lang/MufiZ into next* (Sat Dec 12 19:54:18 2026 -0500)
+- **c122ee4** *remove test_results.md* (Sat Dec 12 19:54:00 2026 -0500)
+- **492f3a6** *refactor: zig 0.17 and fix(runner): prevent out-of-bounds writes when loading scripts* (Sat Dec 12 19:52:57 2026 -0500)
+- **57cb497** *Merge branch 'next' of github.com:Mufi-Lang/MufiZ into next* (Fri Jul 24 12:23:54 2026 -0400)
+- **eb1127f** *remove useless stuff* (Fri Jul 24 12:23:38 2026 -0400)
 - **11697cc** *remove waste* (Thu Jul 9 15:08:27 2026 -0400)
 - **e47715e** *Merge pull request #80 from Mufi-Lang/next-symbolic* (Tue Jun 9 12:47:56 2026 -0400)
 - **5f79fe4** *update next-release workflow to 0.16.0* (Tue Jun 9 12:47:26 2026 -0400)
