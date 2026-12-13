@@ -9,8 +9,8 @@ on:
       - main
 
 env:
-  codename: "Echo"
-  version: "0.10.0"
+  codename: "Dusk"
+  version: "0.11.0"
 
 jobs:
   build-ubuntu:
