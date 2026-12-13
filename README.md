@@ -1,6 +1,6 @@
 # MufiZ
 
-> Build with Zig 0.17.1.
+> This project uses the Zig `v0.15.2`
 
 🌐 [mufi-lang.mokareads.org](https://mufi-lang.mokareads.org)
 
@@ -266,8 +266,8 @@ For detailed information about the package manager and ZON format migration, see
 | 0.7.0   | [Jade](https://github.com/Mustafif/MufiZ/releases/tag/v0.7.0)            | Released    |
 | 0.8.0   | [Ruby](https://github.com/Mustafif/MufiZ/releases/tag/v0.8.0)            | Released    |
 | 0.9.0   | [Kova](https://github.com/Mustafif/MufiZ/releases/tag/v0.9.0) | Released |
-| 0.10.0  | [Echo](https://github.com/Mustafif/MufiZ/releases/tag/v0.10.0) | Latest |
-
+| 0.10.0  | [Echo](https://github.com/Mustafif/MufiZ/releases/tag/v0.10.0) | Released |
+| 0.11.0 | [Dusk](https://github.com/Mustafif/MufiZ/releases/tag/v0.11.0) | Latest |
 ### Release Artifacts
 
 Each release includes:
