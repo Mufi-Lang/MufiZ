@@ -42,6 +42,14 @@ pub fn main(init: std.process.Init) !void {
         try args_list.append(gpa_allocator, try gpa_allocator.dupe(u8, arg));
     }
 
+    if (!features.sandbox and args_list.items.len == 3 and
+        std.mem.eql(u8, args_list.items[1], "pm") and
+        std.mem.eql(u8, args_list.items[2], "docs"))
+    {
+        try pm.docs(gpa_allocator);
+        return;
+    }
+
     // Initialize the MufiZ library with leak detection and safety checks
     try mufiz.init(.{
         .enable_leak_detection = true,

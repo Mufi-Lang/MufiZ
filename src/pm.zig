@@ -939,14 +939,8 @@ pub fn docs(allocator: std.mem.Allocator) !void {
     };
     defer allocator.free(zon_content);
 
-    // Extract project name (simple parsing)
-    var project_name: []const u8 = "project";
-    if (std.mem.indexOf(u8, zon_content, ".name = .")) |start| {
-        const after_name = zon_content[start + 9 ..];
-        if (std.mem.indexOf(u8, after_name, ",")) |end| {
-            project_name = std.mem.trim(u8, after_name[0..end], " \t\r\n");
-        }
-    }
+    const project_name = extractQuotedField(zon_content, ".name") orelse
+        extractEnumField(zon_content, ".name") orelse "project";
 
     // Generate documentation
     try docgen.generateDocs(allocator, project_name);

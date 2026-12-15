@@ -10,9 +10,9 @@ const vm_h = @import("vm.zig");
 pub var global_io: std.Io = undefined;
 
 pub const MAJOR: u8 = 0;
-pub const MINOR: u8 = 11;
+pub const MINOR: u8 = 12;
 pub const PATCH: u8 = 0;
-const CODENAME: []const u8 = "Dusk";
+const CODENAME: []const u8 = "Rose";
 
 pub inline fn version() void {
     std.debug.print("MufiZ v{d}.{d}.{d} ({s} Release)\n", .{ MAJOR, MINOR, PATCH, CODENAME });
