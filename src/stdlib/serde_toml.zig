@@ -937,7 +937,7 @@ pub const TomlSerializer = struct {
                 }
             },
             else => {
-                return SerdeError.NotSupported;
+                return SerdeError.UnsupportedType;
             },
         }
     }
@@ -1219,13 +1219,14 @@ pub fn deserializeToml(
 }
 
 // Register TOML format with the global registry
+const format_extensions = [_][]const u8{".toml"};
+
 pub fn registerTomlFormat(allocator: std.mem.Allocator) !void {
     const registry = serde.getGlobalRegistry(allocator);
-    const extensions = [_][]const u8{".toml"};
 
     try registry.registerFormat(
         "toml",
-        &extensions,
+        &format_extensions,
         serializeToml,
         deserializeToml,
         detectTomlFormat,

@@ -131,8 +131,11 @@ pub const Value = struct {
         return Value{ .type = .VAL_BOOL, .as = .{ .boolean = b } };
     }
 
+    pub const nil_value: Self = .{ .type = .VAL_NIL, .as = .{ .boolean = false } };
+
     pub fn init_nil() Self {
-        return Value.init_int(0);
+        // Legacy execution represents nil as zero. Typed execution preserves its tag.
+        return if (@import("execution.zig").active != null) nil_value else Value.init_int(0);
     }
 
     pub fn init_obj(obj: *Obj) Self {

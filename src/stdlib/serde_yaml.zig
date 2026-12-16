@@ -1411,13 +1411,14 @@ pub fn deserializeYaml(
 }
 
 // Register YAML format with the global registry
+const format_extensions = [_][]const u8{ ".yaml", ".yml" };
+
 pub fn registerYamlFormat(allocator: std.mem.Allocator) !void {
     const registry = serde.getGlobalRegistry(allocator);
-    const extensions = [_][]const u8{ ".yaml", ".yml" };
 
     try registry.registerFormat(
         "yaml",
-        &extensions,
+        &format_extensions,
         serializeYaml,
         deserializeYaml,
         detectYamlFormat,

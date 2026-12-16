@@ -3,6 +3,7 @@
 /// It handles parsing, semantic analysis, and bytecode generation.
 /// The compiler uses a single-pass approach with recursive descent parsing.
 const std = @import("std");
+const execution = @import("execution.zig");
 const print = std.debug.print;
 
 const debug_opts = @import("debug");
@@ -232,8 +233,8 @@ pub fn currentChunk() *Chunk {
 }
 
 /// Calculate the column position of a token by finding the start of its line
-fn calculateTokenColumn(token: *Token, source_start: [*]const u8) u32 {
-    if (@intFromPtr(token.start) < @intFromPtr(source_start)) return 1; // Safety check
+fn calculateTokenColumn(token: *const Token, source_start: [*]const u8) u32 {
+    if (@intFromPtr(token.start) < @intFromPtr(source_start) or @intFromPtr(token.start) > @intFromPtr(scanner_h.scanner.source_end)) return 1;
 
     // Walk backwards from token start to find the beginning of the line
     var pos: [*]const u8 = token.start;
@@ -255,7 +256,21 @@ fn calculateTokenColumn(token: *Token, source_start: [*]const u8) u32 {
 
     return if (column == 0) 1 else column;
 }
+fn tokenByteSpan(token: *const Token) ?execution.ByteSpan {
+    const start = @intFromPtr(scanner_h.getSourceStart());
+    const end = @intFromPtr(scanner_h.scanner.source_end);
+    const at = @intFromPtr(token.start);
+    if (at < start or at > end or token.length < 0) return null;
+    const length: usize = @intCast(token.length);
+    if (length > end - at) return null;
+    return .{ .start = at - start, .end = at - start + length };
+}
+
 pub fn errorAt(token: *Token, message: [*]const u8) void {
+    reportUnexpectedToken(token, message, null);
+}
+
+fn reportUnexpectedToken(token: *Token, message: [*]const u8, expected_punctuation: ?[]const u8) void {
     if (parser.panicMode) return;
 
     // Convert the C-style string to a Zig-style string slice
@@ -274,10 +289,20 @@ pub fn errorAt(token: *Token, message: [*]const u8) void {
         .message = msg,
         .suggestions = &[_]errors.ErrorSuggestion{},
         .file_path = parser.currentFile,
+        .byte_span = tokenByteSpan(token),
     };
 
     // Add context-specific suggestions based on token type
-    if (token.*.type == .TOKEN_EOF) {
+    var insertion: [1]errors.ErrorSuggestion = undefined;
+    if (expected_punctuation) |punctuation| {
+        const previous_span = tokenByteSpan(&parser.previous);
+        insertion[0] = .{
+            .message = "Insert the missing punctuation.",
+            .fix = punctuation,
+            .edit = if (previous_span) |span| .{ .start = span.end, .end = span.end } else null,
+        };
+        errorInfo.suggestions = &insertion;
+    } else if (token.*.type == .TOKEN_EOF) {
         errorInfo.suggestions = &[_]errors.ErrorSuggestion{
             .{ .message = "Add the missing token before the end of file" },
             .{ .message = "Check for unclosed brackets, braces, or parentheses" },
@@ -288,6 +313,7 @@ pub fn errorAt(token: *Token, message: [*]const u8) void {
         };
     }
 
+    if (execution.active != null) parser.panicMode = true;
     if (errorManagerInitialized) {
         globalErrorManager.reportError(errorInfo);
     } else {
@@ -311,7 +337,7 @@ pub fn errorWithSuggestions(token: *Token, errorCode: errors.ErrorCode, message:
     const errorInfo = errors.ErrorInfo{
         .code = errorCode,
         .category = switch (errorCode) {
-            .UNEXPECTED_TOKEN, .UNTERMINATED_STRING, .INVALID_CHARACTER => .SYNTAX,
+            .UNEXPECTED_TOKEN, .UNTERMINATED_STRING, .UNTERMINATED_COMMENT, .INVALID_CHARACTER => .SYNTAX,
             .UNDEFINED_VARIABLE, .REDEFINED_VARIABLE, .WRONG_ARGUMENT_COUNT => .SEMANTIC,
             .STACK_OVERFLOW, .INDEX_OUT_OF_BOUNDS => .RUNTIME,
             .TYPE_MISMATCH, .INVALID_CAST => .TYPE,
@@ -320,13 +346,15 @@ pub fn errorWithSuggestions(token: *Token, errorCode: errors.ErrorCode, message:
         },
         .severity = .ERROR,
         .line = @intCast(@as(u32, @bitCast(token.*.line))),
-        .column = 1,
+        .column = calculateTokenColumn(token, scanner_h.getSourceStart()),
         .length = @intCast(@as(u32, @bitCast(token.*.length))),
         .message = message,
         .suggestions = suggestions,
         .file_path = parser.currentFile,
+        .byte_span = tokenByteSpan(token),
     };
 
+    if (execution.active != null) parser.panicMode = true;
     if (errorManagerInitialized) {
         globalErrorManager.reportError(errorInfo);
     } else {
@@ -335,12 +363,49 @@ pub fn errorWithSuggestions(token: *Token, errorCode: errors.ErrorCode, message:
     parser.hadError = true;
 }
 
+fn reportScanError(token: *Token, kind: scanner_h.ScanError) void {
+    switch (kind) {
+        .invalid_character => errorWithSuggestions(token, .INVALID_CHARACTER, "Unexpected character", &.{
+            .{ .message = "Remove the highlighted character or use a valid Mufi token." },
+        }),
+        .unterminated_comment => errorWithSuggestions(token, .UNTERMINATED_COMMENT, "Unterminated block comment", &.{
+            .{ .message = "Close each open block comment with #/." },
+        }),
+        .unterminated_string, .unterminated_triple_string, .unterminated_backtick_string => {
+            const closing = switch (kind) {
+                .unterminated_string => "\"",
+                .unterminated_triple_string => "\"\"\"",
+                .unterminated_backtick_string => "`",
+                else => unreachable,
+            };
+            const span = tokenByteSpan(token).?;
+            const needs_escape = kind == .unterminated_string and trailingBackslash(token.start[0..@intCast(token.length)]);
+            errorWithSuggestions(token, .UNTERMINATED_STRING, "Unterminated string literal", &.{
+                .{
+                    .message = if (needs_escape) "Complete the escape sequence before closing the string." else "Add the closing delimiter.",
+                    .fix = if (needs_escape) null else closing,
+                    .edit = if (needs_escape) null else .{ .start = span.end, .end = span.end },
+                },
+            });
+        },
+    }
+}
+
+fn trailingBackslash(text: []const u8) bool {
+    var index = text.len;
+    while (index > 0 and text[index - 1] == '\\') index -= 1;
+    return (text.len - index) % 2 != 0;
+}
+
 pub fn advance() void {
     parser.previous = parser.current;
     while (true) {
         parser.current = scanner_h.scanToken();
         if (parser.current.type != .TOKEN_ERROR) break;
-        errorAtCurrent(parser.current.start);
+        if (parser.current.scan_error) |kind|
+            reportScanError(&parser.current, kind)
+        else
+            errorAtCurrent(parser.current.start);
     }
 }
 pub fn consume(type_: TokenType, message: [*]const u8) void {
@@ -348,7 +413,15 @@ pub fn consume(type_: TokenType, message: [*]const u8) void {
         advance();
         return;
     }
-    errorAtCurrent(message);
+    const punctuation: ?[]const u8 = switch (type_) {
+        .TOKEN_SEMICOLON => ";",
+        .TOKEN_RIGHT_PAREN => ")",
+        .TOKEN_RIGHT_BRACE => "}",
+        .TOKEN_RIGHT_SQPAREN => "]",
+        .TOKEN_COLON => ":",
+        else => null,
+    };
+    reportUnexpectedToken(&parser.current, message, if (execution.active != null) punctuation else null);
 }
 pub fn check(type_: TokenType) bool {
     return parser.current.type == type_;
@@ -687,12 +760,12 @@ pub fn parsePrecedence(precedence: Precedence) void {
     const prefixRule: ParseFn = getRule(parser.previous.type).prefix;
 
     if (prefixRule == null) {
-        const suggestions = [_]errors.ErrorSuggestion{
-            .{ .message = "Add a valid expression (variable, number, string, etc.)" },
-            .{ .message = "Check for missing operands in arithmetic expressions" },
-            .{ .message = "Add a valid expression", .example = "x + 1, \"hello\", myFun()" },
+        const suggestion: errors.ErrorSuggestion = switch (parser.previous.type) {
+            .TOKEN_SEMICOLON => .{ .message = "Add a value before the semicolon.", .example = "var answer = 42;" },
+            .TOKEN_EOF => .{ .message = "Finish the expression before the end of the input." },
+            else => .{ .message = "An expression can start with a value, variable, or function call." },
         };
-        errorWithSuggestions(&parser.previous, .EXPECTED_EXPRESSION, "Expected expression", &suggestions);
+        errorWithSuggestions(&parser.previous, .EXPECTED_EXPRESSION, "Expected expression", &.{suggestion});
         return;
     }
     const canAssign: bool = precedence <= PREC_ASSIGNMENT;
@@ -1508,16 +1581,7 @@ pub fn objectLiteral(canAssign: bool) void {
         if (!check(.TOKEN_RIGHT_BRACE)) {
             while (true) {
                 expression();
-                argCount +%= 1;
-
-                if (@as(i32, @bitCast(@as(c_uint, argCount))) > 255) {
-                    const suggestions = [_]errors.ErrorSuggestion{
-                        .{ .message = "Break large vectors into smaller ones" },
-                        .{ .message = "Use arrays or other data structures for large collections" },
-                        .{ .message = "Maximum vector size is 255 elements" },
-                    };
-                    errorWithSuggestions(&parser.previous, .TOO_MANY_ARGUMENTS, "Cannot have more than 255 elements in a vector", &suggestions);
-                }
+                countVectorElement(&argCount);
 
                 if (!match(.TOKEN_COMMA)) break;
             }
@@ -1561,32 +1625,44 @@ fn matrixLiteral() void {
         if (!check(.TOKEN_RIGHT_SQPAREN)) {
             while (true) {
                 expression();
-                currentRowCols +%= 1;
+                if (currentRowCols == std.math.maxInt(u8)) {
+                    errorWithSuggestions(&parser.previous, .TOO_MANY_ARGUMENTS, "Matrix literals can contain at most 255 columns.", &.{
+                        .{ .message = "Split the matrix into smaller blocks." },
+                    });
+                    return;
+                }
+                currentRowCols += 1;
 
                 if (!match(.TOKEN_COMMA)) break;
             }
         }
 
         consume(.TOKEN_RIGHT_SQPAREN, "Expect ']' after matrix row");
+        if (currentRowCols == 0) {
+            errorWithSuggestions(&parser.previous, .EXPECTED_EXPRESSION, "Matrix rows must contain at least one element.", &.{
+                .{ .message = "Add at least one element to this row." },
+            });
+            return;
+        }
 
         // Check column count consistency
         if (firstRow) {
             colCount = currentRowCols;
             firstRow = false;
         } else if (currentRowCols != colCount) {
-            errorAtCurrent(@ptrCast(@constCast("All matrix rows must have same number of columns")));
+            errorWithSuggestions(&parser.previous, .INVALID_MATRIX_SHAPE, "All matrix rows must have the same number of columns.", &.{
+                .{ .message = "Give each row the same number of elements." },
+            });
             return;
         }
 
-        rowCount +%= 1;
-
-        if (@as(i32, @bitCast(@as(c_uint, rowCount))) > 255 or @as(i32, @bitCast(@as(c_uint, colCount))) > 255) {
-            const suggestions = [_]errors.ErrorSuggestion{
-                .{ .message = "Matrix dimensions are limited to 255x255" },
-                .{ .message = "Use smaller matrices or break into blocks" },
-            };
-            errorWithSuggestions(&parser.previous, .TOO_MANY_ARGUMENTS, "Matrix too large", &suggestions);
+        if (rowCount == std.math.maxInt(u8)) {
+            errorWithSuggestions(&parser.previous, .TOO_MANY_ARGUMENTS, "Matrix literals can contain at most 255 rows.", &.{
+                .{ .message = "Split the matrix into smaller blocks." },
+            });
+            return;
         }
+        rowCount += 1;
 
         if (!match(.TOKEN_COMMA)) break;
     }
@@ -1598,20 +1674,22 @@ fn matrixLiteral() void {
     emitByte(colCount);
 }
 
+fn countVectorElement(count: *u8) void {
+    if (count.* == std.math.maxInt(u8)) {
+        errorWithSuggestions(&parser.previous, .TOO_MANY_ARGUMENTS, "Vector literals can contain at most 255 elements.", &.{
+            .{ .message = "Split the literal into smaller vectors or append elements after construction." },
+        });
+        return;
+    }
+    count.* += 1;
+}
+
 fn regularVector() void {
     var argCount: u8 = 0;
     if (!check(.TOKEN_RIGHT_SQPAREN)) {
         while (true) {
             expression();
-            argCount +%= 1;
-            if (@as(i32, @bitCast(@as(c_uint, argCount))) > 255) {
-                const suggestions = [_]errors.ErrorSuggestion{
-                    .{ .message = "Break large vectors into smaller ones" },
-                    .{ .message = "Use arrays or other data structures for large collections" },
-                    .{ .message = "Maximum vector size is 255 elements" },
-                };
-                errorWithSuggestions(&parser.previous, .TOO_MANY_ARGUMENTS, "Cannot have more than 255 elements in a vector", &suggestions);
-            }
+            countVectorElement(&argCount);
             if (!match(.TOKEN_COMMA)) break;
         }
     }
@@ -1649,7 +1727,50 @@ fn emitIncDec(getOp: u8, setOp: u8, arg: i32, opcode: OpCode) void {
     emitBytes(setOp, argByte);
 }
 
-fn emitIncDecGlobal(getOp: u8, setOp: u8, arg: i32, opcode: OpCode, isSingleByte: bool) void {
+fn isLocalInitialized(name: []const u8) bool {
+    var scope = current;
+    while (scope) |compiler| : (scope = compiler.enclosing) {
+        var index = compiler.localCount - 1;
+        while (index > 0) : (index -= 1) {
+            const local = compiler.locals[@intCast(index)];
+            if (std.mem.eql(u8, name, local.name.start[0..@intCast(local.name.length)])) return local.depth >= 0;
+        }
+    }
+    return false;
+}
+
+fn emitGlobalRead(name: Token, op: u8, slot: u32) void {
+    // A global may become available later, so use lexical hints only if the VM reports a missing read.
+    if (op == @intFromEnum(OpCode.OP_GET_GLOBAL_SLOT) and execution.active != null and name.length > 0 and name.line > 0) {
+        if (tokenByteSpan(&name)) |span| {
+            var best = errors.NameMatch.init(name.start[0..@intCast(name.length)]);
+            const initial_distance = best.distance;
+            var scope = current;
+            while (scope) |compiler| : (scope = compiler.enclosing) {
+                for (compiler.locals[1..@intCast(compiler.localCount)]) |local| {
+                    if (local.depth < 0 or local.name.length == 0 or local.name.line <= 0) continue;
+                    best.consider(local.name.start[0..@intCast(local.name.length)]);
+                }
+            }
+            if (best.distance < initial_distance) {
+                chunk_h.addNameHint(currentChunk(), .{
+                    .offset = @intCast(currentChunk().count),
+                    .span = span,
+                    .line = @intCast(name.line),
+                    .column = calculateTokenColumn(&name, scanner_h.getSourceStart()),
+                    .distance = best.distance,
+                    .candidate = if (best.closest) |candidate|
+                        if (isLocalInitialized(candidate)) candidate else null
+                    else
+                        null,
+                }) catch {};
+            }
+        }
+    }
+    emitGlobalSlot(op, slot);
+}
+
+fn emitIncDecGlobal(name: Token, getOp: u8, setOp: u8, arg: i32, opcode: OpCode, isSingleByte: bool) void {
     if (isSingleByte) {
         const argByte = @as(u8, @bitCast(@as(i8, @truncate(arg))));
         emitBytes(getOp, argByte);
@@ -1658,7 +1779,7 @@ fn emitIncDecGlobal(getOp: u8, setOp: u8, arg: i32, opcode: OpCode, isSingleByte
         emitBytes(setOp, argByte);
     } else {
         const slot = @as(u32, @intCast(arg));
-        emitGlobalSlot(getOp, slot);
+        emitGlobalRead(name, getOp, slot);
         emitConstant(Value.init_int(1));
         emitByte(@intFromEnum(opcode));
         emitGlobalSlot(setOp, slot);
@@ -1719,7 +1840,7 @@ pub fn namedVariable(name: Token, canAssign: bool) void {
             const argByte = @as(u8, @bitCast(@as(i8, @truncate(arg))));
             emitBytes(getOp, argByte);
         } else {
-            emitGlobalSlot(getOp, @as(u32, @intCast(arg)));
+            emitGlobalRead(name, getOp, @as(u32, @intCast(arg)));
         }
         expression();
         switch (parser.previous.type) {
@@ -1737,16 +1858,16 @@ pub fn namedVariable(name: Token, canAssign: bool) void {
         }
     } else if (canAssign and match(.TOKEN_PLUS_PLUS)) {
         if (checkConstAssignment(name, arg, isLocal)) return;
-        emitIncDecGlobal(getOp, setOp, arg, .OP_ADD, isLocal or getOp == @intFromEnum(OpCode.OP_GET_GLOBAL));
+        emitIncDecGlobal(name, getOp, setOp, arg, .OP_ADD, isLocal or getOp == @intFromEnum(OpCode.OP_GET_GLOBAL));
     } else if (canAssign and match(.TOKEN_MINUS_MINUS)) {
         if (checkConstAssignment(name, arg, isLocal)) return;
-        emitIncDecGlobal(getOp, setOp, arg, .OP_SUBTRACT, isLocal or getOp == @intFromEnum(OpCode.OP_GET_GLOBAL));
+        emitIncDecGlobal(name, getOp, setOp, arg, .OP_SUBTRACT, isLocal or getOp == @intFromEnum(OpCode.OP_GET_GLOBAL));
     } else {
         if (isLocal or getOp == @intFromEnum(OpCode.OP_GET_GLOBAL)) {
             const argByte = @as(u8, @bitCast(@as(i8, @truncate(arg))));
             emitBytes(getOp, argByte);
         } else {
-            emitGlobalSlot(getOp, @as(u32, @intCast(arg)));
+            emitGlobalRead(name, getOp, @as(u32, @intCast(arg)));
         }
     }
 }
@@ -2842,6 +2963,8 @@ pub fn switchStatement() void {
 
 pub fn synchronize() void {
     parser.panicMode = false;
+    if (execution.active != null and errorManagerInitialized)
+        globalErrorManager.exitPanicMode();
     while (parser.current.type != .TOKEN_EOF) {
         if (parser.previous.type == .TOKEN_SEMICOLON) return;
         switch (parser.current.type) {
@@ -2866,6 +2989,7 @@ pub fn compile(source: [*]const u8, file_path: ?[]const u8) ?*ObjFunction {
     defer analyzer.deinit();
 
     // Pre-pass: Scan for assignments to globals
+    if (execution.active != null) scanner_h.errorManagerInitialized = false;
     scanner_h.init_scanner(@constCast(source));
     var nesting: i32 = 0;
     var prev_token: scanner_h.Token = undefined;

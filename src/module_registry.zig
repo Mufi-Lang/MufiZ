@@ -1,4 +1,5 @@
 const system = @import("system.zig");
+const execution = @import("execution.zig");
 
 /// Module Registry System for MufiZ
 /// Manages lazy-loading of standard library modules and file imports
@@ -135,16 +136,21 @@ pub fn loadModule(name: []const u8) !void {
         return;
     }
 
-    std.debug.print("Error: Module '{s}' not found!\n", .{name});
+    if (execution.active == null)
+        std.debug.print("Error: Module '{s}' not found!\n", .{name});
     return error.ModuleNotFound;
 }
 
 /// Load a specific function from a module
 /// This loads the entire module and makes the specific function available
 pub fn loadSpecificFunction(module_name: []const u8, func_name: []const u8) !void {
-    _ = func_name; // For now, we just load the entire module
-    // In the future, we could implement per-function loading
     try loadModule(module_name);
+    if (execution.active == null or !isBuiltInModule(module_name)) return;
+    for (stdlib_core.getGlobalRegistry().functions.items) |function| {
+        if (std.mem.eql(u8, function.module, module_name) and
+            std.mem.eql(u8, function.name, func_name)) return;
+    }
+    return error.ModuleMemberNotFound;
 }
 
 /// Resolve a file path, checking dependencies if not found locally
@@ -160,7 +166,9 @@ fn resolvePath(path: []const u8, base_file: ?[]const u8) ![]const u8 {
     if (base_file) |bf| {
         if (std.fs.path.dirname(bf)) |dir| {
             const joined = try std.fs.path.join(allocator, &[_][]const u8{ dir, path });
-            std.Io.Dir.cwd().access(system.global_io, joined, .{}) catch {
+            std.Io.Dir.cwd().access(system.global_io, joined, .{}) catch |err| {
+                // Let the read report errors on an inaccessible relative module.
+                if (execution.active != null and err != error.FileNotFound) return joined;
                 allocator.free(joined);
                 return resolvePathNoBase(path);
             };
@@ -173,7 +181,9 @@ fn resolvePath(path: []const u8, base_file: ?[]const u8) ![]const u8 {
 
 fn resolvePathNoBase(path: []const u8) ![]const u8 {
     // Try current working directory
-    std.Io.Dir.cwd().access(system.global_io, path, .{}) catch {
+    std.Io.Dir.cwd().access(system.global_io, path, .{}) catch |err| {
+        if (execution.active != null and err != error.FileNotFound)
+            return try allocator.dupe(u8, path);
         // Check dependency map
         if (dependency_map.get(path)) |dep_path| {
             return try allocator.dupe(u8, dep_path);
@@ -205,6 +215,7 @@ pub fn loadFileWithBase(path: []const u8, base_file: ?[]const u8) !void {
 
     // Read the file
     const source = std.Io.Dir.cwd().readFileAlloc(system.global_io, resolved_path, allocator, std.Io.Limit.limited(1_048_576)) catch |err| {
+        if (execution.active != null) return err;
         std.debug.print("Error: Failed to read file '{s}': {any}\n", .{ resolved_path, err });
         return error.FileReadError;
     };
@@ -212,7 +223,8 @@ pub fn loadFileWithBase(path: []const u8, base_file: ?[]const u8) !void {
 
     // Add null terminator for compatibility with C-style string functions
     const source_with_null = allocator.allocSentinel(u8, source.len, 0) catch |err| {
-        std.debug.print("Error: Failed to allocate memory: {any}\n", .{err});
+        if (execution.active == null)
+            std.debug.print("Error: Failed to allocate memory: {any}\n", .{err});
         return error.OutOfMemory;
     };
     defer allocator.free(source_with_null);
@@ -225,7 +237,8 @@ pub fn loadFileWithBase(path: []const u8, base_file: ?[]const u8) !void {
     const vm_module = @import("vm.zig");
 
     const function = compiler_h.compile(@ptrCast(source_with_null.ptr), resolved_path) orelse {
-        std.debug.print("Error: Failed to compile file '{s}'\n", .{resolved_path});
+        if (execution.active == null)
+            std.debug.print("Error: Failed to compile file '{s}'\n", .{resolved_path});
         return error.CompileError;
     };
 
@@ -256,14 +269,16 @@ pub fn loadFileWithBase(path: []const u8, base_file: ?[]const u8) !void {
 
     // Call the closure with 0 arguments (pushes a new frame)
     if (!vm_module.call(closure, 0)) {
-        std.debug.print("Error: Failed to execute file '{s}'\n", .{resolved_path});
+        if (execution.active == null)
+            std.debug.print("Error: Failed to execute file '{s}'\n", .{resolved_path});
         return error.InterpretError;
     }
 
     // Run until the frame count returns to the previous level
     const result = vm_module.runUntil(prev_depth);
     if (result != .INTERPRET_OK) {
-        std.debug.print("Error: Failed to execute file '{s}': {any}\n", .{ resolved_path, result });
+        if (execution.active == null)
+            std.debug.print("Error: Failed to execute file '{s}': {any}\n", .{ resolved_path, result });
         return error.InterpretError;
     }
 

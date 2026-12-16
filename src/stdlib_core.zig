@@ -1,6 +1,7 @@
 const std = @import("std");
 const Value = @import("value.zig").Value;
 const vm = @import("vm.zig");
+const execution = @import("execution.zig");
 const conv = @import("conv.zig");
 
 // Improved type system for parameter validation
@@ -14,6 +15,9 @@ pub const ParamType = enum(u8) {
     complex = 6,
     number = 7, // int or double
     string = 8,
+    matrix,
+    tensor,
+    float_vector,
 
     pub fn matches(self: ParamType, value: Value) bool {
         return switch (self) {
@@ -26,6 +30,9 @@ pub const ParamType = enum(u8) {
             .complex => value.is_complex(),
             .number => value.is_prim_num(),
             .string => value.is_string(),
+            .matrix => value.is_matrix(),
+            .tensor => value.is_obj_type(.OBJ_TENSOR),
+            .float_vector => value.is_fvec(),
         };
     }
 
@@ -40,6 +47,9 @@ pub const ParamType = enum(u8) {
             .complex => "Complex",
             .number => "Number",
             .string => "String",
+            .matrix => "Matrix",
+            .tensor => "Tensor",
+            .float_vector => "FloatVector",
         };
     }
 };
@@ -49,6 +59,7 @@ pub const ParamSpec = struct {
     name: []const u8,
     type: ParamType,
     optional: bool = false,
+    variadic: bool = false,
 };
 
 // Function metadata for automatic registration and documentation
@@ -74,6 +85,11 @@ pub fn NativeWrapper(comptime meta: FunctionMeta, comptime func: anytype) type {
         pub const function_meta = meta;
 
         pub fn call(argc: i32, args: [*]Value) Value {
+            const typed_validation = comptime std.mem.eql(u8, meta.module, "io") or
+                std.mem.eql(u8, meta.module, "types") or std.mem.eql(u8, meta.module, "collections") or
+                std.mem.eql(u8, meta.module, "json") or std.mem.eql(u8, meta.module, "serde") or
+                std.mem.eql(u8, meta.module, "matrix") or std.mem.eql(u8, meta.module, "tensor");
+
             // Validate argument count
             const min_required = blk: {
                 var count: usize = 0;
@@ -83,8 +99,11 @@ pub fn NativeWrapper(comptime meta: FunctionMeta, comptime func: anytype) type {
                 break :blk count;
             };
             const max_allowed = meta.params.len;
+            const variadic = max_allowed > 0 and meta.params[max_allowed - 1].variadic;
 
-            if (argc < 0 or @as(usize, @intCast(argc)) < min_required or @as(usize, @intCast(argc)) > max_allowed) {
+            if (argc < 0 or @as(usize, @intCast(argc)) < min_required or (!variadic and @as(usize, @intCast(argc)) > max_allowed)) {
+                if (typed_validation and variadic) return diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "{s}() expects at least {d} arguments, got {d}.", .{ meta.name, min_required, argc });
+                if (typed_validation) return diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "{s}() expects {d} to {d} arguments, got {d}.", .{ meta.name, min_required, max_allowed, argc });
                 return stdlib_error("{}() expects {}-{} arguments, got {}", .{ meta.name, min_required, max_allowed, argc });
             }
 
@@ -98,6 +117,7 @@ pub fn NativeWrapper(comptime meta: FunctionMeta, comptime func: anytype) type {
                 }
 
                 if (!param.type.matches(args[i])) {
+                    if (typed_validation) return diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "{s}() expects {s} for '{s}', got {s}.", .{ meta.name, param.type.toString(), param.name, conv.what_is(args[i]) });
                     return stdlib_error("{}() parameter '{}' expects {}, got {}", .{ meta.name, param.name, param.type.toString(), conv.what_is(args[i]) });
                 }
             }
@@ -231,6 +251,21 @@ pub fn stdlib_error(comptime fmt: []const u8, args: anytype) Value {
     // Temporarily disable formatting to fix compile issues
     _ = fmt;
     _ = args;
+    return Value.init_nil();
+}
+
+/// Native functions signal typed failures before returning through the Value ABI.
+pub fn diagnosticError(
+    failure: execution.InterpretError,
+    code: []const u8,
+    comptime format: []const u8,
+    args: anytype,
+) Value {
+    if (execution.active != null) {
+        var buffer: [512]u8 = undefined;
+        const message = std.fmt.bufPrint(&buffer, format, args) catch "Standard library operation failed.";
+        _ = vm.captureRuntimeDiagnostic(failure, code, message);
+    }
     return Value.init_nil();
 }
 

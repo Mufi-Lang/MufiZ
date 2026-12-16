@@ -1,4 +1,5 @@
 const std = @import("std");
+const execution = @import("../execution.zig");
 const stdlib_core = @import("../stdlib_core.zig");
 const Value = @import("../value.zig").Value;
 const object_h = @import("../object.zig");
@@ -9,78 +10,60 @@ const ParamSpec = stdlib_core.ParamSpec;
 
 // === Implementation Functions ===
 
-fn eye_impl(argc: i32, args: [*]Value) Value {
-    if (argc == 1) {
-        const n = @as(usize, @intCast(args[0].as_int()));
-        const matrix = Matrix.eye(n);
-        return Value.init_obj(@ptrCast(matrix));
-    } else {
-        const rows = @as(usize, @intCast(args[0].as_int()));
-        const cols = @as(usize, @intCast(args[1].as_int()));
-        const matrix = Matrix.eye(@min(rows, cols));
-        if (rows != cols) {
-            // Create rectangular identity matrix
-            const result = Matrix.zeros(rows, cols);
-            const min_dim = @min(rows, cols);
-            for (0..min_dim) |i| {
-                result.set(i, i, 1.0);
-            }
-            return Value.init_obj(@ptrCast(result));
-        }
-        return Value.init_obj(@ptrCast(matrix));
+const Dimensions = struct { rows: usize, cols: usize };
+
+fn checkedDimensions(rows: i32, cols: i32) ?Dimensions {
+    if (rows <= 0 or cols <= 0) {
+        _ = stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Matrix dimensions must be positive, got {d} by {d}.", .{ rows, cols });
+        return null;
     }
+    const dimensions: Dimensions = .{ .rows = @intCast(rows), .cols = @intCast(cols) };
+    if (dimensions.rows > std.math.maxInt(usize) / @sizeOf(f64) / dimensions.cols) {
+        _ = stdlib_core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Matrix dimensions {d} by {d} exceed the addressable range.", .{ rows, cols });
+        return null;
+    }
+    return dimensions;
+}
+
+fn createMatrix(argc: i32, args: [*]Value, comptime constructor: anytype) Value {
+    const rows = args[0].as_int();
+    const dims = checkedDimensions(rows, if (argc == 1) rows else args[1].as_int()) orelse return Value.init_nil();
+    return Value.init_obj(@ptrCast(constructor(dims.rows, dims.cols)));
+}
+
+fn eye_impl(argc: i32, args: [*]Value) Value {
+    const rows = args[0].as_int();
+    const dims = checkedDimensions(rows, if (argc == 1) rows else args[1].as_int()) orelse return Value.init_nil();
+    const result = Matrix.zeros(dims.rows, dims.cols);
+    for (0..@min(dims.rows, dims.cols)) |i| result.set(i, i, 1.0);
+    return Value.init_obj(@ptrCast(result));
 }
 
 fn ones_impl(argc: i32, args: [*]Value) Value {
-    if (argc == 1) {
-        const n = @as(usize, @intCast(args[0].as_int()));
-        const matrix = Matrix.ones(n, n);
-        return Value.init_obj(@ptrCast(matrix));
-    } else {
-        const rows = @as(usize, @intCast(args[0].as_int()));
-        const cols = @as(usize, @intCast(args[1].as_int()));
-        const matrix = Matrix.ones(rows, cols);
-        return Value.init_obj(@ptrCast(matrix));
-    }
+    return createMatrix(argc, args, Matrix.ones);
 }
 
 fn zeros_impl(argc: i32, args: [*]Value) Value {
-    if (argc == 1) {
-        const n = @as(usize, @intCast(args[0].as_int()));
-        const matrix = Matrix.zeros(n, n);
-        return Value.init_obj(@ptrCast(matrix));
-    } else {
-        const rows = @as(usize, @intCast(args[0].as_int()));
-        const cols = @as(usize, @intCast(args[1].as_int()));
-        const matrix = Matrix.zeros(rows, cols);
-        return Value.init_obj(@ptrCast(matrix));
-    }
+    return createMatrix(argc, args, Matrix.zeros);
 }
 
 fn rand_impl(argc: i32, args: [*]Value) Value {
-    if (argc == 1) {
-        const n = @as(usize, @intCast(args[0].as_int()));
-        const matrix = Matrix.rand(n, n);
-        return Value.init_obj(@ptrCast(matrix));
-    } else {
-        const rows = @as(usize, @intCast(args[0].as_int()));
-        const cols = @as(usize, @intCast(args[1].as_int()));
-        const matrix = Matrix.rand(rows, cols);
-        return Value.init_obj(@ptrCast(matrix));
-    }
+    return createMatrix(argc, args, Matrix.rand);
 }
 
 fn randn_impl(argc: i32, args: [*]Value) Value {
-    if (argc == 1) {
-        const n = @as(usize, @intCast(args[0].as_int()));
-        const matrix = Matrix.randn(n, n);
-        return Value.init_obj(@ptrCast(matrix));
-    } else {
-        const rows = @as(usize, @intCast(args[0].as_int()));
-        const cols = @as(usize, @intCast(args[1].as_int()));
-        const matrix = Matrix.randn(rows, cols);
-        return Value.init_obj(@ptrCast(matrix));
+    return createMatrix(argc, args, Matrix.randn);
+}
+
+fn requireFinite(matrix: *Matrix) bool {
+    if (execution.active == null) return true;
+    for (matrix.data) |value| {
+        if (!std.math.isFinite(value)) {
+            _ = stdlib_core.diagnosticError(error.NumericalFailure, "NUMERICAL_FAILURE", "This matrix operation requires finite entries.", .{});
+            return false;
+        }
     }
+    return true;
 }
 
 fn transpose_impl(_: i32, args: [*]Value) Value {
@@ -91,18 +74,24 @@ fn transpose_impl(_: i32, args: [*]Value) Value {
 
 fn det_impl(_: i32, args: [*]Value) Value {
     const matrix = args[0].as_matrix();
+    if (!requireFinite(matrix)) return Value.init_nil();
     const det_val = matrix.det();
     if (det_val == null) {
-        return stdlib_core.stdlib_error("Matrix must be square for determinant calculation", .{});
+        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Matrix must be square for determinant calculation", .{});
     }
+    if (execution.active != null and !std.math.isFinite(det_val.?))
+        return stdlib_core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "The determinant exceeds the supported numeric range.", .{});
     return Value.init_double(det_val.?);
 }
 
 fn inv_impl(_: i32, args: [*]Value) Value {
     const matrix = args[0].as_matrix();
+    if (matrix.rows != matrix.cols)
+        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Inversion requires a square matrix.", .{});
+    if (!requireFinite(matrix)) return Value.init_nil();
     const result = matrix.inv();
     if (result == null) {
-        return stdlib_core.stdlib_error("Matrix is singular or not square", .{});
+        return stdlib_core.diagnosticError(error.SingularMatrix, "SINGULAR_MATRIX", "Matrix is singular and cannot be inverted.", .{});
     }
     return Value.init_obj(@ptrCast(result.?));
 }
@@ -124,47 +113,32 @@ fn size_impl(_: i32, args: [*]Value) Value {
 }
 
 fn norm_impl(_: i32, args: [*]Value) Value {
-    if (!args[0].is_matrix()) {
-        return stdlib_core.stdlib_error("norm() requires a matrix!", .{});
-    }
     const matrix = args[0].as_matrix();
     const norm_val = matrix.frobeniusNorm();
     return Value.init_double(norm_val);
 }
 
+const MatrixIndex = struct { row: usize, col: usize };
+
+fn checkedIndex(matrix: *Matrix, row: i32, col: i32) ?MatrixIndex {
+    if (row < 0 or col < 0 or row >= matrix.rows or col >= matrix.cols) {
+        _ = stdlib_core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Matrix index ({d}, {d}) is outside a {d} by {d} matrix.", .{ row, col, matrix.rows, matrix.cols });
+        return null;
+    }
+    return .{ .row = @intCast(row), .col = @intCast(col) };
+}
+
 fn matrix_get_impl(_: i32, args: [*]Value) Value {
     const matrix = args[0].as_matrix();
-    const row = @as(usize, @intCast(args[1].as_int()));
-    const col = @as(usize, @intCast(args[2].as_int()));
-
-    if (row >= matrix.rows or col >= matrix.cols) {
-        return stdlib_core.stdlib_error("Matrix index out of bounds", .{});
-    }
-
-    const value = matrix.get(row, col);
-    return Value.init_double(value);
+    const index = checkedIndex(matrix, args[1].as_int(), args[2].as_int()) orelse return Value.init_nil();
+    return Value.init_double(matrix.get(index.row, index.col));
 }
 
 fn matrix_set_impl(_: i32, args: [*]Value) Value {
     const matrix = args[0].as_matrix();
-    const row = @as(usize, @intCast(args[1].as_int()));
-    const col = @as(usize, @intCast(args[2].as_int()));
-
-    if (row >= matrix.rows or col >= matrix.cols) {
-        return stdlib_core.stdlib_error("Matrix index out of bounds", .{});
-    }
-
-    var value: f64 = 0.0;
-    if (args[3].is_double()) {
-        value = args[3].as_double();
-    } else if (args[3].is_int()) {
-        value = @floatFromInt(args[3].as_int());
-    } else {
-        return stdlib_core.stdlib_error("Value must be numeric", .{});
-    }
-
-    matrix.set(row, col, value);
-    return args[0]; // Return the matrix
+    const index = checkedIndex(matrix, args[1].as_int(), args[2].as_int()) orelse return Value.init_nil();
+    matrix.set(index.row, index.col, args[3].as_num_double());
+    return args[0];
 }
 
 fn flatten_impl(_: i32, args: [*]Value) Value {
@@ -179,7 +153,7 @@ fn horzcat_impl(_: i32, args: [*]Value) Value {
     const result = matrix1.horzcat(matrix2);
 
     if (result == null) {
-        return stdlib_core.stdlib_error("Matrices must have the same number of rows for horizontal concatenation", .{});
+        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Matrices must have the same number of rows for horizontal concatenation", .{});
     }
 
     return Value.init_obj(@ptrCast(result.?));
@@ -191,7 +165,7 @@ fn vertcat_impl(_: i32, args: [*]Value) Value {
     const result = matrix1.vertcat(matrix2);
 
     if (result == null) {
-        return stdlib_core.stdlib_error("Matrices must have the same number of columns for vertical concatenation", .{});
+        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Matrices must have the same number of columns for vertical concatenation", .{});
     }
 
     return Value.init_obj(@ptrCast(result.?));
@@ -199,11 +173,12 @@ fn vertcat_impl(_: i32, args: [*]Value) Value {
 
 fn matrix_create_impl(_: i32, args: [*]Value) Value {
     const vector = args[0].as_fvec();
-    const rows = @as(usize, @intCast(args[1].as_int()));
-    const cols = @as(usize, @intCast(args[2].as_int()));
+    const dims = checkedDimensions(args[1].as_int(), args[2].as_int()) orelse return Value.init_nil();
+    const rows = dims.rows;
+    const cols = dims.cols;
 
     if (vector.count != rows * cols) {
-        return stdlib_core.stdlib_error("Vector size does not match matrix dimensions", .{});
+        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Vector size does not match matrix dimensions", .{});
     }
 
     const matrix = Matrix.init(rows, cols);
@@ -221,11 +196,12 @@ fn matrix_create_impl(_: i32, args: [*]Value) Value {
 
 fn reshape_impl(_: i32, args: [*]Value) Value {
     const matrix = args[0].as_matrix();
-    const new_rows = @as(usize, @intCast(args[1].as_int()));
-    const new_cols = @as(usize, @intCast(args[2].as_int()));
+    const dims = checkedDimensions(args[1].as_int(), args[2].as_int()) orelse return Value.init_nil();
+    const new_rows = dims.rows;
+    const new_cols = dims.cols;
 
     if (matrix.rows * matrix.cols != new_rows * new_cols) {
-        return stdlib_core.stdlib_error("Number of elements must remain the same when reshaping", .{});
+        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Number of elements must remain the same when reshaping", .{});
     }
 
     const result = Matrix.init(new_rows, new_cols);
@@ -255,9 +231,12 @@ fn rank_impl(_: i32, args: [*]Value) Value {
 
 fn lu_impl(_: i32, args: [*]Value) Value {
     const matrix = args[0].as_matrix();
+    if (matrix.rows != matrix.cols)
+        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "LU decomposition requires a square matrix.", .{});
+    if (!requireFinite(matrix)) return Value.init_nil();
     const res = matrix.luDecomposition();
     if (res == null) {
-        return stdlib_core.stdlib_error("Matrix must be square and non-singular for LU decomposition", .{});
+        return stdlib_core.diagnosticError(error.SingularMatrix, "SINGULAR_MATRIX", "The coefficient matrix is singular.", .{});
     }
 
     const htable = object_h.HashTable.init();
@@ -277,9 +256,12 @@ fn solve_impl(_: i32, args: [*]Value) Value {
     const a = args[0].as_matrix();
     const b = args[1].as_matrix();
 
+    if (a.rows != a.cols or a.rows != b.rows)
+        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "solve() requires a square coefficient matrix and matching right-hand rows.", .{});
+    if (!requireFinite(a) or !requireFinite(b)) return Value.init_nil();
     const x = a.solve(b);
     if (x == null) {
-        return stdlib_core.stdlib_error("Matrix must be square and non-singular, and row dimensions must match", .{});
+        return stdlib_core.diagnosticError(error.SingularMatrix, "SINGULAR_MATRIX", "The coefficient matrix is singular.", .{});
     }
 
     return Value.init_obj(@ptrCast(x.?));
@@ -288,9 +270,12 @@ fn solve_impl(_: i32, args: [*]Value) Value {
 fn qr_impl(_: i32, args: [*]Value) Value {
     const a = args[0].as_matrix();
 
+    if (execution.active != null and a.rows < a.cols)
+        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "QR decomposition needs at least as many rows as columns.", .{});
+    if (!requireFinite(a)) return Value.init_nil();
     const qr_result = a.qrDecomposition();
     if (qr_result == null) {
-        return stdlib_core.stdlib_error("Matrix must have full column rank for QR decomposition", .{});
+        return stdlib_core.diagnosticError(error.RankDeficient, "RANK_DEFICIENT", "Matrix must have full column rank for QR decomposition", .{});
     }
 
     const qr_decomp = qr_result.?;
@@ -309,9 +294,14 @@ fn qr_impl(_: i32, args: [*]Value) Value {
 fn eig_impl(_: i32, args: [*]Value) Value {
     const a = args[0].as_matrix();
 
+    if (a.rows != a.cols)
+        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Eigendecomposition requires a square matrix.", .{});
+    if (!requireFinite(a)) return Value.init_nil();
+    if (execution.active != null and !a.isSymmetric())
+        return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "eig() requires a symmetric matrix.", .{});
     const eig_result = a.eigenDecomposition();
     if (eig_result == null) {
-        return stdlib_core.stdlib_error("Matrix must be square for eigendecomposition", .{});
+        return stdlib_core.diagnosticError(error.NumericalFailure, "NUMERICAL_FAILURE", "Eigendecomposition failed.", .{});
     }
 
     const eig_decomp = eig_result.?;
@@ -330,9 +320,10 @@ fn eig_impl(_: i32, args: [*]Value) Value {
 fn svd_impl(_: i32, args: [*]Value) Value {
     const a = args[0].as_matrix();
 
+    if (!requireFinite(a)) return Value.init_nil();
     const svd_result = a.svdDecomposition();
     if (svd_result == null) {
-        return stdlib_core.stdlib_error("SVD decomposition failed", .{});
+        return stdlib_core.diagnosticError(error.NumericalFailure, "NUMERICAL_FAILURE", "SVD decomposition failed", .{});
     }
 
     const svd_decomp = svd_result.?;
@@ -352,6 +343,9 @@ fn svd_impl(_: i32, args: [*]Value) Value {
 
 fn condNumber_impl(_: i32, args: [*]Value) Value {
     const a = args[0].as_matrix();
+    if (execution.active != null and a.rows != a.cols)
+        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "condNumber() requires a square matrix.", .{});
+    if (!requireFinite(a)) return Value.init_nil();
     const kappa = a.conditionNumber();
     return Value.init_double(kappa);
 }
@@ -359,9 +353,12 @@ fn condNumber_impl(_: i32, args: [*]Value) Value {
 fn cholesky_impl(_: i32, args: [*]Value) Value {
     const a = args[0].as_matrix();
 
+    if (a.rows != a.cols)
+        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Cholesky decomposition requires a square matrix.", .{});
+    if (!requireFinite(a)) return Value.init_nil();
     const chol_result = a.choleskyDecomposition();
     if (chol_result == null) {
-        return Value.init_nil();
+        return stdlib_core.diagnosticError(error.MatrixNotPositiveDefinite, "MATRIX_NOT_POSITIVE_DEFINITE", "Cholesky decomposition requires a symmetric positive-definite matrix.", .{});
     }
 
     const chol_decomp = chol_result.?;
@@ -381,29 +378,29 @@ const TwoSizeParams = &[_]ParamSpec{
     .{ .name = "rows", .type = .int },
     .{ .name = "cols", .type = .int },
 };
-const MatrixParam = &[_]ParamSpec{.{ .name = "matrix", .type = .object }};
+const MatrixParam = &[_]ParamSpec{.{ .name = "matrix", .type = .matrix }};
 const TwoMatrixParams = &[_]ParamSpec{
-    .{ .name = "matrix1", .type = .object },
-    .{ .name = "matrix2", .type = .object },
+    .{ .name = "matrix1", .type = .matrix },
+    .{ .name = "matrix2", .type = .matrix },
 };
 const MatrixIndexParams = &[_]ParamSpec{
-    .{ .name = "matrix", .type = .object },
+    .{ .name = "matrix", .type = .matrix },
     .{ .name = "row", .type = .int },
     .{ .name = "col", .type = .int },
 };
 const MatrixSetParams = &[_]ParamSpec{
-    .{ .name = "matrix", .type = .object },
+    .{ .name = "matrix", .type = .matrix },
     .{ .name = "row", .type = .int },
     .{ .name = "col", .type = .int },
     .{ .name = "value", .type = .number },
 };
 const MatrixCreateParams = &[_]ParamSpec{
-    .{ .name = "data", .type = .object },
+    .{ .name = "data", .type = .float_vector },
     .{ .name = "rows", .type = .int },
     .{ .name = "cols", .type = .int },
 };
 const MatrixReshapeParams = &[_]ParamSpec{
-    .{ .name = "matrix", .type = .object },
+    .{ .name = "matrix", .type = .matrix },
     .{ .name = "rows", .type = .int },
     .{ .name = "cols", .type = .int },
 };

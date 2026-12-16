@@ -20,6 +20,13 @@
 /// }
 /// ```
 const std = @import("std");
+const execution = @import("execution.zig");
+pub const ExecutionContext = execution.ExecutionContext;
+pub const InterpretError = execution.InterpretError;
+pub const SourceInput = execution.SourceInput;
+pub const Diagnostic = execution.Diagnostic;
+pub const StackFrame = execution.StackFrame;
+pub const ByteSpan = execution.ByteSpan;
 
 // Re-export core modules
 pub const features = @import("features");
@@ -140,6 +147,39 @@ pub fn interpret(source: []const u8) u8 {
         return RUNTIME_ERROR;
     }
     return @intFromEnum(vm.interpret(source.ptr));
+}
+
+/// Evaluate a source slice with typed failures and context-owned diagnostics.
+pub fn interpretWithContext(context: *ExecutionContext, source: SourceInput) InterpretError!void {
+    if (execution.active != null) return error.ReentrantExecution;
+    context.reset();
+    if (!is_initialized) return error.NotInitialized;
+    if (std.mem.indexOfScalar(u8, source.bytes, 0) != null) return error.InvalidSource;
+
+    const allocator = context.arena.allocator();
+    const terminated = try allocator.dupeSentinel(u8, source.bytes, 0);
+    const machine = vm.getVM();
+    const previous_file = machine.source_file;
+    const previous_source = machine.source_code;
+    execution.active = context;
+    defer {
+        execution.active = null;
+        machine.source_file = previous_file;
+        machine.source_code = previous_source;
+    }
+    vm.setSourceFile(source.path orelse "<script>");
+    const status = vm.interpret(terminated.ptr);
+    context.status = switch (status) {
+        .INTERPRET_OK, .INTERPRET_FINISHED => .success,
+        .INTERPRET_COMPILE_ERROR => .compile_error,
+        .INTERPRET_RUNTIME_ERROR => .runtime_error,
+    };
+    if (context.failure) |failure| return failure;
+    switch (status) {
+        .INTERPRET_OK, .INTERPRET_FINISHED => {},
+        .INTERPRET_COMPILE_ERROR => return error.CompileError,
+        .INTERPRET_RUNTIME_ERROR => return error.RuntimeError,
+    }
 }
 
 /// Get the global allocator used by the library
@@ -338,4 +378,176 @@ test "interpret without initialization" {
     // Clean up - initialize and deinitialize for next test
     try init(.{});
     deinit();
+}
+
+test "typed execution reports syntax, bounds, and JSON failures and resets" {
+    try init(.{});
+    defer deinit();
+
+    var context = ExecutionContext.init(std.testing.allocator);
+    defer context.deinit();
+
+    try std.testing.expectError(error.SyntaxError, interpretWithContext(&context, .{
+        .path = "syntax.mufi",
+        .bytes = "var invalid = ;",
+    }));
+    try std.testing.expect(context.diagnostics().len > 0);
+    try std.testing.expectEqualStrings("syntax.mufi", context.diagnostics()[0].path.?);
+    try std.testing.expectEqual(@as(?u32, 1), context.diagnostics()[0].line);
+
+    try std.testing.expectError(error.IndexOutOfBounds, interpretWithContext(&context, .{
+        .path = "bounds.mufi",
+        .bytes = "var values = [2, 4];\nvalues[2];",
+    }));
+    try std.testing.expectEqual(@as(usize, 1), context.diagnostics().len);
+    try std.testing.expectEqualStrings("INDEX_OUT_OF_BOUNDS", context.diagnostics()[0].code);
+    try std.testing.expectEqualStrings("bounds.mufi", context.diagnostics()[0].path.?);
+    try std.testing.expectEqual(@as(?u32, 2), context.diagnostics()[0].line);
+
+    try stdlib.addJson();
+    stdlib.registerWithVM();
+    try std.testing.expectError(error.InvalidJson, interpretWithContext(&context, .{
+        .path = "json.mufi",
+        .bytes = "json_parse(\"{\");",
+    }));
+    try std.testing.expectEqual(@as(usize, 1), context.diagnostics().len);
+    try std.testing.expectEqualStrings("INVALID_JSON", context.diagnostics()[0].code);
+    try std.testing.expectEqualStrings("json.mufi", context.diagnostics()[0].path.?);
+
+    try interpretWithContext(&context, .{ .bytes = "json_parse(\"null\");" });
+    try std.testing.expectEqual(@as(usize, 0), context.diagnostics().len);
+    try std.testing.expect(!context.truncated);
+}
+
+test "diagnostic allocation failure preserves the typed error" {
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var context = ExecutionContext.init(failing.allocator());
+    defer context.deinit();
+
+    context.report(error.IndexOutOfBounds, .{
+        .code = "INDEX_OUT_OF_BOUNDS",
+        .phase = .runtime,
+        .message = "Index out of bounds.",
+    });
+    try std.testing.expectEqual(@as(?InterpretError, error.IndexOutOfBounds), context.failure);
+    try std.testing.expect(context.truncated);
+    try std.testing.expectEqual(@as(usize, 0), context.diagnostics().len);
+}
+
+test "typed runtime error keeps the imported file and caller stack" {
+    try init(.{});
+    defer deinit();
+
+    const previous_io = system.global_io;
+    system.global_io = std.testing.io;
+    defer system.global_io = previous_io;
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+    try directory.dir.writeFile(std.testing.io, .{
+        .sub_path = "child.mufi",
+        .data = "fun fail() { var values = [2, 4]; values[2]; }\nfail();\n",
+    });
+
+    var path_buffer: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/tmp/{s}/main.mufi", .{directory.sub_path});
+    var child_buffer: [128]u8 = undefined;
+    const child = try std.fmt.bufPrint(&child_buffer, ".zig-cache/tmp/{s}/child.mufi", .{directory.sub_path});
+    var context = ExecutionContext.init(std.testing.allocator);
+    defer context.deinit();
+
+    try std.testing.expectError(error.IndexOutOfBounds, interpretWithContext(&context, .{
+        .path = path,
+        .bytes = "import \"child.mufi\";",
+    }));
+    try std.testing.expectEqual(@as(usize, 1), context.diagnostics().len);
+    const diagnostic = context.diagnostics()[0];
+    try std.testing.expectEqualStrings(child, diagnostic.path.?);
+    try std.testing.expectEqualStrings("fail", diagnostic.stack[0].function.?);
+    try std.testing.expectEqualStrings(child, diagnostic.stack[0].path.?);
+    try std.testing.expectEqualStrings(path, diagnostic.stack[diagnostic.stack.len - 1].path.?);
+    try std.testing.expectError(error.ModuleNotFound, interpretWithContext(&context, .{
+        .path = path,
+        .bytes = "import \"missing.mufi\";",
+    }));
+    try std.testing.expectEqualStrings("MODULE_NOT_FOUND", context.diagnostics()[0].code);
+    try std.testing.expectEqualStrings(path, context.diagnostics()[0].path.?);
+
+    try directory.dir.createDir(std.testing.io, "directory.mufi", .default_dir);
+    try std.testing.expectError(error.ModuleReadFailed, interpretWithContext(&context, .{
+        .path = path,
+        .bytes = "import \"directory.mufi\";",
+    }));
+    try std.testing.expectEqualStrings("MODULE_READ_FAILED", context.diagnostics()[0].code);
+    try std.testing.expectEqualStrings(path, context.diagnostics()[0].path.?);
+
+    const oversized = try std.testing.allocator.alloc(u8, 1_048_577);
+    defer std.testing.allocator.free(oversized);
+    @memset(oversized, ' ');
+    try directory.dir.writeFile(std.testing.io, .{ .sub_path = "large.mufi", .data = oversized });
+    try std.testing.expectError(error.SourceTooLarge, interpretWithContext(&context, .{
+        .path = path,
+        .bytes = "import \"large.mufi\";",
+    }));
+    try std.testing.expectEqualStrings("SOURCE_TOO_LARGE", context.diagnostics()[0].code);
+
+    try interpretWithContext(&context, .{ .bytes = "1 + 1;" });
+}
+
+test "typed parser reports multiple source byte spans" {
+    try init(.{});
+    defer deinit();
+    var context = ExecutionContext.init(std.testing.allocator);
+    defer context.deinit();
+
+    const source = "// caf\xc3\xa9\r\nvar broken = ;\r\nvar alsoBroken = ;";
+    try std.testing.expectError(error.SyntaxError, interpretWithContext(&context, .{ .bytes = source }));
+    try std.testing.expectEqual(@as(usize, 2), context.diagnostics().len);
+    for (context.diagnostics(), 2..) |diagnostic, line| {
+        try std.testing.expectEqual(@as(u32, @intCast(line)), diagnostic.line.?);
+        const span = diagnostic.byte_span.?;
+        try std.testing.expectEqualStrings(";", source[span.start..span.end]);
+    }
+}
+
+test "typed imports distinguish missing modules, missing members, and private exports" {
+    try init(.{});
+    defer deinit();
+    const previous_io = system.global_io;
+    system.global_io = std.testing.io;
+    defer system.global_io = previous_io;
+    var directory = std.testing.tmpDir(.{});
+    defer directory.cleanup();
+    try directory.dir.writeFile(std.testing.io, .{
+        .sub_path = "private.mufi",
+        .data = "fun private_helper() { return 1; }",
+    });
+    try directory.dir.writeFile(std.testing.io, .{
+        .sub_path = "exports.mufi",
+        .data = "pub fun exported() { return 1; }",
+    });
+
+    var path_buffer: [128]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/tmp/{s}/main.mufi", .{directory.sub_path});
+    var context = ExecutionContext.init(std.testing.allocator);
+    defer context.deinit();
+
+    const cases = [_]struct { source: []const u8, expected: InterpretError, code: []const u8 }{
+        .{ .source = "import missing_module_for_test;", .expected = error.ModuleNotFound, .code = "MODULE_NOT_FOUND" },
+        .{ .source = "from missing_module_for_test import missing_member;", .expected = error.ModuleNotFound, .code = "MODULE_NOT_FOUND" },
+        .{ .source = "from math import missing_member;", .expected = error.ModuleMemberNotFound, .code = "MODULE_MEMBER_NOT_FOUND" },
+        .{ .source = "from \"private.mufi\" import private_helper;", .expected = error.PrivateExport, .code = "PRIVATE_EXPORT" },
+        .{ .source = "from \"exports.mufi\" import missing_member;", .expected = error.ModuleMemberNotFound, .code = "MODULE_MEMBER_NOT_FOUND" },
+        .{ .source = "import math as numbers;\nnumbers.missing_member;", .expected = error.ModuleMemberNotFound, .code = "MODULE_MEMBER_NOT_FOUND" },
+        .{ .source = "numbers.missing_member();", .expected = error.ModuleMemberNotFound, .code = "MODULE_MEMBER_NOT_FOUND" },
+    };
+    for (cases) |case| {
+        try std.testing.expectError(case.expected, interpretWithContext(&context, .{ .path = path, .bytes = case.source }));
+        try std.testing.expectEqual(@as(usize, 1), context.diagnostics().len);
+        try std.testing.expectEqualStrings(case.code, context.diagnostics()[0].code);
+        try std.testing.expectEqualStrings(path, context.diagnostics()[0].path.?);
+        try std.testing.expect(context.diagnostics()[0].line != null);
+    }
+
+    try interpretWithContext(&context, .{ .path = path, .bytes = "from math import sin; sin(0);" });
+    try std.testing.expectEqual(@as(usize, 0), context.diagnostics().len);
 }

@@ -120,6 +120,23 @@ display writes to stdout (file descriptor 1) in the output panel. Capture stderr
 (file descriptor 2) for diagnostics. If you pass `--output-file log.txt`, read that
 file from the virtual filesystem after the run. Start a fresh instance for each run.
 
+### JSON diagnostics
+
+Script runs and the terminal REPL use typed execution and print human-readable
+diagnostics by default. Use `--legacy` for scripts that rely on legacy fallbacks.
+
+Use `--diagnostics=json` with `-r` to get the same structured result on
+native MufiZ and WASI:
+
+```sh
+mufiz --diagnostics=json -r main.mufi
+wasmtime run --dir . zig-out/wasm/mufiz.wasm --diagnostics=json -r main.mufi
+```
+
+The JSON result is written to stderr. Script output stays on stdout or in
+the file selected by `--output-file`. The command returns exit status 0 on
+success and 1 on failure. See the [schema and source coordinates](docs/LIBRARY_API.md#cli-json-diagnostics).
+
 ## Performance benchmark
 
 ```sh
@@ -178,12 +195,11 @@ $ mufiz --help
     -r, --run <str>
             Runs a Mufi Script
 
-    -l, --link <str>
-            Link another Mufi Script when interpreting
-
         --repl
             Runs Mufi Repl system
 ```
+
+Use `import "other.mufi";` in the entry script to load another Mufi file.
 
 ## Package Manager
 

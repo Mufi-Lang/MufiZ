@@ -1,3 +1,4 @@
+const execution = @import("execution.zig");
 const std = @import("std");
 const system = @import("system.zig");
 const print = std.debug.print;
@@ -73,13 +74,10 @@ pub const ErrorCode = enum {
     INVALID_RETURN,
     INVALID_BREAK,
     INVALID_CONTINUE,
+    INVALID_MATRIX_SHAPE,
 };
 
-pub const ErrorSuggestion = struct {
-    message: []const u8,
-    fix: ?[]const u8 = null,
-    example: ?[]const u8 = null,
-};
+pub const ErrorSuggestion = execution.Suggestion;
 
 pub const ErrorInfo = struct {
     code: ErrorCode,
@@ -92,11 +90,12 @@ pub const ErrorInfo = struct {
     suggestions: []const ErrorSuggestion,
     context: ?[]const u8 = null,
     file_path: ?[]const u8 = null,
+    byte_span: ?execution.ByteSpan = null,
 };
 
 pub const ErrorManager = struct {
     allocator: Allocator,
-    errors: std.ArrayList(ErrorInfo),
+    errors: std.ArrayList(ErrorInfo) = .empty,
     has_error: bool,
     panic_mode: bool,
 
@@ -105,15 +104,13 @@ pub const ErrorManager = struct {
     pub fn init(allocator: Allocator) Self {
         return Self{
             .allocator = allocator,
-            .errors = undefined, // Disabled for Zig 0.15 compatibility
             .has_error = false,
             .panic_mode = false,
         };
     }
 
     pub fn deinit(self: *Self) void {
-        // errors field is disabled in Zig 0.15 compatibility mode
-        _ = self;
+        self.errors.deinit(self.allocator);
     }
 
     pub fn reportError(self: *Self, info: ErrorInfo) void {
@@ -122,8 +119,20 @@ pub const ErrorManager = struct {
         self.has_error = true;
         self.panic_mode = true;
 
-        // self.errors.append(info) disabled for Zig 0.15
-        // Just print the error directly for now
+        if (execution.active) |context| {
+            context.report(if (info.category == .SYNTAX) error.SyntaxError else error.CompileError, .{
+                .code = @tagName(info.code),
+                .phase = .compile,
+                .message = info.message,
+                .path = info.file_path,
+                .line = info.line,
+                .column = info.column,
+                .length = info.length,
+                .byte_span = info.byte_span,
+                .suggestions = info.suggestions,
+            });
+            return;
+        }
         self.printError(info);
     }
 
@@ -132,6 +141,18 @@ pub const ErrorManager = struct {
 
         self.has_error = true;
         self.panic_mode = true;
+
+        if (execution.active) |context| {
+            context.report(error.CompileError, .{
+                .code = info.code,
+                .phase = .compile,
+                .message = info.message,
+                .path = info.file_path,
+                .line = info.primary_span.line_start,
+                .column = info.primary_span.column_start,
+            });
+            return;
+        }
 
         // Print using enhanced printer
         var printer = EnhancedErrorPrinter.init(self.allocator);
@@ -204,9 +225,9 @@ pub const ErrorManager = struct {
     }
 
     pub fn reset(self: *Self) void {
+        self.errors.clearRetainingCapacity();
         self.has_error = false;
         self.panic_mode = false;
-        self.errors.clearRetainingCapacity();
     }
 
     pub fn hasError(self: *Self) bool {
@@ -643,37 +664,53 @@ pub const EnhancedErrorInfo = struct {
 /// Calculate the Levenshtein distance between two strings
 /// This is used for better "did you mean" suggestions
 pub fn levenshteinDistance(s1: []const u8, s2: []const u8, allocator: Allocator) !usize {
-    const len1 = s1.len;
-    const len2 = s2.len;
+    if (s1.len == 0) return s2.len;
+    if (s2.len == 0) return s1.len;
 
-    if (len1 == 0) return len2;
-    if (len2 == 0) return len1;
+    const row = try allocator.alloc(usize, s2.len + 1);
+    defer allocator.free(row);
+    for (row, 0..) |*cell, column| cell.* = column;
 
-    // Create matrix for dynamic programming
-    var matrix = try allocator.alloc([]usize, len1 + 1);
-    defer {
-        for (matrix) |row| allocator.free(row);
-        allocator.free(matrix);
-    }
-
-    for (matrix, 0..) |*row, i| {
-        row.* = try allocator.alloc(usize, len2 + 1);
-        row.*[0] = i;
-    }
-
-    for (0..len2 + 1) |j| {
-        matrix[0][j] = j;
-    }
-
-    for (1..len1 + 1) |i| {
-        for (1..len2 + 1) |j| {
-            const cost: usize = if (s1[i - 1] == s2[j - 1]) 0 else 1;
-            matrix[i][j] = @min(@min(matrix[i - 1][j] + 1, matrix[i][j - 1] + 1), matrix[i - 1][j - 1] + cost);
+    for (s1, 1..) |left, line| {
+        var diagonal = row[0];
+        row[0] = line;
+        for (s2, 1..) |right, column| {
+            const above = row[column];
+            const cost: usize = @intFromBool(left != right);
+            row[column] = @min(above + 1, row[column - 1] + 1, diagonal + cost);
+            diagonal = above;
         }
     }
 
-    return matrix[len1][len2];
+    return row[s2.len];
 }
+
+pub const NameMatch = struct {
+    const max_length = 64;
+
+    name: []const u8,
+    distance: usize,
+    closest: ?[]const u8 = null,
+
+    pub fn init(name: []const u8) NameMatch {
+        return .{ .name = name, .distance = if (name.len < 6) 2 else 3 };
+    }
+
+    pub fn consider(self: *NameMatch, candidate: []const u8) void {
+        if (self.name.len < 3 or self.name.len > max_length or candidate.len > max_length) return;
+        if (candidate.len + self.distance < self.name.len or self.name.len + self.distance < candidate.len) return;
+        var buffer: [max_length + 1]usize = undefined;
+        var scratch = std.heap.FixedBufferAllocator.init(std.mem.sliceAsBytes(&buffer));
+        const distance = levenshteinDistance(self.name, candidate, scratch.allocator()) catch return;
+        if (distance < self.distance) {
+            self.closest = candidate;
+            self.distance = distance;
+        } else if (distance == self.distance) {
+            const closest = self.closest orelse return;
+            if (!std.mem.eql(u8, closest, candidate)) self.closest = null;
+        }
+    }
+};
 
 pub const SimilarName = struct {
     name: []const u8,

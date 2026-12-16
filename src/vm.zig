@@ -1,3 +1,4 @@
+const execution = @import("execution.zig");
 /// MufiZ Virtual Machine Module
 /// This module implements the bytecode interpreter for the MufiZ language.
 /// It executes compiled bytecode using a stack-based virtual machine architecture.
@@ -8,6 +9,7 @@
 /// - REPL mode with echo control
 /// - Complex number support
 const std = @import("std");
+const global_capacity = 1024;
 const system = @import("system.zig");
 const print = @import("output.zig").print;
 const sqrt = std.math.sqrt;
@@ -99,6 +101,7 @@ pub const VM = struct {
 
     // Slot-based globals (Phase 1 Optimization)
     globalValues: []Value,
+    initializedGlobals: std.StaticBitSet(global_capacity) = .empty,
     globalNames: Table, // Mapping from name string to index (Value.num_int)
     globalCount: u32 = 0,
 
@@ -142,9 +145,10 @@ pub fn initVM() void {
     initTable(&vm.strings);
 
     // Allocate global value slots
-    vm.globalValues = allocator.alloc(Value, 1024) catch @panic("Failed to allocate global slots");
+    vm.globalValues = allocator.alloc(Value, global_capacity) catch @panic("Failed to allocate global slots");
     @memset(vm.globalValues, Value.init_nil());
     vm.globalCount = 0;
+    vm.initializedGlobals = .empty;
 
     vm.initString = copyString(@ptrCast("init"), 4);
     if (vm.initString == null) {
@@ -211,7 +215,139 @@ pub fn getGlobalsSince(allocator: std.mem.Allocator, snapshot: std.StringHashMap
     return new_globals;
 }
 
+/// Collect a runtime failure before its frames are reset.
+pub fn captureRuntimeDiagnostic(failure: execution.InterpretError, code: []const u8, message: []const u8) bool {
+    return captureRuntimeDiagnosticWithSuggestions(failure, code, message, &.{});
+}
+
+fn captureRuntimeDiagnosticWithSuggestions(
+    failure: execution.InterpretError,
+    code: []const u8,
+    message: []const u8,
+    suggestions: []const execution.Suggestion,
+) bool {
+    return captureRuntimeDiagnosticAt(failure, code, message, suggestions, null);
+}
+
+fn captureRuntimeDiagnosticAt(
+    failure: execution.InterpretError,
+    code: []const u8,
+    message: []const u8,
+    suggestions: []const execution.Suggestion,
+    hint: ?chunk_h.NameHint,
+) bool {
+    const context = execution.active orelse return false;
+    var storage: [32]execution.StackFrame = undefined;
+    const depth: usize = @intCast(vm.frameCount);
+    const frames = storage[0..@min(depth, storage.len)];
+    for (frames, 0..) |*record, index| {
+        const frame = &vm.frames[depth - 1 - index];
+        const function = frame.closure.function;
+        record.* = .{
+            .function = if (function.name) |name| zstr(name) else null,
+            .path = if (function.source_file) |file| zstr(file) else null,
+        };
+        const ip = @intFromPtr(frame.ip);
+        const start = @intFromPtr(function.chunk.code);
+        if (ip > start and ip - start <= @as(usize, @intCast(function.chunk.count))) {
+            if (function.chunk.lines) |lines| record.line = @intCast(lines[ip - start - 1]);
+        }
+    }
+    const primary = if (frames.len > 0) frames[0] else execution.StackFrame{};
+    context.report(failure, .{
+        .code = code,
+        .phase = .runtime,
+        .message = message,
+        .path = primary.path orelse vm.source_file,
+        .line = if (hint) |location| location.line else primary.line,
+        .column = if (hint) |location| location.column else null,
+        .byte_span = if (hint) |location| location.span else null,
+        .stack = frames,
+        .suggestions = suggestions,
+        .stack_truncated = depth > frames.len,
+    });
+    return true;
+}
+
+
+fn missingModuleMember(module: *object_h.ObjModule, member: []const u8) void {
+    const format = "Module '{s}' has no member '{s}'.";
+    const args = .{ zstr(module.name), member };
+    if (execution.active != null) {
+        var best = errors.NameMatch.init(member);
+        var names = module.members.keyIterator();
+        while (names.next()) |candidate| best.consider(candidate.*);
+        if (best.closest) |candidate| {
+            var buffer: [1024]u8 = undefined;
+            const message = std.fmt.bufPrint(&buffer, format, args) catch "Module member not found.";
+            const suggestion: execution.Suggestion = .{ .message = "Did you mean this module member?", .fix = candidate };
+            _ = captureRuntimeDiagnosticWithSuggestions(error.ModuleMemberNotFound, "MODULE_MEMBER_NOT_FOUND", message, &.{suggestion});
+            resetStack();
+            return;
+        }
+    }
+    typedRuntimeError(error.ModuleMemberNotFound, "MODULE_MEMBER_NOT_FOUND", format, args);
+}
+
+fn typedRuntimeError(failure: execution.InterpretError, code: []const u8, comptime format: []const u8, args: anytype) void {
+    if (execution.active != null) {
+        var buffer: [1024]u8 = undefined;
+        const message = std.fmt.bufPrint(&buffer, format, args) catch "Runtime error.";
+        _ = captureRuntimeDiagnostic(failure, code, message);
+        resetStack();
+    } else {
+        runtimeError(format, args);
+    }
+}
+
+fn reportModuleLoadFailure(err: anyerror, comptime format: []const u8, args: anytype) void {
+    if (execution.active) |context| {
+        if (context.failure != null) {
+            resetStack();
+            return;
+        }
+        const failure: execution.InterpretError, const code: []const u8 = switch (err) {
+            error.ModuleNotFound, error.FileNotFound => .{ error.ModuleNotFound, "MODULE_NOT_FOUND" },
+            error.ModuleMemberNotFound => .{ error.ModuleMemberNotFound, "MODULE_MEMBER_NOT_FOUND" },
+            error.StreamTooLong => .{ error.SourceTooLarge, "SOURCE_TOO_LARGE" },
+            error.OutOfMemory => .{ error.OutOfMemory, "OUT_OF_MEMORY" },
+            error.CompileError => .{ error.CompileError, "MODULE_COMPILE_FAILED" },
+            error.InterpretError => .{ error.RuntimeError, "MODULE_EXECUTION_FAILED" },
+            else => .{ error.ModuleReadFailed, "MODULE_READ_FAILED" },
+        };
+        typedRuntimeError(failure, code, format ++ " ({s})", args ++ .{@errorName(err)});
+    } else {
+        runtimeError(format, args);
+    }
+}
+
+fn indexBoundsError(length: usize) void {
+    const message = "Index out of bounds.";
+    if (execution.active == null) {
+        runtimeError(message, .{});
+        return;
+    }
+
+    var buffer: [96]u8 = undefined;
+    const help = if (length == 0)
+        "Check that the collection is non-empty before indexing it."
+    else
+        std.fmt.bufPrint(&buffer, "Use a zero-based index from 0 to {d}.", .{length - 1}) catch unreachable;
+    _ = captureRuntimeDiagnosticWithSuggestions(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", message, &.{.{ .message = help }});
+    resetStack();
+}
+
 pub fn runtimeError(comptime format: []const u8, args: anytype) void {
+    if (execution.active) |context| {
+        if (context.failure == null) {
+            var buffer: [1024]u8 = undefined;
+            const message = std.fmt.bufPrint(&buffer, format, args) catch "Runtime error.";
+            _ = captureRuntimeDiagnostic(error.RuntimeError, "RUNTIME_ERROR", message);
+        }
+        resetStack();
+        return;
+    }
+
     std.debug.print(format, args);
     std.debug.print("\n", .{});
 
@@ -233,6 +369,11 @@ pub fn runtimeError(comptime format: []const u8, args: anytype) void {
 }
 
 pub fn runtimeErrorEnhanced(var_name: []const u8, line: u32, source: []const u8, file: []const u8) void {
+    if (execution.active != null) {
+        typedRuntimeError(error.UndefinedVariable, "UNDEFINED_VARIABLE", "Undefined variable '{s}'.", .{var_name});
+        return;
+    }
+
     const base_allocator = mem_utils.getAllocator();
 
     // Use arena allocator for all error-related allocations
@@ -296,7 +437,7 @@ pub fn defineNative(name: [*]const u8, function: NativeFn) void {
 
     // ALSO store in globalValues array for OP_GET_GLOBAL_SLOT
     const slot = getGlobalSlot(nameString);
-    vm.globalValues[slot] = nativeValue;
+    writeGlobalSlot(slot, nativeValue);
 
     _ = pop();
     _ = pop();
@@ -389,22 +530,21 @@ inline fn next_ip(frame: *CallFrame) void {
 }
 
 pub fn resetStack() void {
+    // A closure published before an error can still refer to a local on this stack.
+    closeUpvalues(@ptrCast(&vm.stack[0]));
     vm.stackTop = 0;
     vm.frameCount = 0;
     vm.currentFrame = null;
-    vm.openUpvalues = null;
 }
 
-fn growFrameStack() bool {
+fn growFrameStack() error{ StackOverflow, OutOfMemory }!void {
     const newCapacity = vm.frameCapacity * 2;
     if (newCapacity > 1024) { // Reasonable upper limit
-        return false;
+        return error.StackOverflow;
     }
 
     const allocator = mem_utils.getAllocator();
-    const newFrames = allocator.realloc(vm.frames, @intCast(newCapacity)) catch {
-        return false;
-    };
+    const newFrames = try allocator.realloc(vm.frames, @intCast(newCapacity));
 
     vm.frames = newFrames;
     vm.frameCapacity = newCapacity;
@@ -414,19 +554,24 @@ fn growFrameStack() bool {
         vm.currentFrame = &vm.frames[@intCast(vm.frameCount - 1)];
     }
 
-    return true;
 }
 
 pub fn call(closure: *ObjClosure, argCount: i32) bool {
     if (argCount != closure.*.function.*.arity) {
-        runtimeError("Expected {d} arguments but got {d}.", .{ closure.*.function.*.arity, argCount });
+        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "Expected {d} arguments but got {d}.", .{ closure.*.function.*.arity, argCount });
         return false;
     }
     if (vm.frameCount >= vm.frameCapacity) {
-        if (!growFrameStack()) {
-            runtimeError("Stack overflow.", .{});
+        growFrameStack() catch |err| {
+            switch (err) {
+                error.StackOverflow => typedRuntimeError(error.StackOverflow, "STACK_OVERFLOW", "Stack overflow.", .{}),
+                error.OutOfMemory => if (execution.active != null)
+                    typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not grow the call stack.", .{})
+                else
+                    runtimeError("Stack overflow.", .{}),
+            }
             return false;
-        }
+        };
     }
     const frame: *CallFrame = &vm.frames[@intCast(next_frame_count())];
 
@@ -455,7 +600,7 @@ pub fn callValue(callee: Value, argCount: i32) bool {
                 if (tableGet(&klass.*.methods, vm.initString.?, &initializer)) {
                     return call(@as(*ObjClosure, @ptrCast(@alignCast(initializer.as.obj))), argCount);
                 } else if (argCount != 0) {
-                    runtimeError("Expected 0 arguments but got {d}.", .{argCount});
+                    typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "Expected 0 arguments but got {d}.", .{argCount});
                     return false;
                 }
                 return true;
@@ -470,10 +615,17 @@ pub fn callValue(callee: Value, argCount: i32) bool {
                 const native: NativeFn = (@as(*ObjNative, @ptrCast(@alignCast(callee.as.obj)))).*.function;
                 const result: Value = native.?(argCount, @ptrCast(&vm.stack[vm.stackTop - @as(usize, @intCast(argCount))]));
 
+                if (execution.active) |context| {
+                    if (context.failure != null) {
+                        resetStack();
+                        return false;
+                    }
+                }
+
                 // Safety check for stack underflow
                 const popCount = @as(usize, @intCast(argCount + 1));
                 if (vm.stackTop < popCount) {
-                    runtimeError("Stack underflow in native function call. StackTop: {d}, PopCount: {d}", .{ vm.stackTop, popCount });
+                    typedRuntimeError(error.VmInvariant, "VM_INVARIANT", "Stack underflow in native function call. StackTop: {d}, PopCount: {d}", .{ vm.stackTop, popCount });
                     return false;
                 }
 
@@ -484,7 +636,7 @@ pub fn callValue(callee: Value, argCount: i32) bool {
             else => {}, // Non-callable object type
         }
     }
-    runtimeError("Can only call functions and classes.", .{});
+    typedRuntimeError(error.NotCallable, "NOT_CALLABLE", "Can only call functions and classes.", .{});
     return false;
 }
 
@@ -532,7 +684,7 @@ fn defineMethod(name: *ObjString) void {
 fn bindMethod(klass: *ObjClass, name: *ObjString) bool {
     var method: Value = undefined;
     if (!tableGet(&klass.*.methods, name, &method)) {
-        runtimeError("Undefined property '{s}'.", .{zstr(name)});
+        typedRuntimeError(error.UndefinedProperty, "UNDEFINED_PROPERTY", "Undefined property '{s}'.", .{zstr(name)});
         return false;
     }
 
@@ -556,12 +708,12 @@ fn invoke(name: *ObjString, argCount: i32) bool {
             return callValue(member_value, argCount);
         }
 
-        runtimeError("Module '{s}' has no member '{s}'.", .{ module.name.chars[0..@intCast(module.name.length)], member_name });
+        missingModuleMember(module, member_name);
         return false;
     }
 
     if (!isObjType(receiver, .OBJ_INSTANCE)) {
-        runtimeError("Only instances have methods.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Only instances have methods.", .{});
         return false;
     }
 
@@ -579,7 +731,7 @@ fn invoke(name: *ObjString, argCount: i32) bool {
 fn invokeFromClass(klass: ?*ObjClass, name: *ObjString, argCount: i32) bool {
     var method: Value = undefined;
     if (!tableGet(&klass.?.methods, name, &method)) {
-        runtimeError("Undefined method '{s}'.", .{zstr(name)});
+        typedRuntimeError(error.UndefinedMethod, "UNDEFINED_METHOD", "Undefined method '{s}'.", .{zstr(name)});
         return false;
     }
     return call(@as(*ObjClosure, @ptrCast(@alignCast(method.as.obj))), argCount);
@@ -646,7 +798,7 @@ pub fn defineSIMDNatives() void {
 pub fn simdMemcpyNative(argCount: i32, args: [*]Value) Value {
     _ = args;
     if (argCount != 2) {
-        runtimeError("simd_memcpy() takes exactly 2 arguments.", .{});
+        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "simd_memcpy() takes exactly 2 arguments.", .{});
         return Value.init_nil();
     }
 
@@ -661,12 +813,12 @@ pub fn simdMemcpyNative(argCount: i32, args: [*]Value) Value {
 
 pub fn simdFindNative(argCount: i32, args: [*]Value) Value {
     if (argCount != 2) {
-        runtimeError("find() takes exactly 2 arguments.", .{});
+        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "find() takes exactly 2 arguments.", .{});
         return Value.init_nil();
     }
 
     if (!args[0].is_string() or !args[1].is_string()) {
-        runtimeError("find() requires string arguments.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "find() requires string arguments.", .{});
         return Value.init_nil();
     }
 
@@ -685,12 +837,12 @@ pub fn simdFindNative(argCount: i32, args: [*]Value) Value {
 
 pub fn simdEqualsNative(argCount: i32, args: [*]Value) Value {
     if (argCount != 2) {
-        runtimeError("equals() takes exactly 2 arguments.", .{});
+        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "equals() takes exactly 2 arguments.", .{});
         return Value.init_nil();
     }
 
     if (!args[0].is_string() or !args[1].is_string()) {
-        runtimeError("equals() requires string arguments.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "equals() requires string arguments.", .{});
         return Value.init_nil();
     }
 
@@ -705,12 +857,12 @@ pub fn simdEqualsNative(argCount: i32, args: [*]Value) Value {
 
 pub fn simdCompareNative(argCount: i32, args: [*]Value) Value {
     if (argCount != 2) {
-        runtimeError("compare() takes exactly 2 arguments.", .{});
+        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "compare() takes exactly 2 arguments.", .{});
         return Value.init_nil();
     }
 
     if (!args[0].is_string() or !args[1].is_string()) {
-        runtimeError("compare() requires string arguments.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "compare() requires string arguments.", .{});
         return Value.init_nil();
     }
 
@@ -726,12 +878,12 @@ pub fn simdCompareNative(argCount: i32, args: [*]Value) Value {
 
 pub fn vecSinNative(argCount: i32, args: [*]Value) Value {
     if (argCount != 1) {
-        runtimeError("sin() takes exactly 1 argument.", .{});
+        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "sin() takes exactly 1 argument.", .{});
         return Value.init_nil();
     }
 
     if (!args[0].is_fvec()) {
-        runtimeError("sin() requires a FloatVector argument.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "sin() requires a FloatVector argument.", .{});
         return Value.init_nil();
     }
 
@@ -742,12 +894,12 @@ pub fn vecSinNative(argCount: i32, args: [*]Value) Value {
 
 pub fn vecCosNative(argCount: i32, args: [*]Value) Value {
     if (argCount != 1) {
-        runtimeError("cos() takes exactly 1 argument.", .{});
+        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "cos() takes exactly 1 argument.", .{});
         return Value.init_nil();
     }
 
     if (!args[0].is_fvec()) {
-        runtimeError("cos() requires a FloatVector argument.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "cos() requires a FloatVector argument.", .{});
         return Value.init_nil();
     }
 
@@ -758,12 +910,12 @@ pub fn vecCosNative(argCount: i32, args: [*]Value) Value {
 
 pub fn vecSqrtNative(argCount: i32, args: [*]Value) Value {
     if (argCount != 1) {
-        runtimeError("sqrt() takes exactly 1 argument.", .{});
+        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "sqrt() takes exactly 1 argument.", .{});
         return Value.init_nil();
     }
 
     if (!args[0].is_fvec()) {
-        runtimeError("sqrt() requires a FloatVector argument.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "sqrt() requires a FloatVector argument.", .{});
         return Value.init_nil();
     }
 
@@ -774,12 +926,12 @@ pub fn vecSqrtNative(argCount: i32, args: [*]Value) Value {
 
 pub fn vecAbsNative(argCount: i32, args: [*]Value) Value {
     if (argCount != 1) {
-        runtimeError("abs() takes exactly 1 argument.", .{});
+        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "abs() takes exactly 1 argument.", .{});
         return Value.init_nil();
     }
 
     if (!args[0].is_fvec()) {
-        runtimeError("abs() requires a FloatVector argument.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "abs() requires a FloatVector argument.", .{});
         return Value.init_nil();
     }
 
@@ -795,7 +947,7 @@ fn opConstant() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     push(constant);
@@ -846,7 +998,7 @@ fn opGetGlobal() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const name = constant.as_string();
@@ -870,7 +1022,7 @@ fn opDefineGlobal() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const name = constant.as_string();
@@ -879,7 +1031,7 @@ fn opDefineGlobal() InterpretResult {
 
     // Sync to slot
     const slot = getGlobalSlot(name);
-    vm.globalValues[slot] = value;
+    writeGlobalSlot(slot, value);
 
     _ = pop();
     return .INTERPRET_OK;
@@ -890,7 +1042,7 @@ fn opDefineConstGlobal() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const name = constant.as_string();
@@ -900,7 +1052,7 @@ fn opDefineConstGlobal() InterpretResult {
 
     // Sync to slot
     const slot = getGlobalSlot(name);
-    vm.globalValues[slot] = value;
+    writeGlobalSlot(slot, value);
 
     _ = pop();
     return .INTERPRET_OK;
@@ -911,7 +1063,7 @@ fn opDefinePublicGlobal() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const name = constant.as_string();
@@ -921,7 +1073,7 @@ fn opDefinePublicGlobal() InterpretResult {
 
     // Sync to slot
     const slot = getGlobalSlot(name);
-    vm.globalValues[slot] = value;
+    writeGlobalSlot(slot, value);
 
     _ = pop();
     return .INTERPRET_OK;
@@ -932,7 +1084,7 @@ fn opDefinePublicConstGlobal() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const name = constant.as_string();
@@ -943,7 +1095,7 @@ fn opDefinePublicConstGlobal() InterpretResult {
 
     // Sync to slot
     const slot = getGlobalSlot(name);
-    vm.globalValues[slot] = value;
+    writeGlobalSlot(slot, value);
 
     _ = pop();
     return .INTERPRET_OK;
@@ -968,11 +1120,17 @@ pub fn getGlobalSlot(name: *ObjString) u32 {
     return slot;
 }
 
+fn writeGlobalSlot(slot: u32, value: Value) void {
+    vm.globalValues[slot] = value;
+    vm.initializedGlobals.set(slot);
+}
+
 /// Reset global slot mappings
 pub fn resetGlobals() void {
     freeTable(&vm.globalNames);
     initTable(&vm.globalNames);
     vm.globalCount = 0;
+    vm.initializedGlobals = .empty;
     @memset(vm.globalValues, Value.init_nil());
 }
 
@@ -981,7 +1139,7 @@ fn opSetGlobal() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const name = constant.as_string();
@@ -989,20 +1147,20 @@ fn opSetGlobal() InterpretResult {
     // Check if this is a constant (read-only) variable
     var unused_value: Value = undefined;
     if (tableGet(&vm.globalConstants, name, &unused_value)) {
-        runtimeError("Cannot assign to constant variable '{s}'.", .{name.chars});
+        typedRuntimeError(error.ImmutableBinding, "IMMUTABLE_BINDING", "Cannot assign to constant variable '{s}'.", .{name.chars});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
     const value = peek(0);
     if (tableSet(&vm.globals, name, value)) {
         _ = tableDelete(&vm.globals, name);
-        runtimeError("Undefined variable '{s}'.", .{name.chars});
+        typedRuntimeError(error.UndefinedVariable, "UNDEFINED_VARIABLE", "Undefined variable '{s}'.", .{name.chars});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
     // Sync to slot
     const slot = getGlobalSlot(name);
-    vm.globalValues[slot] = value;
+    writeGlobalSlot(slot, value);
 
     return .INTERPRET_OK;
 }
@@ -1030,7 +1188,7 @@ fn opGetModuleMember() InterpretResult {
 
     // Validate constant index
     if (name_constant >= frame.closure.function.chunk.constants.count) {
-        runtimeError("Invalid constant index for member name", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index for member name", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -1038,14 +1196,14 @@ fn opGetModuleMember() InterpretResult {
 
     // Validate that the value is an object string
     if (name_value.type != .VAL_OBJ or !isObjType(name_value, .OBJ_STRING)) {
-        runtimeError("Member name must be a string", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Member name must be a string", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
     // Peek at the module on the stack
     const module_value = peek(0);
     if (!isObjType(module_value, .OBJ_MODULE)) {
-        runtimeError("Can only access members of modules", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Can only access members of modules", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -1060,7 +1218,7 @@ fn opGetModuleMember() InterpretResult {
         return .INTERPRET_OK;
     }
 
-    runtimeError("Module '{s}' has no member '{s}'", .{ module.name.chars[0..@intCast(module.name.length)], member_name });
+    missingModuleMember(module, member_name);
     return .INTERPRET_RUNTIME_ERROR;
 }
 
@@ -1070,7 +1228,7 @@ fn opGetProperty() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const name = constant.as_string();
@@ -1088,7 +1246,7 @@ fn opGetProperty() InterpretResult {
             return .INTERPRET_OK;
         }
 
-        runtimeError("Module '{s}' has no member '{s}'", .{ module.name.chars[0..@intCast(module.name.length)], member_name });
+        missingModuleMember(module, member_name);
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -1150,7 +1308,7 @@ fn opGetProperty() InterpretResult {
         return .INTERPRET_OK;
     }
 
-    runtimeError("Only instances have properties.", .{});
+    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Only instances have properties.", .{});
     return .INTERPRET_RUNTIME_ERROR;
 }
 
@@ -1159,7 +1317,7 @@ fn opSetProperty() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const name = constant.as_string();
@@ -1170,7 +1328,7 @@ fn opSetProperty() InterpretResult {
         const member_name = name.chars[0..@intCast(name.length)];
 
         module.setMember(member_name, peek(0)) catch {
-            runtimeError("Failed to set module member '{s}'", .{member_name});
+            typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Failed to set module member '{s}'", .{member_name});
             return .INTERPRET_RUNTIME_ERROR;
         };
         const value = pop();
@@ -1188,7 +1346,7 @@ fn opSetProperty() InterpretResult {
         return .INTERPRET_OK;
     }
 
-    runtimeError("Only instances have fields.", .{});
+    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Only instances have fields.", .{});
     return .INTERPRET_RUNTIME_ERROR;
 }
 
@@ -1197,7 +1355,7 @@ fn opGetSuper() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const name = constant.as_string();
@@ -1218,7 +1376,7 @@ fn opEqual() InterpretResult {
 
 fn opGreater() InterpretResult {
     if (!peek(0).is_prim_num() or !peek(1).is_prim_num()) {
-        runtimeError("Operands must be numbers.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be numbers.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     const b = pop().as_num_double();
@@ -1229,7 +1387,7 @@ fn opGreater() InterpretResult {
 
 fn opLess() InterpretResult {
     if (!peek(0).is_prim_num() or !peek(1).is_prim_num()) {
-        runtimeError("Operands must be numbers.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be numbers.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     const b = pop().as_num_double();
@@ -1240,7 +1398,7 @@ fn opLess() InterpretResult {
 
 fn opGreaterEqual() InterpretResult {
     if (!peek(0).is_prim_num() or !peek(1).is_prim_num()) {
-        runtimeError("Operands must be numbers.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be numbers.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     const b = pop().as_num_double();
@@ -1378,7 +1536,7 @@ fn performArithmetic(comptime op: ArithmeticOp, a: Value, b: Value) !Value {
                 .Add => mat_a.add(mat_b),
                 .Sub => mat_a.sub(mat_b),
                 .Mul => mat_a.mul(mat_b),
-                .Pow => unreachable, // Matrix exponentiation not supported
+                .Pow => return error.TypeMismatch, // Matrix exponentiation is unsupported
                 else => unreachable,
             };
             if (res == null) return error.DimensionMismatch;
@@ -1501,8 +1659,8 @@ fn opAdd() InterpretResult {
     if (a.is_string() or b.is_string()) {
         const res = performAddString(a, b) catch |err| {
             switch (err) {
-                error.OutOfMemory => runtimeError("Out of memory.", .{}),
-                error.TypeMismatch => runtimeError("Operands must be two numbers or two strings.", .{}),
+                error.OutOfMemory => typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Out of memory.", .{}),
+                error.TypeMismatch => typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be two numbers or two strings.", .{}),
             }
             return .INTERPRET_RUNTIME_ERROR;
         };
@@ -1512,8 +1670,8 @@ fn opAdd() InterpretResult {
 
     const res = performArithmetic(.Add, a, b) catch |err| {
         switch (err) {
-            error.DimensionMismatch => runtimeError("Matrix dimension mismatch for addition.", .{}),
-            error.TypeMismatch => runtimeError("Operands must be two numbers, two strings, or involve a vector/matrix.", .{}),
+            error.DimensionMismatch => typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Matrix dimension mismatch for addition.", .{}),
+            error.TypeMismatch => typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be two numbers, two strings, or involve a vector/matrix.", .{}),
         }
         return .INTERPRET_RUNTIME_ERROR;
     };
@@ -1527,8 +1685,8 @@ fn opSubtract() InterpretResult {
 
     const res = performArithmetic(.Sub, a, b) catch |err| {
         switch (err) {
-            error.DimensionMismatch => runtimeError("Matrix dimension mismatch for subtraction.", .{}),
-            error.TypeMismatch => runtimeError("Operands must be numbers or vectors/matrices.", .{}),
+            error.DimensionMismatch => typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Matrix dimension mismatch for subtraction.", .{}),
+            error.TypeMismatch => typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be numbers or vectors/matrices.", .{}),
         }
         return .INTERPRET_RUNTIME_ERROR;
     };
@@ -1542,8 +1700,8 @@ fn opMultiply() InterpretResult {
 
     const res = performArithmetic(.Mul, a, b) catch |err| {
         switch (err) {
-            error.DimensionMismatch => runtimeError("Matrix dimension mismatch for multiplication.", .{}),
-            error.TypeMismatch => runtimeError("Operands must be numbers or vectors/matrices.", .{}),
+            error.DimensionMismatch => typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Matrix dimension mismatch for multiplication.", .{}),
+            error.TypeMismatch => typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be numbers or vectors/matrices.", .{}),
         }
         return .INTERPRET_RUNTIME_ERROR;
     };
@@ -1557,8 +1715,8 @@ fn opDivide() InterpretResult {
 
     const res = performArithmetic(.Div, a, b) catch |err| {
         switch (err) {
-            error.DivisionByZero => runtimeError("Division by zero.", .{}),
-            error.TypeMismatch => runtimeError("Operands must be numbers or vectors.", .{}),
+            error.DivisionByZero => typedRuntimeError(error.DivisionByZero, "DIVISION_BY_ZERO", "Division by zero.", .{}),
+            error.TypeMismatch => typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be numbers or vectors.", .{}),
         }
         return .INTERPRET_RUNTIME_ERROR;
     };
@@ -1568,7 +1726,12 @@ fn opDivide() InterpretResult {
 
 fn opModulo() InterpretResult {
     if (!peek(0).is_prim_num() or !peek(1).is_prim_num()) {
-        runtimeError("Operands must be numbers.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be numbers.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    if (peek(0).as_num_double() == 0) {
+        typedRuntimeError(error.DivisionByZero, "DIVISION_BY_ZERO", "Modulo by zero.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -1594,7 +1757,7 @@ fn opExponent() InterpretResult {
         if (err == error.TypeMismatch) {
             // Fall back to numeric exponentiation
             if (!a.is_prim_num() or !b.is_prim_num()) {
-                runtimeError("Operands must be numbers.", .{});
+                typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be numbers.", .{});
                 return .INTERPRET_RUNTIME_ERROR;
             }
             const b_val = pop().as_num_double();
@@ -1602,7 +1765,7 @@ fn opExponent() InterpretResult {
             push(Value.init_double(pow(a_val, b_val)));
             return .INTERPRET_OK;
         }
-        runtimeError("Runtime error in exponentiation.", .{});
+        typedRuntimeError(error.NumericalFailure, "NUMERICAL_FAILURE", "Runtime error in exponentiation.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     
@@ -1615,7 +1778,7 @@ fn opExponent() InterpretResult {
 
 fn opBand() InterpretResult {
     if (!peek(0).is_int() or !peek(1).is_int()) {
-        runtimeError("Bitwise AND requires integer operands.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Bitwise AND requires integer operands.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     const b = pop().as.num_int;
@@ -1626,7 +1789,7 @@ fn opBand() InterpretResult {
 
 fn opBor() InterpretResult {
     if (!peek(0).is_int() or !peek(1).is_int()) {
-        runtimeError("Bitwise OR requires integer operands.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Bitwise OR requires integer operands.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     const b = pop().as.num_int;
@@ -1637,7 +1800,7 @@ fn opBor() InterpretResult {
 
 fn opBxor() InterpretResult {
     if (!peek(0).is_int() or !peek(1).is_int()) {
-        runtimeError("Bitwise XOR requires integer operands.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Bitwise XOR requires integer operands.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     const b = pop().as.num_int;
@@ -1648,7 +1811,7 @@ fn opBxor() InterpretResult {
 
 fn opBnot() InterpretResult {
     if (!peek(0).is_int()) {
-        runtimeError("Bitwise NOT requires an integer operand.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Bitwise NOT requires an integer operand.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     const a = pop().as.num_int;
@@ -1658,13 +1821,13 @@ fn opBnot() InterpretResult {
 
 fn opShl() InterpretResult {
     if (!peek(0).is_int() or !peek(1).is_int()) {
-        runtimeError("Bit shift requires integer operands.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Bit shift requires integer operands.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     const b = pop().as.num_int;
     const a = pop().as.num_int;
     if (b < 0 or b >= 32) {
-        runtimeError("Shift amount must be between 0 and 31.", .{});
+        typedRuntimeError(error.InvalidArgument, "INVALID_ARGUMENT", "Shift amount must be between 0 and 31.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     push(Value.init_int(a << @intCast(b)));
@@ -1673,13 +1836,13 @@ fn opShl() InterpretResult {
 
 fn opShr() InterpretResult {
     if (!peek(0).is_int() or !peek(1).is_int()) {
-        runtimeError("Bit shift requires integer operands.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Bit shift requires integer operands.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     const b = pop().as.num_int;
     const a = pop().as.num_int;
     if (b < 0 or b >= 32) {
-        runtimeError("Shift amount must be between 0 and 31.", .{});
+        typedRuntimeError(error.InvalidArgument, "INVALID_ARGUMENT", "Shift amount must be between 0 and 31.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     push(Value.init_int(a >> @intCast(b)));
@@ -1694,7 +1857,7 @@ fn opElementWiseMultiply() InterpretResult {
     if ((!a.is_obj() or !object_h.isObjType(a, .OBJ_MATRIX)) or
         (!b.is_obj() or !object_h.isObjType(b, .OBJ_MATRIX)))
     {
-        runtimeError("Element-wise multiplication (.* ) requires matrix operands.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Element-wise multiplication (.* ) requires matrix operands.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -1703,7 +1866,7 @@ fn opElementWiseMultiply() InterpretResult {
 
     // Dimensions must match
     if (matrixA.rows != matrixB.rows or matrixA.cols != matrixB.cols) {
-        runtimeError("Element-wise multiplication requires matrices of the same dimensions.", .{});
+        typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Element-wise multiplication requires matrices of the same dimensions.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -1725,7 +1888,7 @@ fn opElementWiseDivide() InterpretResult {
     if ((!a.is_obj() or !object_h.isObjType(a, .OBJ_MATRIX)) or
         (!b.is_obj() or !object_h.isObjType(b, .OBJ_MATRIX)))
     {
-        runtimeError("Element-wise division (./ ) requires matrix operands.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Element-wise division (./ ) requires matrix operands.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -1734,7 +1897,7 @@ fn opElementWiseDivide() InterpretResult {
 
     // Dimensions must match
     if (matrixA.rows != matrixB.rows or matrixA.cols != matrixB.cols) {
-        runtimeError("Element-wise division requires matrices of the same dimensions.", .{});
+        typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Element-wise division requires matrices of the same dimensions.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -1742,7 +1905,7 @@ fn opElementWiseDivide() InterpretResult {
     const result = object_h.Matrix.init(matrixA.rows, matrixA.cols);
     for (0..matrixA.rows * matrixA.cols) |i| {
         if (matrixB.data[i] == 0.0) {
-            runtimeError("Division by zero in element-wise division.", .{});
+            typedRuntimeError(error.DivisionByZero, "DIVISION_BY_ZERO", "Division by zero in element-wise division.", .{});
             return .INTERPRET_RUNTIME_ERROR;
         }
         result.data[i] = matrixA.data[i] / matrixB.data[i];
@@ -1760,7 +1923,7 @@ fn opElementWisePower() InterpretResult {
     if ((!a.is_obj() or !object_h.isObjType(a, .OBJ_MATRIX)) or
         (!b.is_obj() or !object_h.isObjType(b, .OBJ_MATRIX)))
     {
-        runtimeError("Element-wise power (.^ ) requires matrix operands.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Element-wise power (.^ ) requires matrix operands.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -1769,7 +1932,7 @@ fn opElementWisePower() InterpretResult {
 
     // Dimensions must match
     if (matrixA.rows != matrixB.rows or matrixA.cols != matrixB.cols) {
-        runtimeError("Element-wise power requires matrices of the same dimensions.", .{});
+        typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Element-wise power requires matrices of the same dimensions.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -1792,7 +1955,7 @@ fn opMatrixSlice() InterpretResult {
 
     // Target must be a matrix
     if (!target.is_obj() or !object_h.isObjType(target, .OBJ_MATRIX)) {
-        runtimeError("Matrix slicing requires a matrix operand.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Matrix slicing requires a matrix operand.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -1800,7 +1963,7 @@ fn opMatrixSlice() InterpretResult {
 
     // Validate all indices are integers
     if (!row_start.is_int() or !row_end.is_int() or !col_start.is_int() or !col_end.is_int()) {
-        runtimeError("Matrix slice indices must be integers.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Matrix slice indices must be integers.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -1818,11 +1981,11 @@ fn opMatrixSlice() InterpretResult {
 
     // Validate bounds
     if (r_start < 0 or r_end > @as(i32, @intCast(matrix.rows)) or r_start >= r_end) {
-        runtimeError("Invalid matrix row slice indices.", .{});
+        typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Invalid matrix row slice indices.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     if (c_start < 0 or c_end > @as(i32, @intCast(matrix.cols)) or c_start >= c_end) {
-        runtimeError("Invalid matrix column slice indices.", .{});
+        typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Invalid matrix column slice indices.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -1854,7 +2017,7 @@ fn opNot() InterpretResult {
 
 fn opNegate() InterpretResult {
     if (!peek(0).is_prim_num()) {
-        runtimeError("Operand must be a number.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operand must be a number.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     if (peek(0).is_int()) {
@@ -1903,6 +2066,46 @@ fn opGetGlobalSlot() InterpretResult {
         slot = ((slot & 0x7F) << 8) | frame.ip[0];
         frame.ip += 1;
     }
+    if (execution.active != null and !vm.initializedGlobals.isSet(slot)) {
+        const entries = vm.globalNames.entries.?[0..@intCast(vm.globalNames.capacity)];
+        var name: []const u8 = "<unknown>";
+        for (entries) |entry| {
+            const key = entry.key orelse continue;
+            if (entry.value.as.num_int == slot) {
+                name = zstr(key);
+                break;
+            }
+        }
+        const chunk = &frame.closure.function.chunk;
+        const instruction_size: usize = if (slot > 127) 3 else 2;
+        const offset = @intFromPtr(frame.ip) - @intFromPtr(chunk.code) - instruction_size;
+        const hint = for (chunk.name_hints.items) |location| {
+            if (location.offset == offset) break location;
+        } else null;
+        var best = errors.NameMatch.init(name);
+        if (hint) |location| {
+            best.closest = location.candidate;
+            best.distance = location.distance;
+        }
+        for (entries) |entry| {
+            const key = entry.key orelse continue;
+            const candidate_slot: usize = @intCast(entry.value.as.num_int);
+            if (candidate_slot < global_capacity and vm.initializedGlobals.isSet(candidate_slot)) best.consider(zstr(key));
+        }
+        var buffer: [1024]u8 = undefined;
+        const message = std.fmt.bufPrint(&buffer, "Undefined variable '{s}'.", .{name}) catch "Undefined variable.";
+        const suggestion: execution.Suggestion = if (best.closest) |candidate|
+            .{
+                .message = "Did you mean this variable?",
+                .fix = candidate,
+                .edit = if (hint) |location| location.span else null,
+            }
+        else
+            .{ .message = "Check the spelling or declare the variable before reading it." };
+        _ = captureRuntimeDiagnosticAt(error.UndefinedVariable, "UNDEFINED_VARIABLE", message, &.{suggestion}, hint);
+        resetStack();
+        return .INTERPRET_RUNTIME_ERROR;
+    }
     push(vm.globalValues[slot]);
     return .INTERPRET_OK;
 }
@@ -1916,7 +2119,7 @@ fn opSetGlobalSlot() InterpretResult {
         slot = ((slot & 0x7F) << 8) | frame.ip[0];
         frame.ip += 1;
     }
-    vm.globalValues[slot] = pop();
+    writeGlobalSlot(slot, pop());
     return .INTERPRET_OK;
 }
 
@@ -1929,7 +2132,7 @@ fn opSetGlobalSlotKeep() InterpretResult {
         slot = ((slot & 0x7F) << 8) | frame.ip[0];
         frame.ip += 1;
     }
-    vm.globalValues[slot] = peek(0);
+    writeGlobalSlot(slot, peek(0));
     return .INTERPRET_OK;
 }
 
@@ -1957,7 +2160,7 @@ fn opTailCall() InterpretResult {
 
         // Check arity
         if (argCount != closure.function.arity) {
-            runtimeError("Expected {d} arguments but got {d}.", .{ closure.function.arity, argCount });
+            typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "Expected {d} arguments but got {d}.", .{ closure.function.arity, argCount });
             return .INTERPRET_RUNTIME_ERROR;
         }
 
@@ -1999,7 +2202,7 @@ fn opInvoke() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const method = constant.as_string();
@@ -2017,7 +2220,7 @@ fn opSuperInvoke() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const method = constant.as_string();
@@ -2036,7 +2239,7 @@ fn opClosure() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const function: *ObjFunction = @ptrCast(@alignCast(constant.as.obj));
@@ -2084,7 +2287,7 @@ fn opClass() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const name = constant.as_string();
@@ -2096,7 +2299,7 @@ fn opClass() InterpretResult {
 fn opInherit() InterpretResult {
     const superclass = peek(1);
     if (!isObjType(superclass, .OBJ_CLASS)) {
-        runtimeError("Superclass must be a class.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Superclass must be a class.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     const subclass: *ObjClass = @ptrCast(@alignCast(peek(0).as.obj));
@@ -2111,7 +2314,7 @@ fn opMethod() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     const name = constant.as_string();
@@ -2146,12 +2349,12 @@ fn opLength() InterpretResult {
                 push(Value.init_int(2));
             },
             else => {
-                runtimeError("Object does not support length.", .{});
+                typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Object does not support length.", .{});
                 return .INTERPRET_RUNTIME_ERROR;
             },
         }
     } else {
-        runtimeError("Operand must be a string or range.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operand must be a string or range.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     return .INTERPRET_OK;
@@ -2163,13 +2366,13 @@ fn opGetIndex() InterpretResult {
 
     if (target.is_string()) {
         if (!index.is_int()) {
-            runtimeError("Index must be an integer.", .{});
+            typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Index must be an integer.", .{});
             return .INTERPRET_RUNTIME_ERROR;
         }
         const str = target.as_string();
         const idx = index.as_int();
         if (idx < 0 or idx >= str.length) {
-            runtimeError("Index out of bounds.", .{});
+            indexBoundsError(@intCast(str.length));
             return .INTERPRET_RUNTIME_ERROR;
         }
         const char_str = copyString(@ptrCast(&str.chars[@intCast(idx)]), 1);
@@ -2179,7 +2382,7 @@ fn opGetIndex() InterpretResult {
             .OBJ_RANGE => {
                 const range: *ObjRange = @ptrCast(@alignCast(target.as.obj));
                 if (!index.is_int()) {
-                    runtimeError("Index must be an integer.", .{});
+                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Index must be an integer.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
                 push(range.index(@intCast(index.as_int())));
@@ -2187,7 +2390,7 @@ fn opGetIndex() InterpretResult {
             .OBJ_FVECTOR => {
                 const vec: *FloatVector = @ptrCast(@alignCast(target.as.obj));
                 if (!index.is_int()) {
-                    runtimeError("Index must be an integer.", .{});
+                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Index must be an integer.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
                 var idx = index.as_int();
@@ -2195,7 +2398,7 @@ fn opGetIndex() InterpretResult {
                     idx += @as(i32, @intCast(vec.count));
                 }
                 if (idx < 0 or idx >= vec.count) {
-                    runtimeError("Index out of bounds.", .{});
+                    indexBoundsError(@intCast(vec.count));
                     return .INTERPRET_RUNTIME_ERROR;
                 }
                 push(Value.init_double(vec.get(@intCast(idx))));
@@ -2203,7 +2406,7 @@ fn opGetIndex() InterpretResult {
             .OBJ_PAIR => {
                 const pair: *object_h.ObjPair = @ptrCast(@alignCast(target.as.obj));
                 if (!index.is_int()) {
-                    runtimeError("Index must be an integer.", .{});
+                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Index must be an integer.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
                 const idx = index.as_int();
@@ -2212,7 +2415,7 @@ fn opGetIndex() InterpretResult {
                 } else if (idx == 1) {
                     push(pair.value);
                 } else {
-                    runtimeError("Pair index out of bounds (must be 0 or 1).", .{});
+                    typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Pair index out of bounds (must be 0 or 1).", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
             },
@@ -2226,12 +2429,12 @@ fn opGetIndex() InterpretResult {
                     // Convert integer index to string for JSON array-like behavior
                     var index_buf: [16]u8 = undefined;
                     const index_str_slice = std.fmt.bufPrint(&index_buf, "{d}", .{index.as_int()}) catch {
-                        runtimeError("Failed to convert index to string.", .{});
+                        typedRuntimeError(error.VmInvariant, "VM_INVARIANT", "Failed to convert index to string.", .{});
                         return .INTERPRET_RUNTIME_ERROR;
                     };
                     key_str = object_h.copyString(index_str_slice.ptr, index_str_slice.len);
                 } else {
-                    runtimeError("Hash table key must be a string or integer.", .{});
+                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Hash table key must be a string or integer.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
 
@@ -2244,7 +2447,7 @@ fn opGetIndex() InterpretResult {
             .OBJ_MATRIX => {
                 const matrix: *object_h.Matrix = @ptrCast(@alignCast(target.as.obj));
                 if (!index.is_int()) {
-                    runtimeError("Matrix row index must be an integer.", .{});
+                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Matrix row index must be an integer.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
                 var row = index.as_int();
@@ -2256,7 +2459,7 @@ fn opGetIndex() InterpretResult {
                 if (row < 0) row += @intCast(matrix.rows);
 
                 if (row < 0 or row >= @as(i32, @intCast(matrix.rows))) {
-                    runtimeError("Matrix row index out of bounds.", .{});
+                    typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Matrix row index out of bounds.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
 
@@ -2267,7 +2470,7 @@ fn opGetIndex() InterpretResult {
             .OBJ_MATRIX_ROW => {
                 const matrix_row: *object_h.MatrixRow = @ptrCast(@alignCast(target.as.obj));
                 if (!index.is_int()) {
-                    runtimeError("Matrix column index must be an integer.", .{});
+                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Matrix column index must be an integer.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
                 var col = index.as_int();
@@ -2279,7 +2482,7 @@ fn opGetIndex() InterpretResult {
                 if (col < 0) col += @intCast(matrix_row.matrix.cols);
 
                 if (col < 0 or col >= @as(i32, @intCast(matrix_row.matrix.cols))) {
-                    runtimeError("Matrix column index out of bounds.", .{});
+                    typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Matrix column index out of bounds.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
 
@@ -2287,12 +2490,12 @@ fn opGetIndex() InterpretResult {
                 push(Value.init_double(element));
             },
             else => {
-                runtimeError("Operand must be a string, range, array, pair, or matrix (got {any}).", .{target.as.obj.?.type});
+                typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operand must be a string, range, array, pair, or matrix (got {any}).", .{target.as.obj.?.type});
                 return .INTERPRET_RUNTIME_ERROR;
             },
         }
     } else {
-        runtimeError("Operand must be a string or range (got {any}).", .{target.type});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operand must be a string or range (got {any}).", .{target.type});
         return .INTERPRET_RUNTIME_ERROR;
     }
     return .INTERPRET_OK;
@@ -2305,7 +2508,7 @@ fn opSlice() InterpretResult {
 
     if (target.is_string()) {
         if (!start.is_int() or !end.is_int()) {
-            runtimeError("Slice indices must be integers.", .{});
+            typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Slice indices must be integers.", .{});
             return .INTERPRET_RUNTIME_ERROR;
         }
         const str = target.as_string();
@@ -2313,7 +2516,7 @@ fn opSlice() InterpretResult {
         const e = end.as_int();
 
         if (s < 0 or e > str.length or s > e) {
-            runtimeError("Invalid slice indices.", .{});
+            typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Invalid slice indices.", .{});
             return .INTERPRET_RUNTIME_ERROR;
         }
 
@@ -2322,7 +2525,7 @@ fn opSlice() InterpretResult {
     } else if (target.is_obj() and target.as.obj.?.type == .OBJ_FVECTOR) {
         const vec: *FloatVector = @ptrCast(@alignCast(target.as.obj));
         if (!start.is_int() or !end.is_int()) {
-            runtimeError("Slice indices must be integers.", .{});
+            typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Slice indices must be integers.", .{});
             return .INTERPRET_RUNTIME_ERROR;
         }
         var s = start.as_int();
@@ -2332,13 +2535,13 @@ fn opSlice() InterpretResult {
         if (e < 0) e += @as(i32, @intCast(vec.count));
 
         if (s < 0 or e >= vec.count or s > e) {
-            runtimeError("Invalid slice indices.", .{});
+            typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Invalid slice indices.", .{});
             return .INTERPRET_RUNTIME_ERROR;
         }
         const new_vec = vec.slice(@intCast(s), @intCast(e));
         push(Value.init_obj(@ptrCast(new_vec)));
     } else {
-        runtimeError("Operand must be a string or vector.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operand must be a string or vector.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     return .INTERPRET_OK;
@@ -2349,7 +2552,7 @@ fn opRange() InterpretResult {
     const start = pop();
 
     if (!start.is_int() or !end.is_int()) {
-        runtimeError("Range operands must be integers.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Range operands must be integers.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2363,7 +2566,7 @@ fn opRangeInclusive() InterpretResult {
     const start = pop();
 
     if (!start.is_int() or !end.is_int()) {
-        runtimeError("Range operands must be integers.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Range operands must be integers.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2385,7 +2588,7 @@ fn opCheckRange() InterpretResult {
     const range_val = pop();
 
     if (!range_val.is_obj() or range_val.as.obj.?.type != .OBJ_RANGE) {
-        runtimeError("Expected range operand.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Expected range operand.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2403,7 +2606,7 @@ fn opIsRange() InterpretResult {
 fn opGetRangeLength() InterpretResult {
     const value = pop();
     if (!value.is_obj() or value.as.obj.?.type != .OBJ_RANGE) {
-        runtimeError("Expected range operand.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Expected range operand.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     const range: *ObjRange = @ptrCast(@alignCast(value.as.obj));
@@ -2421,7 +2624,7 @@ fn opSetIndex() InterpretResult {
             .OBJ_FVECTOR => {
                 const vec: *FloatVector = @ptrCast(@alignCast(target.as.obj));
                 if (!index.is_int()) {
-                    runtimeError("Index must be an integer.", .{});
+                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Index must be an integer.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
                 var idx = index.as_int();
@@ -2429,11 +2632,11 @@ fn opSetIndex() InterpretResult {
                     idx += @as(i32, @intCast(vec.count));
                 }
                 if (idx < 0 or idx >= vec.count) {
-                    runtimeError("Index out of bounds.", .{});
+                    indexBoundsError(@intCast(vec.count));
                     return .INTERPRET_RUNTIME_ERROR;
                 }
                 if (!value.is_prim_num()) {
-                    runtimeError("Value must be a number.", .{});
+                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Value must be a number.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
                 vec.set(@intCast(idx), value.as_num_double());
@@ -2449,12 +2652,12 @@ fn opSetIndex() InterpretResult {
                     // Convert integer index to string for JSON array-like behavior
                     var index_buf: [16]u8 = undefined;
                     const index_str_slice = std.fmt.bufPrint(&index_buf, "{d}", .{index.as_int()}) catch {
-                        runtimeError("Failed to convert index to string.", .{});
+                        typedRuntimeError(error.VmInvariant, "VM_INVARIANT", "Failed to convert index to string.", .{});
                         return .INTERPRET_RUNTIME_ERROR;
                     };
                     key_str = object_h.copyString(index_str_slice.ptr, index_str_slice.len);
                 } else {
-                    runtimeError("Hash table key must be a string or integer.", .{});
+                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Hash table key must be a string or integer.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
 
@@ -2464,11 +2667,11 @@ fn opSetIndex() InterpretResult {
             .OBJ_MATRIX_ROW => {
                 const matrix_row: *object_h.MatrixRow = @ptrCast(@alignCast(target.as.obj));
                 if (!index.is_int()) {
-                    runtimeError("Matrix column index must be an integer.", .{});
+                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Matrix column index must be an integer.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
                 if (!value.is_prim_num()) {
-                    runtimeError("Matrix elements must be numbers.", .{});
+                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Matrix elements must be numbers.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
                 var col = index.as_int();
@@ -2480,7 +2683,7 @@ fn opSetIndex() InterpretResult {
                 if (col < 0) col += @intCast(matrix_row.matrix.cols);
 
                 if (col < 0 or col >= @as(i32, @intCast(matrix_row.matrix.cols))) {
-                    runtimeError("Matrix column index out of bounds.", .{});
+                    typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Matrix column index out of bounds.", .{});
                     return .INTERPRET_RUNTIME_ERROR;
                 }
 
@@ -2489,12 +2692,12 @@ fn opSetIndex() InterpretResult {
                 push(value);
             },
             else => {
-                runtimeError("Object does not support index assignment.", .{});
+                typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Object does not support index assignment.", .{});
                 return .INTERPRET_RUNTIME_ERROR;
             },
         }
     } else {
-        runtimeError("Operand must be an object.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operand must be an object.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     return .INTERPRET_OK;
@@ -2510,7 +2713,7 @@ fn opInt() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
     push(constant);
@@ -2529,7 +2732,7 @@ fn opAddEntry() InterpretResult {
     const table_val = peek(0);
 
     if (!table_val.is_obj() or table_val.as.obj.?.type != .OBJ_HASH_TABLE) {
-        runtimeError("Expected hash table.", .{});
+        typedRuntimeError(error.VmInvariant, "VM_INVARIANT", "Expected hash table.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2537,7 +2740,7 @@ fn opAddEntry() InterpretResult {
     if (key.is_string()) {
         _ = table.put(key.as_string(), value);
     } else {
-        runtimeError("Hash table keys must be strings.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Hash table keys must be strings.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     return .INTERPRET_OK;
@@ -2552,7 +2755,7 @@ fn opToString() InterpretResult {
         push(range.toString());
     } else {
         // Fallback for other types if needed, or error
-        runtimeError("Cannot convert to string.", .{});
+        typedRuntimeError(error.InvalidConversion, "INVALID_CONVERSION", "Cannot convert to string.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
     return .INTERPRET_OK;
@@ -2621,7 +2824,7 @@ fn opMatrix() InterpretResult {
 fn opUnknown() InterpretResult {
     const frame = vm.currentFrame.?;
     const instruction = (frame.ip - 1)[0];
-    runtimeError("Unknown opcode: {d}", .{instruction});
+    typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Unknown opcode: {d}", .{instruction});
     return .INTERPRET_RUNTIME_ERROR;
 }
 
@@ -2633,7 +2836,7 @@ fn opImportModule() InterpretResult {
 
     // Validate constant index
     if (name_constant >= frame.closure.function.chunk.constants.count) {
-        runtimeError("Invalid constant index for module name", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index for module name", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2641,13 +2844,13 @@ fn opImportModule() InterpretResult {
 
     // Validate that the value is an object string
     if (name_value.type != .VAL_OBJ) {
-        runtimeError("Module name must be a string", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Module name must be a string", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
     const name_obj = name_value.as.obj;
     if (!isObjType(name_value, .OBJ_STRING)) {
-        runtimeError("Module name must be a string", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Module name must be a string", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2668,8 +2871,8 @@ fn opImportModule() InterpretResult {
     }
     defer if (snapshot) |*s| s.deinit();
 
-    registry.loadModule(module_name) catch {
-        runtimeError("Failed to load module '{s}'", .{module_name});
+    registry.loadModule(module_name) catch |err| {
+        reportModuleLoadFailure(err, "Failed to load module '{s}'", .{module_name});
         return .INTERPRET_RUNTIME_ERROR;
     };
 
@@ -2687,7 +2890,7 @@ fn opImportModule() InterpretResult {
 
     // Populate the module with its members (constants and functions)
     registry.populateModuleMembers(module_obj, module_name, new_globals) catch {
-        runtimeError("Failed to populate module '{s}'", .{module_name});
+        typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Failed to populate module '{s}'", .{module_name});
         return .INTERPRET_RUNTIME_ERROR;
     };
 
@@ -2701,6 +2904,13 @@ fn opImportModule() InterpretResult {
     return .INTERPRET_OK;
 }
 
+const ActiveImport = struct {
+    caller: ?*const ActiveImport,
+    site: execution.StackFrame,
+};
+
+var active_import: ?*const ActiveImport = null;
+
 fn opImportFile() InterpretResult {
     const frame = vm.currentFrame.?;
     const path_constant = frame.ip[0];
@@ -2708,7 +2918,7 @@ fn opImportFile() InterpretResult {
 
     // Validate constant index
     if (path_constant >= frame.closure.function.chunk.constants.count) {
-        runtimeError("Invalid constant index for file path", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index for file path", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2716,13 +2926,13 @@ fn opImportFile() InterpretResult {
 
     // Validate that the value is an object string
     if (path_value.type != .VAL_OBJ) {
-        runtimeError("File path must be a string", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "File path must be a string", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
     const path_obj = path_value.as.obj;
     if (!isObjType(path_value, .OBJ_STRING)) {
-        runtimeError("File path must be a string", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "File path must be a string", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2733,9 +2943,36 @@ fn opImportFile() InterpretResult {
     const current_file_obj = frame.closure.function.source_file;
     const base_path = if (current_file_obj) |obj| obj.chars[0..obj.length] else null;
 
+    const instruction = @intFromPtr(frame.ip) - @intFromPtr(frame.closure.function.chunk.code) - 1;
+    const import_site: ActiveImport = .{
+        .caller = active_import,
+        .site = .{
+            .path = base_path,
+            .line = if (frame.closure.function.chunk.lines) |lines| @intCast(lines[instruction]) else null,
+        },
+    };
+    active_import = &import_site;
+    defer active_import = import_site.caller;
+
     const registry = @import("module_registry.zig");
-    registry.loadFileWithBase(file_path, base_path) catch {
-        runtimeError("Failed to load file '{s}'", .{file_path});
+    registry.loadFileWithBase(file_path, base_path) catch |err| {
+        if (err == error.CompileError) {
+            if (execution.active) |context| {
+                var sites: [32]execution.StackFrame = undefined;
+                var count: usize = 0;
+                var caller = active_import;
+                while (caller) |entry| : (caller = entry.caller) {
+                    if (count == sites.len) {
+                        context.truncated = true;
+                        break;
+                    }
+                    sites[count] = entry.site;
+                    count += 1;
+                }
+                context.attachImportSites(sites[0..count]);
+            }
+        }
+        reportModuleLoadFailure(err, "Failed to load file '{s}'", .{file_path});
         return .INTERPRET_RUNTIME_ERROR;
     };
 
@@ -2752,7 +2989,7 @@ fn opImportFileAs() InterpretResult {
     if (path_constant >= frame.closure.function.chunk.constants.count or
         alias_constant >= frame.closure.function.chunk.constants.count)
     {
-        runtimeError("Invalid constant index for file import", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index for file import", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2761,13 +2998,13 @@ fn opImportFileAs() InterpretResult {
 
     // Validate path is a string
     if (path_value.type != .VAL_OBJ or !isObjType(path_value, .OBJ_STRING)) {
-        runtimeError("File path must be a string", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "File path must be a string", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
     // Validate alias is a string
     if (alias_value.type != .VAL_OBJ or !isObjType(alias_value, .OBJ_STRING)) {
-        runtimeError("Module alias must be a string", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Module alias must be a string", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2786,7 +3023,7 @@ fn opImportFileAs() InterpretResult {
             const value = entry.value_ptr.*;
 
             module_obj.setMember(name, value) catch {
-                runtimeError("Failed to populate module member '{s}'", .{name});
+                typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Failed to populate module member '{s}'", .{name});
                 return .INTERPRET_RUNTIME_ERROR;
             };
         }
@@ -2799,9 +3036,39 @@ fn opImportFileAs() InterpretResult {
     };
     _ = table_h.tableSetProtected(&vm.globals, alias_str, module_value, true);
     const slot = getGlobalSlot(alias_str);
-    vm.globalValues[slot] = module_value;
+    writeGlobalSlot(slot, module_value);
 
     return .INTERPRET_OK;
+}
+
+fn reportMissingNamedImport(
+    candidate: ?[]const u8,
+    comptime format: []const u8,
+    args: anytype,
+) void {
+    if (execution.active != null) {
+        if (candidate) |name| {
+            var buffer: [1024]u8 = undefined;
+            const message = std.fmt.bufPrint(&buffer, format, args) catch "Import not found.";
+            const suggestion: execution.Suggestion = .{ .message = "Did you mean this public export?", .fix = name };
+            _ = captureRuntimeDiagnosticWithSuggestions(error.ModuleMemberNotFound, "MODULE_MEMBER_NOT_FOUND", message, &.{suggestion});
+            resetStack();
+            return;
+        }
+    }
+    typedRuntimeError(error.ModuleMemberNotFound, "MODULE_MEMBER_NOT_FOUND", format, args);
+}
+
+fn closestFileExport(name: []const u8, globals: std.StringHashMap(Value)) ?[]const u8 {
+    var best = errors.NameMatch.init(name);
+    const entries = vm.publicGlobals.entries orelse return null;
+    for (entries[0..@intCast(vm.publicGlobals.capacity)]) |entry| {
+        const key = entry.key orelse continue;
+        if (entry.deleted) continue;
+        const candidate = zstr(key);
+        if (globals.contains(candidate)) best.consider(candidate);
+    }
+    return best.closest;
 }
 
 fn opFromImportFile() InterpretResult {
@@ -2814,19 +3081,19 @@ fn opFromImportFile() InterpretResult {
     if (path_constant >= frame.closure.function.chunk.constants.count or
         func_constant >= frame.closure.function.chunk.constants.count)
     {
-        runtimeError("Invalid constant index for import", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index for import", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
     const path_value = frame.closure.function.chunk.constants.values[@intCast(path_constant)];
     if (path_value.type != .VAL_OBJ or !isObjType(path_value, .OBJ_STRING)) {
-        runtimeError("File path must be a string", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "File path must be a string", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
     const func_value = frame.closure.function.chunk.constants.values[@intCast(func_constant)];
     if (func_value.type != .VAL_OBJ or !isObjType(func_value, .OBJ_STRING)) {
-        runtimeError("Function name must be a string", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Function name must be a string", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2843,7 +3110,7 @@ fn opFromImportFile() InterpretResult {
             if (!isPublicGlobal(func_str)) {
                 const path_str = @as(*ObjString, @ptrCast(@alignCast(path_value.as.obj)));
                 const file_path = path_str.chars[0..@intCast(path_str.length)];
-                runtimeError("'{s}' is not a public export of '{s}'", .{ func_name, file_path });
+                typedRuntimeError(error.PrivateExport, "PRIVATE_EXPORT", "'{s}' is not a public export of '{s}'", .{ func_name, file_path });
                 return .INTERPRET_RUNTIME_ERROR;
             }
         }
@@ -2852,7 +3119,11 @@ fn opFromImportFile() InterpretResult {
     if (!found) {
         const path_str = @as(*ObjString, @ptrCast(@alignCast(path_value.as.obj)));
         const file_path = path_str.chars[0..@intCast(path_str.length)];
-        runtimeError("'{s}' not found in '{s}'", .{ func_name, file_path });
+        const candidate = if (execution.active != null)
+            if (registry.last_import_globals) |globals| closestFileExport(func_name, globals) else null
+        else
+            null;
+        reportMissingNamedImport(candidate, "'{s}' not found in '{s}'", .{ func_name, file_path });
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2869,7 +3140,7 @@ fn opImportSpecific() InterpretResult {
     if (module_constant >= frame.closure.function.chunk.constants.count or
         func_constant >= frame.closure.function.chunk.constants.count)
     {
-        runtimeError("Invalid constant index for import", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index for import", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2877,7 +3148,7 @@ fn opImportSpecific() InterpretResult {
 
     // Validate module name is a string
     if (module_value.type != .VAL_OBJ or !isObjType(module_value, .OBJ_STRING)) {
-        runtimeError("Module name must be a string", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Module name must be a string", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2889,7 +3160,7 @@ fn opImportSpecific() InterpretResult {
 
     // Validate function name is a string
     if (func_value.type != .VAL_OBJ or !isObjType(func_value, .OBJ_STRING)) {
-        runtimeError("Function name must be a string", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Function name must be a string", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2898,8 +3169,16 @@ fn opImportSpecific() InterpretResult {
     const func_name = func_str.chars[0..@intCast(func_str.length)];
 
     const registry = @import("module_registry.zig");
-    registry.loadSpecificFunction(module_name, func_name) catch {
-        runtimeError("Failed to import '{s}' from '{s}'", .{ func_name, module_name });
+    registry.loadSpecificFunction(module_name, func_name) catch |err| {
+        if (err == error.ModuleMemberNotFound and execution.active != null) {
+            var best = errors.NameMatch.init(func_name);
+            for (@import("stdlib_core.zig").getGlobalRegistry().functions.items) |function| {
+                if (std.mem.eql(u8, function.module, module_name)) best.consider(function.name);
+            }
+            reportMissingNamedImport(best.closest, "Failed to import '{s}' from '{s}' ({s})", .{ func_name, module_name, @errorName(err) });
+        } else {
+            reportModuleLoadFailure(err, "Failed to import '{s}' from '{s}'", .{ func_name, module_name });
+        }
         return .INTERPRET_RUNTIME_ERROR;
     };
 
@@ -2916,7 +3195,7 @@ fn opImportModuleAs() InterpretResult {
     if (name_constant >= frame.closure.function.chunk.constants.count or
         alias_constant >= frame.closure.function.chunk.constants.count)
     {
-        runtimeError("Invalid constant index for module import", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index for module import", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2925,12 +3204,12 @@ fn opImportModuleAs() InterpretResult {
 
     // Validate that both values are object strings
     if (name_value.type != .VAL_OBJ or !isObjType(name_value, .OBJ_STRING)) {
-        runtimeError("Module name must be a string", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Module name must be a string", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
     if (alias_value.type != .VAL_OBJ or !isObjType(alias_value, .OBJ_STRING)) {
-        runtimeError("Module alias must be a string", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Module alias must be a string", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -2939,8 +3218,8 @@ fn opImportModuleAs() InterpretResult {
     const module_name = name_str.chars[0..@intCast(name_str.length)];
 
     const registry = @import("module_registry.zig");
-    registry.loadModule(module_name) catch {
-        runtimeError("Failed to load module '{s}'", .{module_name});
+    registry.loadModule(module_name) catch |err| {
+        reportModuleLoadFailure(err, "Failed to load module '{s}'", .{module_name});
         return .INTERPRET_RUNTIME_ERROR;
     };
 
@@ -2949,7 +3228,7 @@ fn opImportModuleAs() InterpretResult {
 
     // Populate the module with its members (constants and functions)
     registry.populateModuleMembers(module_obj, module_name, null) catch {
-        runtimeError("Failed to populate module '{s}'", .{module_name});
+        typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Failed to populate module '{s}'", .{module_name});
         return .INTERPRET_RUNTIME_ERROR;
     };
 
@@ -2960,7 +3239,7 @@ fn opImportModuleAs() InterpretResult {
     };
     _ = table_h.tableSetProtected(&vm.globals, alias_str, module_value, true);
     const slot = getGlobalSlot(alias_str);
-    vm.globalValues[slot] = module_value;
+    writeGlobalSlot(slot, module_value);
 
     return .INTERPRET_OK;
 }
@@ -2970,12 +3249,12 @@ fn opSymbol() InterpretResult {
     const constant_index = frame.ip[0];
     frame.ip += 1;
     const constant = getConstant(frame, constant_index) orelse {
-        runtimeError("Invalid constant index.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid constant index.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     };
 
     if (constant.type != .VAL_OBJ or !isObjType(constant, .OBJ_STRING)) {
-        runtimeError("Symbol name must be a string.", .{});
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Symbol name must be a string.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
@@ -3089,21 +3368,21 @@ fn opGetMatrixFlat() InterpretResult {
     const target = pop();
 
     if (!target.is_obj() or !object_h.isObjType(target, .OBJ_MATRIX)) {
-        runtimeError("Operand must be a matrix.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operand must be a matrix.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
     if (!index.is_int()) {
-        runtimeError("Matrix flat index must be an integer.", .{});
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Matrix flat index must be an integer.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
     const matrix: *object_h.Matrix = @ptrCast(@alignCast(target.as.obj));
     const idx = index.as_int();
-    const total_elements = @as(i32, @intCast(matrix.rows * matrix.cols));
+    const total_elements = matrix.data.len;
 
     if (idx < 0 or idx >= total_elements) {
-        runtimeError("Matrix flat index out of bounds.", .{});
+        typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Matrix flat index out of bounds.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 

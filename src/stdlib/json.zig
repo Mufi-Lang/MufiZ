@@ -1,3 +1,6 @@
+const execution = @import("../execution.zig");
+const serde = @import("../serde.zig");
+const serde_stdlib = @import("serde.zig");
 const std = @import("std");
 const Value = @import("../value.zig").Value;
 const stdlib_core = @import("../stdlib_core.zig");
@@ -295,6 +298,7 @@ const JsonParser = struct {
 const JsonStringifier = struct {
     buffer: std.ArrayList(u8),
     allocator: std.mem.Allocator,
+    depth: usize = 0,
 
     fn init(allocator: std.mem.Allocator) JsonStringifier {
         return JsonStringifier{
@@ -307,7 +311,11 @@ const JsonStringifier = struct {
         self.buffer.deinit(self.allocator);
     }
 
-    fn stringify(self: *JsonStringifier, value: Value) std.mem.Allocator.Error!void {
+    fn stringify(self: *JsonStringifier, value: Value) serde.SerdeError!void {
+        if (execution.active != null and self.depth >= 100) return error.TooDeep;
+        self.depth += 1;
+        defer self.depth -= 1;
+
         switch (value.type) {
             .VAL_NIL => try self.buffer.appendSlice(self.allocator, "null"),
             .VAL_BOOL => {
@@ -325,6 +333,7 @@ const JsonStringifier = struct {
             },
             .VAL_DOUBLE => {
                 const double_val = value.as_double();
+                if (execution.active != null and !std.math.isFinite(double_val)) return error.UnsupportedType;
                 const double_str = try std.fmt.allocPrint(self.allocator, "{d}", .{double_val});
                 defer self.allocator.free(double_str);
                 try self.buffer.appendSlice(self.allocator, double_str);
@@ -343,7 +352,8 @@ const JsonStringifier = struct {
                     const vector = @as(*FloatVector, @ptrCast(@alignCast(value.as.obj)));
                     try self.stringifyArray(vector);
                 } else {
-                    // For other object types, convert to string representation
+                    if (execution.active != null) return error.UnsupportedType;
+                    // Historically unsupported objects became null.
                     try self.buffer.appendSlice(self.allocator, "null");
                 }
             },
@@ -392,7 +402,7 @@ const JsonStringifier = struct {
         }
     }
 
-    fn stringifyObject(self: *JsonStringifier, hash_table: *ObjHashTable) std.mem.Allocator.Error!void {
+    fn stringifyObject(self: *JsonStringifier, hash_table: *ObjHashTable) serde.SerdeError!void {
         try self.buffer.append(self.allocator, '{');
 
         var first = true;
@@ -416,7 +426,7 @@ const JsonStringifier = struct {
         try self.buffer.append(self.allocator, '}');
     }
 
-    fn stringifyArray(self: *JsonStringifier, vector: *FloatVector) std.mem.Allocator.Error!void {
+    fn stringifyArray(self: *JsonStringifier, vector: *FloatVector) serde.SerdeError!void {
         try self.buffer.append(self.allocator, '[');
 
         for (0..vector.count) |i| {
@@ -424,6 +434,7 @@ const JsonStringifier = struct {
                 try self.buffer.append(self.allocator, ',');
             }
             const val = vector.data[i];
+            if (execution.active != null and !std.math.isFinite(val)) return error.UnsupportedType;
             const val_str = try std.fmt.allocPrint(self.allocator, "{d}", .{val});
             defer self.allocator.free(val_str);
             try self.buffer.appendSlice(self.allocator, val_str);
@@ -439,14 +450,13 @@ fn json_parse_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
     const json_str = args[0].as_zstring();
 
-    var parser = JsonParser.init(json_str);
-    const result = parser.parseValue();
-
-    if (result) |value| {
-        return value;
-    } else {
-        return stdlib_core.stdlib_error("Invalid JSON syntax", .{});
+    if (execution.active != null) {
+        return @import("json_value.zig").parse(json_str, std.heap.page_allocator, 100, .json) catch |err|
+            return serde_stdlib.diagnosticError("json_parse", "json", err);
     }
+
+    var parser = JsonParser.init(json_str);
+    return parser.parseValue() orelse Value.init_nil();
 }
 
 fn json_stringify_impl(argc: i32, args: [*]Value) Value {
@@ -457,16 +467,12 @@ fn json_stringify_impl(argc: i32, args: [*]Value) Value {
     var stringifier = JsonStringifier.init(allocator);
     defer stringifier.deinit();
 
-    stringifier.stringify(value) catch {
-        return stdlib_core.stdlib_error("Failed to stringify value to JSON", .{});
-    };
+    stringifier.stringify(value) catch |err| return serde_stdlib.diagnosticError("json_stringify", "json", err);
 
-    const result_str = stringifier.buffer.toOwnedSlice(allocator) catch {
-        return stdlib_core.stdlib_error("Failed to create JSON string", .{});
-    };
-
+    const result_str = stringifier.buffer.items;
+    if (execution.active != null and !std.unicode.utf8ValidateSlice(result_str))
+        return serde_stdlib.diagnosticError("json_stringify", "json", error.UnsupportedType);
     const str_obj = object_h.copyString(result_str.ptr, result_str.len);
-    allocator.free(result_str);
 
     return Value.init_obj(@ptrCast(str_obj));
 }
@@ -474,6 +480,11 @@ fn json_stringify_impl(argc: i32, args: [*]Value) Value {
 fn json_is_valid_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
     const json_str = args[0].as_zstring();
+
+    if (execution.active != null) {
+        return Value.init_bool(std.json.validate(std.heap.page_allocator, json_str) catch |err|
+            return serde_stdlib.diagnosticError("json_is_valid", "json", err));
+    }
 
     var parser = JsonParser.init(json_str);
     const result = parser.parseValue();
@@ -499,7 +510,7 @@ fn json_get_impl(argc: i32, args: [*]Value) Value {
     const key = args[1].as_zstring();
 
     if (!json_value.is_obj_type(.OBJ_HASH_TABLE)) {
-        return stdlib_core.stdlib_error("json_get() requires a JSON object as first argument", .{});
+        return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "json_get() requires a JSON object as first argument.", .{});
     }
 
     const hash_table = @as(*ObjHashTable, @ptrCast(@alignCast(json_value.as.obj)));
@@ -516,12 +527,13 @@ fn json_set_impl(argc: i32, args: [*]Value) Value {
     const value = args[2];
 
     if (!json_value.is_obj_type(.OBJ_HASH_TABLE)) {
-        return stdlib_core.stdlib_error("json_set() requires a JSON object as first argument", .{});
+        return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "json_set() requires a JSON object as first argument.", .{});
     }
 
     const hash_table = @as(*ObjHashTable, @ptrCast(@alignCast(json_value.as.obj)));
     const key_str = object_h.copyString(key.ptr, key.len);
-    _ = hash_table.put(key_str, value);
+    if (!hash_table.put(key_str, value) and execution.active != null and hash_table.get(key_str) == null)
+        return stdlib_core.diagnosticError(error.OutOfMemory, "OUT_OF_MEMORY", "json_set() could not add the key.", .{});
 
     return json_value; // Return modified object
 }

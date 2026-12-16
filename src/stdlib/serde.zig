@@ -16,6 +16,7 @@
 /// - serde_detect_format(data) -> string
 /// - serde_validate(data, format) -> boolean
 const std = @import("std");
+const execution = @import("../execution.zig");
 const Value = @import("../value.zig").Value;
 const stdlib_core = @import("../stdlib_core.zig");
 const DefineFunction = stdlib_core.DefineFunction;
@@ -30,38 +31,33 @@ const serde_json = @import("serde_json.zig");
 const serde_toml = @import("serde_toml.zig");
 const serde_yaml = @import("serde_yaml.zig");
 
-// Initialize all serde formats
-fn initSerde() void {
-    const allocator = mem_utils.getAllocator();
-
-    // Register all supported formats
-    serde_json.registerJsonFormat(allocator) catch |err| {
-        std.log.warn("Failed to register JSON format: {}", .{err});
-    };
-
-    serde_toml.registerTomlFormat(allocator) catch |err| {
-        std.log.warn("Failed to register TOML format: {}", .{err});
-    };
-
-    serde_yaml.registerYamlFormat(allocator) catch |err| {
-        std.log.warn("Failed to register YAML format: {}", .{err});
-    };
+fn ensureFormats() !void {
+    const allocator = std.heap.page_allocator;
+    const registry = serde.getGlobalRegistry(allocator);
+    if (registry.getByName("json") == null) try serde_json.registerJsonFormat(allocator);
+    if (registry.getByName("toml") == null) try serde_toml.registerTomlFormat(allocator);
+    if (registry.getByName("yaml") == null) try serde_yaml.registerYamlFormat(allocator);
 }
 
-// Call init on module load
-const _ = struct {
-    comptime {
-        initSerde();
-    }
-}{};
+fn registryError() Value {
+    return stdlib_core.diagnosticError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not initialize the serialization formats.", .{});
+}
 
-/// Convert MufiZ stdlib error to Value
-fn stdlib_error(comptime format: []const u8, args: anytype) Value {
-    _ = format;
-    _ = args;
-    // For now, just return nil on error
-    // In the future, this could create an error object
-    return Value.init_nil();
+pub fn diagnosticError(operation: []const u8, format: []const u8, err: serde.SerdeError) Value {
+    const failure: execution.InterpretError, const code: []const u8, const reason: []const u8 = switch (err) {
+        error.OutOfMemory => .{ error.OutOfMemory, "OUT_OF_MEMORY", "allocation failed" },
+        error.TooDeep => .{ error.SerializationLimitExceeded, "SERIALIZATION_LIMIT_EXCEEDED", "nesting limit exceeded" },
+        error.CircularReference => .{ error.SerializationLimitExceeded, "SERIALIZATION_LIMIT_EXCEEDED", "circular reference" },
+        error.UnsupportedType, error.InvalidKey => .{ error.UnsupportedSerializationValue, "UNSUPPORTED_SERIALIZATION_VALUE", "the format cannot represent this value" },
+        error.NotSupported => .{ error.UnsupportedSerializationFormat, "UNSUPPORTED_SERIALIZATION_FORMAT", "unknown format or unsupported operation" },
+        error.NumberOutOfRange => .{ error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "number outside the supported range" },
+        error.InvalidOption => .{ error.InvalidArgument, "INVALID_ARGUMENT", "invalid format option" },
+        else => if (std.mem.eql(u8, format, "json"))
+            .{ error.InvalidJson, "INVALID_JSON", "invalid JSON syntax" }
+        else
+            .{ error.InvalidSerializedData, "INVALID_SERIALIZED_DATA", "invalid data for this format" },
+    };
+    return stdlib_core.diagnosticError(failure, code, "{s}() failed for {s}: {s}.", .{ operation, format, reason });
 }
 
 /// Get format string from Value
@@ -73,7 +69,7 @@ fn getFormatString(value: Value) ?[]const u8 {
 
 /// Get options from hash table Value
 fn getSerializeOptions(options_value: ?Value) serde.SerializeOptions {
-    var options = serde.SerializeOptions{};
+    var options = serde.SerializeOptions{ .strict_json = execution.active != null };
 
     if (options_value) |opts| {
         if (opts.is_obj() and opts.is_obj_type(.OBJ_HASH_TABLE)) {
@@ -132,7 +128,7 @@ fn getSerializeOptions(options_value: ?Value) serde.SerializeOptions {
 
 /// Get deserialize options from hash table Value
 fn getDeserializeOptions(options_value: ?Value) serde.DeserializeOptions {
-    var options = serde.DeserializeOptions{};
+    var options = serde.DeserializeOptions{ .strict_json = execution.active != null };
 
     if (options_value) |opts| {
         if (opts.is_obj() and opts.is_obj_type(.OBJ_HASH_TABLE)) {
@@ -183,7 +179,7 @@ fn getDeserializeOptions(options_value: ?Value) serde.DeserializeOptions {
 
 fn serde_serialize_impl(argc: i32, args: [*]Value) Value {
     if (argc < 2 or argc > 3) {
-        return stdlib_error("serde_serialize() expects 2-3 arguments, got {d}", .{argc});
+        return stdlib_core.diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "serde_serialize() expects 2-3 arguments, got {d}", .{argc});
     }
 
     const value = args[0];
@@ -191,15 +187,15 @@ fn serde_serialize_impl(argc: i32, args: [*]Value) Value {
     const options_value = if (argc >= 3) args[2] else null;
 
     const format_str = getFormatString(format_value) orelse {
-        return stdlib_error("serde_serialize() format must be a string", .{});
+        return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "serde_serialize() format must be a string", .{});
     };
 
     const options = getSerializeOptions(options_value);
     const allocator = mem_utils.getAllocator();
 
-    const result = serde.serialize(value, format_str, options, allocator) catch {
-        return stdlib_error("serde_serialize() failed", .{});
-    };
+    ensureFormats() catch return registryError();
+    const result = serde.serialize(value, format_str, options, allocator) catch |err|
+        return diagnosticError("serde_serialize", format_str, err);
 
     // Convert result to MufiZ string
     const str_obj = object_h.copyString(result.ptr, result.len);
@@ -209,7 +205,7 @@ fn serde_serialize_impl(argc: i32, args: [*]Value) Value {
 
 fn serde_deserialize_impl(argc: i32, args: [*]Value) Value {
     if (argc < 2 or argc > 3) {
-        return stdlib_error("serde_deserialize() expects 2-3 arguments, got {d}", .{argc});
+        return stdlib_core.diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "serde_deserialize() expects 2-3 arguments, got {d}", .{argc});
     }
 
     const data_value = args[0];
@@ -217,36 +213,34 @@ fn serde_deserialize_impl(argc: i32, args: [*]Value) Value {
     const options_value = if (argc >= 3) args[2] else null;
 
     if (!data_value.is_string()) {
-        return stdlib_error("serde_deserialize() data must be a string", .{});
+        return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "serde_deserialize() data must be a string", .{});
     }
 
     const format_str = getFormatString(format_value) orelse {
-        return stdlib_error("serde_deserialize() format must be a string", .{});
+        return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "serde_deserialize() format must be a string", .{});
     };
 
     const data_str = data_value.as_string().chars;
     const options = getDeserializeOptions(options_value);
     const allocator = mem_utils.getAllocator();
 
-    return serde.deserialize(data_str, format_str, options, allocator) catch {
-        return stdlib_error("serde_deserialize() failed", .{});
-    };
+    ensureFormats() catch return registryError();
+    return serde.deserialize(data_str, format_str, options, allocator) catch |err|
+        return diagnosticError("serde_deserialize", format_str, err);
 }
 
 fn serde_to_json_impl(argc: i32, args: [*]Value) Value {
     if (argc < 1 or argc > 2) {
-        return stdlib_error("serde_to_json() expects 1-2 arguments, got {d}", .{argc});
+        return stdlib_core.diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "serde_to_json() expects 1-2 arguments, got {d}", .{argc});
     }
 
     const value = args[0];
     const pretty = if (argc >= 2 and args[1].is_bool()) args[1].as.boolean else false;
 
-    const options = serde.SerializeOptions{ .pretty = pretty };
+    const options = serde.SerializeOptions{ .pretty = pretty, .strict_json = execution.active != null };
     const allocator = mem_utils.getAllocator();
 
-    const result = serde_json.serializeJson(value, options, allocator) catch {
-        return stdlib_error("serde_to_json() failed", .{});
-    };
+    const result = serde_json.serializeJson(value, options, allocator) catch |err| return diagnosticError("serde_to_json", "json", err);
 
     const str_obj = object_h.copyString(result.ptr, result.len);
     allocator.free(result);
@@ -255,35 +249,31 @@ fn serde_to_json_impl(argc: i32, args: [*]Value) Value {
 
 fn serde_from_json_impl(argc: i32, args: [*]Value) Value {
     if (argc != 1) {
-        return stdlib_error("serde_from_json() expects 1 argument, got {d}", .{argc});
+        return stdlib_core.diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "serde_from_json() expects 1 argument, got {d}", .{argc});
     }
 
     const data_value = args[0];
     if (!data_value.is_string()) {
-        return stdlib_error("serde_from_json() data must be a string", .{});
+        return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "serde_from_json() data must be a string", .{});
     }
 
     const data_str = data_value.as_string().chars;
-    const options = serde.DeserializeOptions{};
+    const options = serde.DeserializeOptions{ .strict_json = execution.active != null };
     const allocator = mem_utils.getAllocator();
 
-    return serde_json.deserializeJson(data_str, options, allocator) catch {
-        return stdlib_error("serde_from_json() failed", .{});
-    };
+    return serde_json.deserializeJson(data_str, options, allocator) catch |err| return diagnosticError("serde_from_json", "json", err);
 }
 
 fn serde_to_toml_impl(argc: i32, args: [*]Value) Value {
     if (argc != 1) {
-        return stdlib_error("serde_to_toml() expects 1 argument, got {d}", .{argc});
+        return stdlib_core.diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "serde_to_toml() expects 1 argument, got {d}", .{argc});
     }
 
     const value = args[0];
     const options = serde.SerializeOptions{};
     const allocator = mem_utils.getAllocator();
 
-    const result = serde_toml.serializeToml(value, options, allocator) catch {
-        return stdlib_error("serde_to_toml() failed", .{});
-    };
+    const result = serde_toml.serializeToml(value, options, allocator) catch |err| return diagnosticError("serde_to_toml", "toml", err);
 
     const str_obj = object_h.copyString(result.ptr, result.len);
     allocator.free(result);
@@ -292,37 +282,33 @@ fn serde_to_toml_impl(argc: i32, args: [*]Value) Value {
 
 fn serde_from_toml_impl(argc: i32, args: [*]Value) Value {
     if (argc != 1) {
-        return stdlib_error("serde_from_toml() expects 1 argument, got {d}", .{argc});
+        return stdlib_core.diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "serde_from_toml() expects 1 argument, got {d}", .{argc});
     }
 
     const data_value = args[0];
     if (!data_value.is_string()) {
-        return stdlib_error("serde_from_toml() data must be a string", .{});
+        return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "serde_from_toml() data must be a string", .{});
     }
 
     const data_str = data_value.as_string().chars;
-    const options = serde.DeserializeOptions{};
+    const options = serde.DeserializeOptions{ .strict_json = execution.active != null };
     const allocator = mem_utils.getAllocator();
 
-    return serde_toml.deserializeToml(data_str, options, allocator) catch {
-        return stdlib_error("serde_from_toml() failed", .{});
-    };
+    return serde_toml.deserializeToml(data_str, options, allocator) catch |err| return diagnosticError("serde_from_toml", "toml", err);
 }
 
 fn serde_to_yaml_impl(argc: i32, args: [*]Value) Value {
     if (argc < 1 or argc > 2) {
-        return stdlib_error("serde_to_yaml() expects 1-2 arguments, got {d}", .{argc});
+        return stdlib_core.diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "serde_to_yaml() expects 1-2 arguments, got {d}", .{argc});
     }
 
     const value = args[0];
     const pretty = if (argc >= 2 and args[1].is_bool()) args[1].as.boolean else true;
 
-    const options = serde.SerializeOptions{ .pretty = pretty };
+    const options = serde.SerializeOptions{ .pretty = pretty, .strict_json = execution.active != null };
     const allocator = mem_utils.getAllocator();
 
-    const result = serde_yaml.serializeYaml(value, options, allocator) catch {
-        return stdlib_error("serde_to_yaml() failed", .{});
-    };
+    const result = serde_yaml.serializeYaml(value, options, allocator) catch |err| return diagnosticError("serde_to_yaml", "yaml", err);
 
     const str_obj = object_h.copyString(result.ptr, result.len);
     allocator.free(result);
@@ -331,35 +317,34 @@ fn serde_to_yaml_impl(argc: i32, args: [*]Value) Value {
 
 fn serde_from_yaml_impl(argc: i32, args: [*]Value) Value {
     if (argc != 1) {
-        return stdlib_error("serde_from_yaml() expects 1 argument, got {d}", .{argc});
+        return stdlib_core.diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "serde_from_yaml() expects 1 argument, got {d}", .{argc});
     }
 
     const data_value = args[0];
     if (!data_value.is_string()) {
-        return stdlib_error("serde_from_yaml() data must be a string", .{});
+        return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "serde_from_yaml() data must be a string", .{});
     }
 
     const data_str = data_value.as_string().chars;
-    const options = serde.DeserializeOptions{};
+    const options = serde.DeserializeOptions{ .strict_json = execution.active != null };
     const allocator = mem_utils.getAllocator();
 
-    return serde_yaml.deserializeYaml(data_str, options, allocator) catch {
-        return stdlib_error("serde_from_yaml() failed", .{});
-    };
+    return serde_yaml.deserializeYaml(data_str, options, allocator) catch |err| return diagnosticError("serde_from_yaml", "yaml", err);
 }
 
 fn serde_detect_format_impl(argc: i32, args: [*]Value) Value {
     if (argc != 1) {
-        return stdlib_error("serde_detect_format() expects 1 argument, got {d}", .{argc});
+        return stdlib_core.diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "serde_detect_format() expects 1 argument, got {d}", .{argc});
     }
 
     const data_value = args[0];
     if (!data_value.is_string()) {
-        return stdlib_error("serde_detect_format() data must be a string", .{});
+        return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "serde_detect_format() data must be a string", .{});
     }
 
     const data_str = data_value.as_string().chars;
     const allocator = mem_utils.getAllocator();
+    ensureFormats() catch return registryError();
     const registry = serde.getGlobalRegistry(allocator);
 
     if (registry.detectFormat(data_str)) |format_entry| {
@@ -374,31 +359,34 @@ fn serde_detect_format_impl(argc: i32, args: [*]Value) Value {
 
 fn serde_validate_impl(argc: i32, args: [*]Value) Value {
     if (argc != 2) {
-        return stdlib_error("serde_validate() expects 2 arguments, got {d}", .{argc});
+        return stdlib_core.diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "serde_validate() expects 2 arguments, got {d}", .{argc});
     }
 
     const data_value = args[0];
     const format_value = args[1];
 
     if (!data_value.is_string()) {
-        return stdlib_error("serde_validate() data must be a string", .{});
+        return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "serde_validate() data must be a string", .{});
     }
 
     const format_str = getFormatString(format_value) orelse {
-        return stdlib_error("serde_validate() format must be a string", .{});
+        return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "serde_validate() format must be a string", .{});
     };
 
     const data_str = data_value.as_string().chars;
-    const options = serde.DeserializeOptions{};
+    const options = serde.DeserializeOptions{ .strict_json = execution.active != null };
     const allocator = mem_utils.getAllocator();
 
-    // Try to deserialize - if it succeeds, the format is valid
-    const result = serde.deserialize(data_str, format_str, options, allocator);
-    if (result) |_| {
-        return Value.init_bool(true);
-    } else |_| {
-        return Value.init_bool(false);
+    ensureFormats() catch return registryError();
+    if (execution.active != null and std.mem.eql(u8, format_str, "json")) {
+        return Value.init_bool(std.json.validate(allocator, data_str) catch |err|
+            return diagnosticError("serde_validate", "json", err));
     }
+    _ = serde.deserialize(data_str, format_str, options, allocator) catch |err| {
+        if (err == error.OutOfMemory) return diagnosticError("serde_validate", format_str, err);
+        return Value.init_bool(false);
+    };
+    return Value.init_bool(true);
 }
 
 // Exported MufiZ stdlib functions

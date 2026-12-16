@@ -310,8 +310,11 @@ pub const Tensor = struct {
             if (self.shape[i] != other.shape[i]) return null;
         }
 
-        const result = Tensor.init(self.shape);
         const total = self.size();
+        for (other.data[0..total]) |divisor| {
+            if (divisor == 0) return null;
+        }
+        const result = Tensor.init(self.shape);
         
         // SIMD-accelerated division for large tensors
         const simd_width = 4;
@@ -325,7 +328,6 @@ pub const Tensor = struct {
         
         // Handle remaining elements
         while (i < total) : (i += 1) {
-            if (other.data[i] == 0) return null; // Division by zero
             result.data[i] = self.data[i] / other.data[i];
         }
         return result;

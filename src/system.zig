@@ -6,6 +6,7 @@ const mem_utils = @import("mem_utils.zig");
 const SimpleLineEditor = @import("simple_line.zig").SimpleLineEditor;
 const syntax = @import("syntax_min.zig");
 const vm_h = @import("vm.zig");
+const execution = @import("execution.zig");
 
 pub var global_io: std.Io = undefined;
 
@@ -50,9 +51,6 @@ fn processSpecialCommand(command: []const u8) bool {
         version();
         std.debug.print("\n", .{});
         return true;
-    } else if (std.mem.eql(u8, cmd, "exit") or std.mem.eql(u8, cmd, "quit") or std.mem.eql(u8, cmd, "bye")) {
-        std.debug.print("\n👋 Thanks for using MufiZ!\n", .{});
-        std.process.exit(0);
     } else if (std.mem.eql(u8, cmd, "clear") or std.mem.eql(u8, cmd, "cls")) {
         // Clear screen using ANSI escape codes
         std.debug.print("\x1B[2J\x1B[H", .{});
@@ -105,14 +103,10 @@ pub fn repl() !void {
 
     // Set VM to REPL mode for better user experience
     vm_h.setReplMode(true);
+    defer vm_h.setReplMode(false);
 
     // Initialize our line editor with history support
-    var line_editor = SimpleLineEditor.init(allocator, 2048) catch |err| {
-        std.debug.print("Failed to initialize line editor: {}\n", .{err});
-        std.debug.print("Falling back to simple input mode...\n", .{});
-        try replSimple();
-        return;
-    };
+    var line_editor = try SimpleLineEditor.init(allocator, 2048);
     defer line_editor.deinit();
 
     // Display welcome message and version
@@ -125,24 +119,21 @@ pub fn repl() !void {
     var statement_buffer = std.ArrayList(u8).initCapacity(allocator, 0) catch unreachable;
     defer statement_buffer.deinit(allocator);
 
-    // Accumulate all source code for proper variable persistence
-    var accumulated_source = std.ArrayList(u8).initCapacity(allocator, 0) catch unreachable;
-    defer accumulated_source.deinit(allocator);
+    var context = execution.ExecutionContext.init(std.heap.page_allocator);
+    defer context.deinit();
+    var evaluation: usize = 0;
 
     while (true) {
         // Determine the prompt based on whether we're in a multi-line statement
         const prompt = if (statement_buffer.items.len == 0) "(mufi) » " else "   │ ";
 
-        // Try to read a line, fall back to simple mode if it fails
-        const input = line_editor.readLine(prompt) catch |err| blk: {
-            std.debug.print("Input error: {}. Trying simple mode...\n", .{err});
-            const simple_input = line_editor.readLineSimple(prompt) catch |simple_err| {
-                std.debug.print("Failed to read input: {}\n", .{simple_err});
-                continue;
-            };
-            break :blk simple_input;
+        const input = line_editor.readLine(prompt) catch |err| {
+            if (err != error.LineTooLong) return err;
+            std.debug.print("Input line is too long.\n", .{});
+            statement_buffer.clearRetainingCapacity();
+            continue;
         } orelse {
-            std.debug.print("\n👋 Goodbye!\n", .{});
+            try executeStatement(&statement_buffer, &line_editor, &context, &evaluation);
             return;
         };
 
@@ -156,13 +147,16 @@ pub fn repl() !void {
             } else {
                 // Empty line in multi-line mode might indicate completion
                 if (isStatementComplete(statement_buffer.items)) {
-                    try executeStatement(&statement_buffer, &line_editor, allocator, &accumulated_source);
+                    try executeStatement(&statement_buffer, &line_editor, &context, &evaluation);
                     continue;
                 }
             }
         }
 
-        // If we're starting fresh, check for special commands
+        // Let the session unwind normally on exit.
+        if (statement_buffer.items.len == 0 and
+            (mem.eql(u8, trimmed_input, "exit") or mem.eql(u8, trimmed_input, "quit") or mem.eql(u8, trimmed_input, "bye"))) return;
+
         if (statement_buffer.items.len == 0 and processSpecialCommand(trimmed_input)) {
             continue;
         }
@@ -171,11 +165,11 @@ pub fn repl() !void {
         if (statement_buffer.items.len > 0) {
             try statement_buffer.append(allocator, '\n'); // Add newline between lines for proper multi-line
         }
-        try statement_buffer.appendSlice(allocator, trimmed_input);
+        try statement_buffer.appendSlice(allocator, input);
 
         // Check if the statement is complete
         if (isStatementComplete(statement_buffer.items)) {
-            try executeStatement(&statement_buffer, &line_editor, allocator, &accumulated_source);
+            try executeStatement(&statement_buffer, &line_editor, &context, &evaluation);
         }
         // If statement is not complete, continue reading more lines
     }
@@ -192,7 +186,6 @@ pub const InterpreterError = error{
 pub const Runner = struct {
     main: ?[:0]u8 = null,
     main_path: []const u8 = "script",
-    link: ?[:0]u8 = null,
     allocator: std.mem.Allocator,
 
     const max_bytes: usize = @intCast(std.math.maxInt(u16));
@@ -206,10 +199,6 @@ pub const Runner = struct {
         if (self.main) |source| {
             self.allocator.free(source);
             self.main = null;
-        }
-        if (self.link) |l| {
-            self.allocator.free(l);
-            self.link = null;
         }
     }
 
@@ -230,85 +219,28 @@ pub const Runner = struct {
         self.main_path = main;
     }
 
-    pub fn setLink(self: *Self, link: []u8) !void {
-        const source = try self.read_file(link);
-        if (self.link) |previous| self.allocator.free(previous);
-        self.link = source;
-    }
-
     pub fn runFile(self: Self) !void {
-        // Set the source file path for error reporting
         vm_h.setSourceFile(self.main_path);
-
-        const main: [:0]const u8 = self.main orelse "";
-        if (self.link) |link| {
-            const source = try self.allocator.allocSentinel(u8, link.len + main.len, 0);
-            defer self.allocator.free(source);
-            @memcpy(source[0..link.len], link);
-            @memcpy(source[link.len..], main);
-            try run(source);
-        } else {
-            try run(main);
-        }
+        try run(self.main orelse "");
     }
+
+    pub fn runFileWithContext(self: Self, context: *@import("execution.zig").ExecutionContext) !void {
+        try @import("lib.zig").interpretWithContext(context, .{ .path = self.main_path, .bytes = self.main orelse "" });
+    }
+
 };
 
-// Helper function to execute a complete statement
-fn executeStatement(statement_buffer: *std.ArrayList(u8), line_editor: *SimpleLineEditor, allocator: std.mem.Allocator, accumulated_source: *std.ArrayList(u8)) !void {
-    if (statement_buffer.items.len == 0) return;
-
-    // Add newline separator if there's already accumulated code
-    if (accumulated_source.items.len > 0) {
-        try accumulated_source.append(allocator, '\n');
-    }
-
-    // Append the current statement to accumulated source
-    try accumulated_source.appendSlice(allocator, statement_buffer.items);
-
-    const source = try allocator.dupeSentinel(u8, accumulated_source.items, 0);
-    defer allocator.free(source);
-
-    const result = vm_h.interpret(source.ptr);
-
-    // Provide feedback based on result
-    switch (result) {
-        .INTERPRET_OK, .INTERPRET_FINISHED => {
-            // Success - no additional message needed
-        },
-        .INTERPRET_COMPILE_ERROR => {
-            std.debug.print("💥 Compilation error - check your syntax\n", .{});
-            // Remove the failed statement from accumulated source
-            for (0..statement_buffer.items.len) |_| {
-                if (accumulated_source.items.len > 0) {
-                    accumulated_source.shrinkRetainingCapacity(accumulated_source.items.len - 1);
-                }
-            }
-            if (accumulated_source.items.len > 0) {
-                accumulated_source.shrinkRetainingCapacity(accumulated_source.items.len - 1); // Remove separator newline too
-            }
-        },
-        .INTERPRET_RUNTIME_ERROR => {
-            std.debug.print("🚨 Runtime error - check your logic\n", .{});
-        },
-    }
-
-    // Add to history after execution (even if there was an error)
-    try line_editor.addHistory(statement_buffer.items);
-
-    // Clear the statement buffer for the next statement
-    statement_buffer.clearRetainingCapacity();
-}
-
-// Simple fallback REPL for when the advanced line editor fails
-fn replSimple() !void {
-    // Ensure VM is in REPL mode
-    vm_h.setReplMode(true);
-
-    std.debug.print("\n🔧 REPL Mode (not yet ported to Zig 0.16)\n", .{});
-    std.debug.print("═══════════════════════════════════════════\n", .{});
-    version();
-    std.debug.print("REPL functionality requires updating the Io API\n", .{});
-    std.debug.print("Please use the compile command instead\n\n", .{});
+fn executeStatement(buffer: *std.ArrayList(u8), editor: *SimpleLineEditor, context: *execution.ExecutionContext, evaluation: *usize) !void {
+    if (buffer.items.len == 0) return;
+    evaluation.* += 1;
+    var path_buffer: [32]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buffer, "<repl:{d}>", .{evaluation.*});
+    @import("lib.zig").interpretWithContext(context, .{ .path = path, .bytes = buffer.items }) catch |err| {
+        var stderr = std.Io.File.stderr().writerStreaming(global_io, &.{});
+        try execution.writeText(&stderr.interface, context, err, .{ .path = path, .bytes = buffer.items }, global_io);
+    };
+    try editor.addHistory(buffer.items);
+    buffer.clearRetainingCapacity();
 }
 
 pub fn format(file_path: []const u8) !void {

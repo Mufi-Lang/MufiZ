@@ -11,6 +11,7 @@ const mufiz = @import("lib.zig");
 const pm = @import("pm.zig");
 const system = @import("system.zig");
 const output = @import("output.zig");
+const execution = @import("execution.zig");
 
 // Interpreter exit codes (re-exported from library)
 pub const OK: u8 = mufiz.OK;
@@ -25,7 +26,7 @@ pub fn getGlobalAllocator() std.mem.Allocator {
 
 /// Main entry point for the MufiZ interpreter
 /// Initializes all subsystems and handles command-line arguments
-pub fn main(init: std.process.Init) !void {
+pub fn main(init: std.process.Init) !u8 {
     const gpa_allocator = init.gpa;
     mufiz.system.global_io = init.io;
 
@@ -47,7 +48,7 @@ pub fn main(init: std.process.Init) !void {
         std.mem.eql(u8, args_list.items[2], "docs"))
     {
         try pm.docs(gpa_allocator);
-        return;
+        return 0;
     }
 
     // Initialize the MufiZ library with leak detection and safety checks
@@ -60,6 +61,9 @@ pub fn main(init: std.process.Init) !void {
 
     var args = try cli_parser.parseArgs(gpa_allocator, args_list.items);
     defer args.deinit();
+
+    if (args.diagnostics_json or (!features.sandbox and !args.help and !args.version and !args.legacy and args.run != null))
+        return runScript(args, init.io, gpa_allocator);
 
     const log = if (args.output_file) |path|
         try std.Io.Dir.cwd().createFile(init.io, path, .{})
@@ -74,6 +78,47 @@ pub fn main(init: std.process.Init) !void {
 
     try run(args, gpa_allocator);
     if (output.write_failed) return error.OutputWriteFailed;
+    return 0;
+}
+
+fn runScript(args: cli_parser.Args, io: std.Io, allocator: std.mem.Allocator) !u8 {
+    var context = execution.ExecutionContext.init(allocator);
+    defer context.deinit();
+    var runner = system.Runner.init(allocator);
+    defer runner.deinit();
+
+    const failure: ?anyerror = if (evaluateScript(args, io, &runner, &context)) |_| null else |err| err;
+    var stderr = std.Io.File.stderr().writerStreaming(io, &.{});
+    if (args.diagnostics_json)
+        try execution.writeJson(&stderr.interface, &context, failure)
+    else if (failure) |err|
+        try execution.writeText(&stderr.interface, &context, err, if (runner.main) |bytes| .{ .path = runner.main_path, .bytes = bytes } else null, io);
+    return if (failure == null) 0 else 1;
+}
+
+fn evaluateScript(args: cli_parser.Args, io: std.Io, runner: *system.Runner, context: *execution.ExecutionContext) !void {
+    if (args.legacy) return error.IncompatibleOptions;
+    if (features.sandbox or args.help or args.version) return error.ExpectedScriptRun;
+    const path = args.run orelse return error.ExpectedScriptRun;
+    try runner.setMain(@constCast(path));
+    if (args.full_stdlib) {
+        try mufiz.stdlib.initializeStdlib();
+        mufiz.stdlib.registerWithVM();
+    }
+
+    const log = if (args.output_file) |destination|
+        try std.Io.Dir.cwd().createFile(io, destination, .{})
+    else
+        null;
+    defer if (log) |file| file.close(io);
+    var destination = (log orelse std.Io.File.stdout()).writerStreaming(io, &.{});
+    output.writer = &destination.interface;
+    output.write_failed = false;
+    defer output.writer = null;
+
+    const result = runner.runFileWithContext(context);
+    if (output.write_failed) return error.OutputWriteFailed;
+    try result;
 }
 
 fn run(args: cli_parser.Args, allocator: std.mem.Allocator) !void {
@@ -96,13 +141,10 @@ fn run(args: cli_parser.Args, allocator: std.mem.Allocator) !void {
             return;
         } else if (args.version) {
             mufiz.printVersion();
-        } else if (args.run) |s| {
-            var runner = mufiz.system.Runner.init(allocator);
+        } else if (args.run) |path| {
+            var runner = system.Runner.init(allocator);
             defer runner.deinit();
-            try runner.setMain(@constCast(s));
-            if (args.link) |l| {
-                try runner.setLink(@constCast(l));
-            }
+            try runner.setMain(@constCast(path));
             try runner.runFile();
         } else if (args.fmt) |s| {
             try mufiz.system.format(s);
