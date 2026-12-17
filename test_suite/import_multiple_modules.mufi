@@ -10,11 +10,11 @@ println(x);
 
 // Use collections
 var list = linked_list();
-push(list, 1);
-push(list, 2);
-push(list, 3);
+list.push(1);
+list.push(2);
+list.push(3);
 print("List length: ");
-println(len(list));
+println(list.len());
 
 // Use matrix functions
 var m = eye(3);

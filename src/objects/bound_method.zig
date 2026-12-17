@@ -9,5 +9,5 @@ const ObjClosure = @import("closure.zig").ObjClosure;
 pub const ObjBoundMethod = struct {
     obj: Obj,
     receiver: Value,
-    method: *ObjClosure,
+    method: union(enum) { closure: *ObjClosure, native: @import("native.zig").NativeFn },
 };

@@ -1,9 +1,9 @@
 var table = hash_table();
 
-put(table, "key1", "value1");
-put(table, "key2", "value2");
+table.put("key1", "value1");
+table.put("key2", "value2");
 
-assert(get(table, "key1"),"value1");
+assert(table.get("key1"),"value1");
 
 var r = remove(table, "key1");
 

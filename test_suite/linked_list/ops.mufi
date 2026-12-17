@@ -1,10 +1,10 @@
 var ll = linked_list();
 
-push_front(ll, 5);
-assert(5, nth(ll, 0));
+ll.push_front(5);
+assert(5, ll.nth(0));
 
-push(ll, 2);
-assert(2, nth(ll, 1));
+ll.push(2);
+assert(2, ll.nth(1));
 
-assert(5, pop_front(ll));
-assert(2, pop(ll));
+assert(5, ll.pop_front());
+assert(2, ll.pop());

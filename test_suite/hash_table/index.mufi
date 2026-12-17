@@ -54,7 +54,7 @@ var shorthand = #{name: "Alice", age: 25};
 print("Shorthand name: " + shorthand["name"]);
 
 // Get length of hash table using built-in functions
-print("Person keys length: " + len(person));
+print("Person keys length: " + person.len());
 
 // Test error cases (these should print error messages)
 // print("Non-existent key: " + person["invalid_key"]); // Should return nil

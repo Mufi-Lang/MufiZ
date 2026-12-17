@@ -2061,3 +2061,29 @@ pub const moving_average = DefineFunction(
     },
     moving_average_impl,
 );
+
+/// Native method dispatch uses the same validated wrappers as free functions.
+pub fn method(receiver: Value, name: []const u8) object_h.NativeFn {
+    const common = .{ len, get, set, clear, is_empty };
+    if (receiver.is_obj_type(.OBJ_HASH_TABLE)) {
+        return findMethod(name, common ++ .{ put, contains, pairs });
+    }
+    if (receiver.is_obj_type(.OBJ_LINKED_LIST)) {
+        return findMethod(name, common ++ .{ push, pop, push_front, pop_front, contains, nth, insert, remove, search, sort, reverse });
+    }
+    if (receiver.is_fvec()) {
+        return findMethod(name, common ++ .{ push, pop, push_front, pop_front, nth, insert, remove, search, sort, reverse, slice, splice });
+    }
+    return null;
+}
+
+fn findMethod(name: []const u8, comptime methods: anytype) object_h.NativeFn {
+    inline for (methods) |wrapper| {
+        if (std.mem.eql(u8, name, wrapper.function_meta.name)) return &wrapper.call;
+    }
+    return null;
+}
+
+pub fn supportsMethods(receiver: Value) bool {
+    return receiver.is_obj_type(.OBJ_HASH_TABLE) or receiver.is_obj_type(.OBJ_LINKED_LIST) or receiver.is_fvec();
+}

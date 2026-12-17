@@ -72,33 +72,33 @@ fun test4_nested_pairs() {
 fun test5_pairs_with_hash() {
     print("\n[Test 5] Pairs with hash tables");
     var ht = hash_table();
-    put(ht, "name", "Alice");
-    put(ht, "age", 30);
-    put(ht, "city", "NYC");
+    ht.put("name", "Alice");
+    ht.put("age", 30);
+    ht.put("city", "NYC");
 
-    var ht_pairs = pairs(ht);
+    var ht_pairs = ht.pairs();
     print("Hash table as pairs: ");
     print(ht_pairs);
     print("Number of pairs: ");
-    print(len(ht_pairs));
+    print(ht_pairs.len());
 }
 
 fun test6_pairs_in_collections() {
     print("\n[Test 6] Pairs in collections");
     var pair_list = linked_list();
-    push(pair_list, "first" => 1);
-    push(pair_list, "second" => 2);
-    push(pair_list, "third" => 3);
+    pair_list.push("first" => 1);
+    pair_list.push("second" => 2);
+    pair_list.push("third" => 3);
 
     print("List of pairs: ");
     print(pair_list);
     print("Length: ");
-    print(len(pair_list));
+    print(pair_list.len());
 
     print("Iterating through pairs:");
     var i = 0;
-    while (i < len(pair_list)) {
-        var curr = nth(pair_list, i);
+    while (i < pair_list.len()) {
+        var curr = pair_list.nth(i);
         print("  ");
         print(curr[0]);
         print(" => ");
@@ -110,37 +110,37 @@ fun test6_pairs_in_collections() {
 fun test7_pairs_with_vectors() {
     print("\n[Test 7] Pairs with vectors");
     var vec_pairs = linked_list();
-    push(vec_pairs, {1, 2, 3} => {4, 5, 6});
-    push(vec_pairs, {7, 8, 9} => {10, 11, 12});
+    vec_pairs.push({1, 2, 3} => {4, 5, 6});
+    vec_pairs.push({7, 8, 9} => {10, 11, 12});
 
     print("Vector pairs: ");
     print(vec_pairs);
     print("First vector pair: ");
-    print(nth(vec_pairs, 0));
+    print(vec_pairs.nth(0));
 }
 
 fun test8_empty_hash_pairs() {
     print("\n[Test 8] Empty hash table pairs");
     var empty_ht = hash_table();
-    var empty_pairs = pairs(empty_ht);
+    var empty_pairs = empty_ht.pairs();
 
     print("Empty hash pairs: ");
     print(empty_pairs);
     print("Length: ");
-    print(len(empty_pairs));
+    print(empty_pairs.len());
     print("Is empty: ");
-    print(is_empty(empty_pairs));
+    print(empty_pairs.is_empty());
 }
 
 fun test9_nth_with_pairs() {
     print("\n[Test 9] Using nth with pairs from hash table");
     var ht = hash_table();
-    put(ht, "x", 10);
-    put(ht, "y", 20);
-    var ht_pairs = pairs(ht);
+    ht.put("x", 10);
+    ht.put("y", 20);
+    var ht_pairs = ht.pairs();
 
-    if (len(ht_pairs) > 0) {
-        var first_pair = nth(ht_pairs, 0);
+    if (ht_pairs.len() > 0) {
+        var first_pair = ht_pairs.nth(0);
         print("First pair from hash: ");
         print(first_pair);
         print("Key: ");
@@ -154,13 +154,13 @@ fun test10_complex_types() {
     print("\n[Test 10] Complex data types in pairs");
     var complex_ht = hash_table();
     var ll = linked_list();
-    push(ll, 1);
-    push(ll, 2);
+    ll.push(1);
+    ll.push(2);
 
-    put(complex_ht, "list", ll);
-    put(complex_ht, "vector", {10, 20, 30});
+    complex_ht.put("list", ll);
+    complex_ht.put("vector", {10, 20, 30});
 
-    var complex_pairs = pairs(complex_ht);
+    var complex_pairs = complex_ht.pairs();
     print("Complex pairs: ");
     print(complex_pairs);
 }
@@ -200,25 +200,25 @@ fun test13_pairs_with_ranges() {
 fun test14_building_hash() {
     print("\n[Test 14] Building hash table from pairs");
     var config_pairs = linked_list();
-    push(config_pairs, "host" => "localhost");
-    push(config_pairs, "port" => 8080);
-    push(config_pairs, "debug" => true);
+    config_pairs.push("host" => "localhost");
+    config_pairs.push("port" => 8080);
+    config_pairs.push("debug" => true);
 
     var config_ht = hash_table();
     var i = 0;
-    while (i < len(config_pairs)) {
-        var p = nth(config_pairs, i);
-        put(config_ht, p[0], p[1]);
+    while (i < config_pairs.len()) {
+        var p = config_pairs.nth(i);
+        config_ht.put(p[0], p[1]);
         i = i + 1;
     }
 
     print("Config hash table built from pairs:");
     print("Host: ");
-    print(get(config_ht, "host"));
+    print(config_ht.get("host"));
     print("Port: ");
-    print(get(config_ht, "port"));
+    print(config_ht.get("port"));
     print("Debug: ");
-    print(get(config_ht, "debug"));
+    print(config_ht.get("debug"));
 }
 
 fun test15_pairs_comparison() {

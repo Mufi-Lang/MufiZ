@@ -814,7 +814,7 @@ pub fn blackenObject(object: *Obj) void {
         .OBJ_BOUND_METHOD => {
             const bound: *object_h.ObjBoundMethod = @ptrCast(@alignCast(object));
             markValue(bound.*.receiver);
-            markObject(@ptrCast(@alignCast(bound.*.method)));
+            if (bound.method == .closure) markObject(@ptrCast(@alignCast(bound.method.closure)));
         },
         .OBJ_RANGE => {
             // ObjRange has no GC-managed fields to mark

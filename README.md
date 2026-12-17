@@ -182,6 +182,29 @@ Regular builds enable constant folding during bytecode emission. Use
 - **Float Vectors**: Use curly braces `{}` - Example: `var vector = {1, 2, 3, 4, 5}`
 - **Hash Tables**: Use hash-prefixed curly braces `#{}` - Example: `var dict = #{"key": "value", "name": "John"}`
 
+### Collection methods
+
+Call operations directly on collection values. Hash-map and vector literals
+can use their methods without loading stdlib functions.
+
+```mufi
+var map = #{"name": "Mufi"};
+print(map.get("name"));
+map.put("version", 12);
+
+var lookup = map.get;
+print(lookup("version"));
+
+var values = [1, 2];
+values.push(3);
+print(values.nth(2));
+```
+
+Taking a method as a value keeps its original receiver. Hash maps expose
+`get`, `put`, `set`, `contains`, `len`, `is_empty`, `clear`, and `pairs`.
+Linked lists and vectors also expose methods for adding, removing, and
+accessing elements. Existing collection functions remain available.
+
 ## Usage:
 
 ```shell

@@ -611,6 +611,23 @@ def main():
             if result.returncode != 1 or "1 | var imported = 9" not in result.stderr or "1 + var imported = 9;" not in result.stderr or "imported here:" not in result.stderr:
                 raise ValueError(f"Imported diagnostic lacks its excerpt, fix preview, or caller: {result}")
 
+            with open(basic_test_file, "w", encoding="utf-8") as script:
+                script.write(
+                    'var map = #{"key": 7}; var lookup = map.get; '
+                    'map.put("key", 42); print(map.get("key")); print(map.len()); '
+                    'map = #{"key": 3}; print(lookup("key")); print(map.get("missing") == nil); '
+                    'var values = [1, 2]; values.push(3); print(values.nth(2));'
+                )
+            result = subprocess.run([*interpreter, "-r", basic_test_file], capture_output=True, text=True, timeout=10)
+            if result.returncode or result.stdout.split() != ["42", "1", "42", "true", "3"]:
+                raise ValueError(f"Collection methods failed without stdlib initialization: {result}")
+
+            with open(basic_test_file, "w", encoding="utf-8") as script:
+                script.write('var items = linked_list(); var append = items.push; append("first"); print(items.pop());')
+            result = subprocess.run([*interpreter, FULL_STDLIB_FLAG, "-r", basic_test_file], capture_output=True, text=True, timeout=10)
+            if result.returncode or result.stdout.strip() != "first":
+                raise ValueError(f"Bound list method failed: {result}")
+
             check_json_diagnostics(interpreter, directory)
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError) as error:
         logger.error("Basic test failed: %s", error)

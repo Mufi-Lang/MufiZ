@@ -591,7 +591,10 @@ pub fn callValue(callee: Value, argCount: i32) bool {
                 const bound: *ObjBoundMethod = @as(*ObjBoundMethod, @ptrCast(@alignCast(callee.as.obj)));
                 // Replace the receiver with the bound instance
                 vm.stack[vm.stackTop - @as(usize, @intCast(argCount + 1))] = bound.*.receiver;
-                return call(bound.*.method, argCount);
+                return switch (bound.method) {
+                    .closure => |closure| call(closure, argCount),
+                    .native => |native| callNative(native, argCount, true),
+                };
             },
             .OBJ_CLASS => {
                 const klass: *ObjClass = @as(*ObjClass, @ptrCast(@alignCast(callee.as.obj)));
@@ -613,25 +616,7 @@ pub fn callValue(callee: Value, argCount: i32) bool {
             },
             .OBJ_NATIVE => {
                 const native: NativeFn = (@as(*ObjNative, @ptrCast(@alignCast(callee.as.obj)))).*.function;
-                const result: Value = native.?(argCount, @ptrCast(&vm.stack[vm.stackTop - @as(usize, @intCast(argCount))]));
-
-                if (execution.active) |context| {
-                    if (context.failure != null) {
-                        resetStack();
-                        return false;
-                    }
-                }
-
-                // Safety check for stack underflow
-                const popCount = @as(usize, @intCast(argCount + 1));
-                if (vm.stackTop < popCount) {
-                    typedRuntimeError(error.VmInvariant, "VM_INVARIANT", "Stack underflow in native function call. StackTop: {d}, PopCount: {d}", .{ vm.stackTop, popCount });
-                    return false;
-                }
-
-                vm.stackTop -= popCount;
-                push(result);
-                return true;
+                return callNative(native, argCount, false);
             },
             else => {}, // Non-callable object type
         }
@@ -694,8 +679,36 @@ fn bindMethod(klass: *ObjClass, name: *ObjString) bool {
     return true;
 }
 
+fn callNative(native: NativeFn, argCount: i32, include_receiver: bool) bool {
+    const pop_count: usize = @intCast(argCount + 1);
+    const offset: usize = @intFromBool(!include_receiver);
+    const args = vm.stack[vm.stackTop - pop_count ..].ptr + offset;
+    const result = native.?(argCount + @as(i32, @intFromBool(include_receiver)), args);
+    if (execution.active) |context| {
+        if (context.failure != null) {
+            resetStack();
+            return false;
+        }
+    }
+    if (vm.stackTop < pop_count) {
+        typedRuntimeError(error.VmInvariant, "VM_INVARIANT", "Stack underflow in native function call. StackTop: {d}, PopCount: {d}", .{ vm.stackTop, pop_count });
+        return false;
+    }
+    vm.stackTop -= pop_count;
+    push(result);
+    return true;
+}
+
+const collections = @import("stdlib/collections.zig");
+
 fn invoke(name: *ObjString, argCount: i32) bool {
     const receiver: Value = peek(@intCast(argCount));
+    if (collections.supportsMethods(receiver)) {
+        if (collections.method(receiver, zstr(name))) |native| return callNative(native, argCount, true);
+        typedRuntimeError(error.UndefinedMethod, "UNDEFINED_METHOD", "Undefined collection method '{s}'.", .{zstr(name)});
+        return false;
+    }
+
 
     // Handle module method invocation: module.func(args)
     if (isObjType(receiver, .OBJ_MODULE)) {
@@ -1233,6 +1246,17 @@ fn opGetProperty() InterpretResult {
     };
     const name = constant.as_string();
     const receiver = peek(0);
+    if (collections.supportsMethods(receiver)) {
+        if (collections.method(receiver, zstr(name))) |native| {
+            const bound = object_h.newBoundNative(receiver, native);
+            _ = pop();
+            push(Value.init_obj(@ptrCast(bound)));
+            return .INTERPRET_OK;
+        }
+        typedRuntimeError(error.UndefinedMethod, "UNDEFINED_METHOD", "Undefined collection method '{s}'.", .{zstr(name)});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
 
     // Handle module member access
     if (isObjType(receiver, .OBJ_MODULE)) {
