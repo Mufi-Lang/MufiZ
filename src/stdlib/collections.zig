@@ -1277,7 +1277,7 @@ pub const push = DefineFunction(
 pub const pop = DefineFunction(
     "pop",
     "collections",
-    "Remove and return the last element from a list or vector",
+    "Remove and return the last element. An empty list returns nil and an empty vector raises EmptyCollection.",
     &[_]ParamSpec{
         .{ .name = "collection", .type = .object },
     },
@@ -1308,7 +1308,7 @@ pub const push_front = DefineFunction(
 pub const pop_front = DefineFunction(
     "pop_front",
     "collections",
-    "Remove and return the first element from a list or vector",
+    "Remove and return the first element. An empty list returns nil and an empty vector raises EmptyCollection.",
     &[_]ParamSpec{
         .{ .name = "collection", .type = .object },
     },
@@ -1340,7 +1340,7 @@ pub const len = DefineFunction(
 pub const get = DefineFunction(
     "get",
     "collections",
-    "Get an element from a collection by index or key",
+    "Return an element by index or key. A missing hash-table key returns nil.",
     &[_]ParamSpec{
         .{ .name = "collection", .type = .object },
         .{ .name = "index_or_key", .type = .any },
@@ -1426,12 +1426,13 @@ pub const range = DefineFunction(
 pub const range_to_array = DefineFunction(
     "range_to_array",
     "collections",
-    "Convert a range object to an array (vector)",
+    "Return a new float vector, or nil for an empty range.",
     &[_]ParamSpec{
         .{ .name = "range", .type = .object },
     },
-    .object,
+    .any,
     &[_][]const u8{
+        "range_to_array(1..1) -> nil",
         "range_to_array(1..5) -> [1, 2, 3, 4]",
         "range_to_array(1..=5) -> [1, 2, 3, 4, 5]",
         "range_to_array(range(0, 10, 2)) -> [0, 2, 4, 6, 8]",
@@ -1590,7 +1591,7 @@ pub const merge = DefineFunction(
 pub const search = DefineFunction(
     "search",
     "collections",
-    "Find the index of a value in a collection",
+    "Return a matching zero-based index or -1 if the value is absent.",
     &[_]ParamSpec{
         .{ .name = "collection", .type = .object },
         .{ .name = "value", .type = .number },
@@ -1711,7 +1712,7 @@ pub const maxl = DefineFunction(
 pub const splice = DefineFunction(
     "splice",
     "collections",
-    "Remove and return a portion of a vector from start to end index",
+    "Return a new vector excluding the inclusive index interval.",
     &[_]ParamSpec{
         .{ .name = "vector", .type = .object },
         .{ .name = "start", .type = .int },

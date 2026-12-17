@@ -212,8 +212,27 @@ functions remain available.
 | String | `len`, `contains`, `is_empty` |
 | Range | `to_array`, `range_to_array` |
 
-`map.remove(key)` returns `true` if the key existed and `false` otherwise.
-Removing by index from a linked list or vector returns the removed element.
+#### Return contracts
+
+| Methods | Successful result |
+| --- | --- |
+| `put`, `set`, `clear`, `push`, `push_front`, `insert`, `sort`, `reverse` | Mutate the receiver and return `nil`. |
+| Hash map `get(key)` | Returns the stored value, or `nil` when absent. Use `contains(key)` to distinguish an absent key from a stored `nil`. |
+| Hash map `remove(key)` | Returns `true` if it removed a key, otherwise `false`. A key whose value is `nil` still counts as present. |
+| `contains`, `is_empty` | Return a boolean. |
+| `len` | Returns an integer count. String length counts bytes. A pair has length two. |
+| Linked list or float vector `get(index)`, `nth(index)`, `remove(index)` | Return the value at the zero-based index. `remove` also deletes it. Float vector elements are returned as doubles. |
+| Pair `nth(index)` | Returns the key at index 0 or the value at index 1. |
+| `pop`, `pop_front` | Remove and return the last or first element, respectively. An empty linked list returns `nil`. An empty float vector raises `EmptyCollection`. |
+| `search` | Returns the a matching zero-based index, or `-1` when absent. |
+| `pairs` | Returns a new linked list of key-value pairs. An empty map returns an empty list. |
+| `slice(start, end)`, `splice(start, end)` | Return new vectors. `slice` keeps the inclusive interval and `splice` excludes it. The original vector is unchanged. |
+| `merge`, `cross`, `normalize`, `project`, `reject`, vector `lerp`, `cumsum`, `cumprod`, `diff`, `histogram`, `moving_average` | Return a new float vector. |
+| `sum`, `mean`, `vari`, `stddev`, `std`, `minl`, `maxl`, `dot`, `magnitude`, `distance`, `angle_between`, `median`, `mode`, `percentile`, `quantile`, `covariance`, `correlation` | Return a double on success. |
+| `to_array`, `range_to_array` | Return a new float vector, or `nil` for an empty range. |
+
+In the default interpreter, an out-of-range index for `get`, `set`, `nth`,
+or `remove` on an indexed collection raises `IndexOutOfBounds`.
 
 ## Usage:
 

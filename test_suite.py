@@ -319,6 +319,10 @@ def check_json_diagnostics(interpreter, directory):
         ('import collections as c; c.dot(c.fvec(8), [1]);', "DimensionMismatch", "DIMENSION_MISMATCH"),
         ('import collections as c; c.median(c.fvec(8));', "EmptyCollection", "EMPTY_COLLECTION"),
         ('import collections as c; c.histogram([1], -1);', "InvalidArgument", "INVALID_ARGUMENT"),
+        ("var vector = {}; vector.pop();", "EmptyCollection", "EMPTY_COLLECTION"),
+        ("var vector = {}; vector.pop_front();", "EmptyCollection", "EMPTY_COLLECTION"),
+        ("var vector = {1}; vector.get(1);", "IndexOutOfBounds", "INDEX_OUT_OF_BOUNDS"),
+        ("var pair = \"key\" => 1; pair.nth(2);", "IndexOutOfBounds", "INDEX_OUT_OF_BOUNDS"),
     ]
     for source, error, code in stdlib_cases:
         with open(script_path, "w", encoding="utf-8") as script:
