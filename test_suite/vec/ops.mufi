@@ -18,3 +18,10 @@ assert(four, 4.0);
 
 f.clear();
 assert(f, {});
+
+assert(f.is_empty(), true);
+assert(r.sum(), 15.0);
+assert(r.mean(), 3.0);
+assert(r.dot(r), 55.0);
+assert(r.merge({6.0}), {1.0, 2.0, 3.0, 4.0, 5.0, 6.0});
+assert(r.cumsum(), {1.0, 3.0, 6.0, 10.0, 15.0});

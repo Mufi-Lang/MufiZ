@@ -8,7 +8,7 @@ fun test1_basic_creation() {
     var p1 = "key" => "value";
     assert(p1[0], "key");
     assert(p1[1], "value");
-    assert(len(p1), 2);
+    assert(p1.len(), 2);
     print("✓ Basic pair creation passed");
 }
 
@@ -51,7 +51,7 @@ fun test4_pairs_from_hash() {
     var i = 0;
     while (i < ht_pairs.len()) {
         var pair = ht_pairs.nth(i);
-        assert(len(pair), 2);
+        assert(pair.len(), 2);
         i = i + 1;
     }
     print("✓ Hash table pairs passed");
@@ -201,8 +201,8 @@ fun test14_nth_access() {
     nth_list.push("b" => 2);
 
     var p_nth = nth_list.nth(0);
-    assert(nth(p_nth, 0), "a");
-    assert(nth(p_nth, 1), 1);
+    assert(p_nth.nth(0), "a");
+    assert(p_nth.nth(1), 1);
     print("✓ Nth access on pairs passed");
 }
 

@@ -200,10 +200,20 @@ values.push(3);
 print(values.nth(2));
 ```
 
-Taking a method as a value keeps its original receiver. Hash maps expose
-`get`, `put`, `set`, `contains`, `len`, `is_empty`, `clear`, and `pairs`.
-Linked lists and vectors also expose methods for adding, removing, and
-accessing elements. Existing collection functions remain available.
+Taking a method as a value keeps its original receiver. Existing collection
+functions remain available.
+
+| Value | Methods |
+| --- | --- |
+| Hash map | `get`, `put`, `set`, `remove`, `contains`, `len`, `is_empty`, `clear`, `pairs` |
+| Linked list | `get`, `set`, `remove`, `contains`, `len`, `is_empty`, `clear`, `push`, `pop`, `push_front`, `pop_front`, `nth`, `insert`, `search`, `sort`, `reverse` |
+| Float vector | `get`, `set`, `remove`, `len`, `is_empty`, `clear`, `push`, `pop`, `push_front`, `pop_front`, `nth`, `insert`, `search`, `sort`, `reverse`, `slice`, `splice`, `merge`, `sum`, `mean`, `vari`, `stddev`, `std`, `minl`, `maxl`, `dot`, `cross`, `magnitude`, `normalize`, `distance`, `angle_between`, `project`, `reject`, `lerp`, `median`, `mode`, `percentile`, `quantile`, `covariance`, `correlation`, `cumsum`, `cumprod`, `diff`, `histogram`, `moving_average` |
+| Pair | `len`, `nth` |
+| String | `len`, `contains`, `is_empty` |
+| Range | `to_array`, `range_to_array` |
+
+`map.remove(key)` returns `true` if the key existed and `false` otherwise.
+Removing by index from a linked list or vector returns the removed element.
 
 ## Usage:
 

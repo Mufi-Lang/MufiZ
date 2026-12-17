@@ -443,7 +443,17 @@ fn insert_impl(argc: i32, args: [*]Value) Value {
 fn remove_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
-    const index = args[1].as_num_int();
+    if (args[0].is_obj_type(.OBJ_HASH_TABLE)) {
+        if (!args[1].is_string()) {
+            return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Hash table key must be a string!", .{});
+        }
+        return Value.init_bool(args[0].as_hash_table().remove(args[1].as_string()));
+    }
+
+    if (!args[1].is_int()) {
+        return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Collection index must be an integer!", .{});
+    }
+    const index = args[1].as_int();
 
     if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
         const vector = args[0].as_vector();
@@ -1530,15 +1540,16 @@ pub const insert = DefineFunction(
 pub const remove = DefineFunction(
     "remove",
     "collections",
-    "Remove and return the value at the specified index",
+    "Remove by index and return the element, or remove a hash-table key and report whether it existed",
     &[_]ParamSpec{
         .{ .name = "collection", .type = .object },
-        .{ .name = "index", .type = .int },
+        .{ .name = "index_or_key", .type = .any },
     },
     .any,
     &[_][]const u8{
         "remove(vector, 2) -> 3.14",
         "remove(list, 0) -> first_element",
+        "remove(table, \"key\") -> true if the key existed, false otherwise",
     },
     remove_impl,
 );
@@ -2064,15 +2075,33 @@ pub const moving_average = DefineFunction(
 
 /// Native method dispatch uses the same validated wrappers as free functions.
 pub fn method(receiver: Value, name: []const u8) object_h.NativeFn {
-    const common = .{ len, get, set, clear, is_empty };
+    const common = .{ len, get, set, clear, is_empty, remove };
+    const sequence = common ++ .{ push, pop, push_front, pop_front, nth, insert, search, sort, reverse };
     if (receiver.is_obj_type(.OBJ_HASH_TABLE)) {
         return findMethod(name, common ++ .{ put, contains, pairs });
     }
     if (receiver.is_obj_type(.OBJ_LINKED_LIST)) {
-        return findMethod(name, common ++ .{ push, pop, push_front, pop_front, contains, nth, insert, remove, search, sort, reverse });
+        return findMethod(name, sequence ++ .{contains});
     }
     if (receiver.is_fvec()) {
-        return findMethod(name, common ++ .{ push, pop, push_front, pop_front, nth, insert, remove, search, sort, reverse, slice, splice });
+        return findMethod(name, sequence ++ .{
+            slice,         splice,    merge,
+            sum,           mean,      vari,
+            stddev,        std_alias, minl,
+            maxl,          dot,       cross,
+            magnitude,     normalize, distance,
+            angle_between, project,   reject,
+            lerp,          median,    mode,
+            percentile,    quantile,  covariance,
+            correlation,   cumsum,    cumprod,
+            diff,          histogram, moving_average,
+        });
+    }
+    if (receiver.is_obj_type(.OBJ_PAIR)) return findMethod(name, .{ len, nth });
+    if (receiver.is_obj_type(.OBJ_STRING)) return findMethod(name, .{ len, contains, is_empty });
+    if (receiver.is_obj_type(.OBJ_RANGE)) {
+        if (std.mem.eql(u8, name, "to_array")) return &range_to_array.call;
+        return findMethod(name, .{range_to_array});
     }
     return null;
 }
@@ -2085,5 +2114,10 @@ fn findMethod(name: []const u8, comptime methods: anytype) object_h.NativeFn {
 }
 
 pub fn supportsMethods(receiver: Value) bool {
-    return receiver.is_obj_type(.OBJ_HASH_TABLE) or receiver.is_obj_type(.OBJ_LINKED_LIST) or receiver.is_fvec();
+    if (!receiver.is_obj()) return false;
+    const object = receiver.as.obj orelse return false;
+    return switch (object.type) {
+        .OBJ_HASH_TABLE, .OBJ_LINKED_LIST, .OBJ_FVECTOR, .OBJ_PAIR, .OBJ_STRING, .OBJ_RANGE => true,
+        else => false,
+    };
 }

@@ -38,7 +38,6 @@ LEGACY_FIXTURES = {
     "math/test_constants.mufi",
     "math/test_vector_operations.mufi",  # Dimension mismatch returns a sentinel
     "math/test_phase4.mufi",  # Obsolete conversion call signatures
-    "hash_table/ops.mufi",  # Legacy collection fallback behavior
     "matrix/test_matrix_integration.mufi",
     "json/json_simple_test.mufi",  # Permissive parsing or legacy fallback values
     "json/problematic/json_integration_test.mufi",

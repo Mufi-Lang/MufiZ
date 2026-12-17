@@ -1,4 +1,4 @@
-// Test for range_to_array function
+// Test the range to_array method
 // This file demonstrates conversion of ranges to arrays (FloatVectors)
 
 // Simple literal ranges
@@ -10,8 +10,10 @@ print(r1);  // Should print "1..5"
 print(r2);  // Should print "1..=5"
 
 // Convert to arrays
-var a1 = range_to_array(r1);
-var a2 = range_to_array(r2);
+var a1 = r1.to_array();
+var a2 = r2.to_array();
+assert(a1, {1.0, 2.0, 3.0, 4.0});
+assert(a2, {1.0, 2.0, 3.0, 4.0, 5.0});
 
 print("\nAfter conversion to arrays:");
 print(a1);  // Should print vector with [1, 2, 3, 4]
