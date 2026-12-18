@@ -66,7 +66,7 @@ pub fn main(init: std.process.Init) !u8 {
     var args = try cli_parser.parseArgs(gpa_allocator, args_list.items);
     defer args.deinit();
 
-    if (args.diagnostics_json or (!features.sandbox and !args.help and !args.version and !args.legacy and args.run != null))
+    if (args.diagnostics_json or (!features.sandbox and !args.help and !args.version and args.run != null))
         return runScript(args, init.io, gpa_allocator);
 
     const log = if (args.output_file) |path|
@@ -80,7 +80,7 @@ pub fn main(init: std.process.Init) !u8 {
     output.write_failed = false;
     defer output.writer = null;
 
-    try run(args, gpa_allocator);
+    try run(args);
     if (output.write_failed) return error.OutputWriteFailed;
     return 0;
 }
@@ -101,14 +101,9 @@ fn runScript(args: cli_parser.Args, io: std.Io, allocator: std.mem.Allocator) !u
 }
 
 fn evaluateScript(args: cli_parser.Args, io: std.Io, runner: *system.Runner, context: *execution.ExecutionContext) !void {
-    if (args.legacy) return error.IncompatibleOptions;
     if (features.sandbox or args.help or args.version) return error.ExpectedScriptRun;
     const path = args.run orelse return error.ExpectedScriptRun;
     try runner.setMain(@constCast(path));
-    if (args.full_stdlib) {
-        try mufiz.stdlib.initializeStdlib();
-        mufiz.stdlib.registerWithVM();
-    }
 
     const log = if (args.output_file) |destination|
         try std.Io.Dir.cwd().createFile(io, destination, .{})
@@ -125,31 +120,17 @@ fn evaluateScript(args: cli_parser.Args, io: std.Io, runner: *system.Runner, con
     try result;
 }
 
-fn run(args: cli_parser.Args, allocator: std.mem.Allocator) !void {
+fn run(args: cli_parser.Args) !void {
     // Check if running in sandbox mode (REPL-only)
     if (features.sandbox) {
         try mufiz.startRepl();
     } else {
-        if (args.full_stdlib) {
-            // Compatibility helper: initialize and register all stdlib modules on demand.
-            // By default the library init registers a core-only stdlib (for faster startup
-            // and lazy-loading). This flag restores legacy behavior for test runs and
-            // consumers that expect all stdlib modules to be present immediately.
-            try mufiz.stdlib.initializeStdlib();
-            mufiz.stdlib.registerWithVM();
-        }
-
         // Handle command-line arguments
         if (args.help) {
             cli_parser.printHelp();
             return;
         } else if (args.version) {
             mufiz.printVersion();
-        } else if (args.run) |path| {
-            var runner = system.Runner.init(allocator);
-            defer runner.deinit();
-            try runner.setMain(@constCast(path));
-            try runner.runFile();
         } else if (args.fmt) |s| {
             try mufiz.system.format(s);
         } else if (args.test_gen) {
@@ -161,6 +142,7 @@ fn run(args: cli_parser.Args, allocator: std.mem.Allocator) !void {
         } else if (args.repl) {
             try mufiz.startRepl();
         } else if (args.docs) {
+            try mufiz.stdlib.initializeStdlib();
             mufiz.stdlib.printDocs();
         } else {
             mufiz.printVersion();

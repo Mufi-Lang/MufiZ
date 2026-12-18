@@ -84,7 +84,7 @@ pub fn build(b: *std.Build) !void {
 
 fn createFeatureOptions(b: *std.Build) *std.Build.Step.Options {
     const options = b.addOptions();
-    options.addOption(bool, "enable_net", b.option(bool, "enable_net", "Enable Network features") orelse true);
+    options.addOption(bool, "enable_net", b.option(bool, "enable_net", "Enable native HTTP requests") orelse true);
     options.addOption(bool, "enable_fs", b.option(bool, "enable_fs", "Enable File System features") orelse true);
     options.addOption(bool, "sandbox", b.option(bool, "sandbox", "Enable Sandbox Mode (REPL only)") orelse false);
     options.addOption(bool, "constant_folding", b.option(bool, "constant-folding", "Fold constant expressions during bytecode emission") orelse true);

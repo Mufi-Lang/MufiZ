@@ -86,6 +86,8 @@ pub fn NativeWrapper(comptime meta: FunctionMeta, comptime func: anytype) type {
 
         pub fn call(argc: i32, args: [*]Value) Value {
             const typed_validation = comptime std.mem.eql(u8, meta.module, "io") or
+                std.mem.eql(u8, meta.module, "network") or
+                std.mem.eql(u8, meta.module, "path") or std.mem.eql(u8, meta.module, "filesystem") or std.mem.eql(u8, meta.module, "time") or
                 std.mem.eql(u8, meta.module, "types") or std.mem.eql(u8, meta.module, "collections") or
                 std.mem.eql(u8, meta.module, "json") or std.mem.eql(u8, meta.module, "serde") or
                 std.mem.eql(u8, meta.module, "matrix") or std.mem.eql(u8, meta.module, "tensor");
@@ -167,10 +169,27 @@ pub const FunctionRegistry = struct {
         });
     }
 
+    /// Register the module's declared public exports for imports and documentation.
+    pub fn registerExports(self: *FunctionRegistry, comptime module: []const u8, comptime exports: anytype) !void {
+        inline for (exports) |wrapper| {
+            if (comptime !std.mem.eql(u8, module, wrapper.function_meta.module))
+                @compileError("Export belongs to a different standard-library module");
+            if (self.findExport(module, wrapper.function_meta.name) == null)
+                try self.register(wrapper);
+        }
+    }
+
+    pub fn findExport(self: *const FunctionRegistry, module: []const u8, name: []const u8) ?RegisteredFunction {
+        for (self.functions.items) |function| {
+            if (std.mem.eql(u8, function.module, module) and std.mem.eql(u8, function.name, name))
+                return function;
+        }
+        return null;
+    }
+
     pub fn registerAll(self: *FunctionRegistry) void {
         for (self.functions.items) |func| {
-            if (std.mem.eql(u8, func.module, "core") or
-                std.mem.eql(u8, func.module, "io") or
+            if (std.mem.eql(u8, func.module, "io") or
                 std.mem.eql(u8, func.module, "types") or
                 std.mem.eql(u8, func.module, "utils") or
                 std.mem.eql(u8, func.module, "collections") or
@@ -181,16 +200,14 @@ pub const FunctionRegistry = struct {
                 std.mem.eql(u8, func.module, "tensor") or
                 std.mem.eql(u8, func.module, "symbolic"))
             {
-                vm.defineNative(@ptrCast(@constCast(func.name)), @ptrCast(func.call_fn));
+                vm.defineNative(func.name, @ptrCast(func.call_fn));
             }
         }
-    }
-
-    pub fn registerModule(self: *FunctionRegistry, module_name: []const u8) void {
-        // To enforce dot access, we no longer define module functions globally.
-        // They will be populated directly into the module object by the registry.
-        _ = self;
-        _ = module_name;
+        // Core globals such as clear take precedence over compatibility exports.
+        for (self.functions.items) |func| {
+            if (std.mem.eql(u8, func.module, "core"))
+                vm.defineNative(func.name, @ptrCast(func.call_fn));
+        }
     }
 
     pub fn printDocs(self: *FunctionRegistry) void {
@@ -298,56 +315,3 @@ pub const TwoNumbers = &[_]ParamSpec{
     .{ .name = "b", .type = .number },
 };
 pub const OneAny = &[_]ParamSpec{.{ .name = "value", .type = .any }};
-
-// Module registration helper
-pub fn registerModule(comptime module_functions: anytype) !void {
-    const registry = getGlobalRegistry();
-    const type_info = @typeInfo(@TypeOf(module_functions));
-
-    if (type_info != .Struct) {
-        @compileError("registerModule expects a struct containing function wrappers");
-    }
-
-    inline for (type_info.Struct.decls) |decl| {
-        const field = @field(module_functions, decl.name);
-        if (@hasDecl(@TypeOf(field), "function_meta")) {
-            try registry.register(field);
-        }
-    }
-}
-
-// Auto-discovery macro for modules
-pub fn AutoRegisterModule(comptime module: type) type {
-    return struct {
-        pub fn register() !void {
-            // Temporarily disabled auto-registration due to Zig 0.15 compatibility issues
-            // Individual modules will need to be registered manually
-            _ = module;
-        }
-    };
-}
-
-// Feature flag support
-pub const FeatureFlags = struct {
-    enable_fs: bool = true,
-    enable_net: bool = true,
-};
-
-var feature_flags = FeatureFlags{};
-
-pub fn setFeatureFlags(flags: FeatureFlags) void {
-    feature_flags = flags;
-}
-
-pub fn isFeatureEnabled(comptime feature: []const u8) bool {
-    return @field(feature_flags, feature);
-}
-
-// Conditional registration based on features
-pub fn registerModuleConditional(comptime module_functions: anytype, comptime feature: []const u8) !void {
-    if (isFeatureEnabled(feature)) {
-        try registerModule(module_functions);
-    } else {
-        std.log.warn("Module skipped due to disabled feature: {s}", .{feature});
-    }
-}

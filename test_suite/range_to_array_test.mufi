@@ -1,3 +1,5 @@
+from collections import len, nth;
+
 // Test the range to_array method
 // This file demonstrates conversion of ranges to arrays (FloatVectors)
 

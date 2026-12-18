@@ -1,3 +1,5 @@
+from matrix import eye, qr, transpose;
+
 // Simplified numerical accuracy tests for matrix decompositions
 
 print "=== Numerical Accuracy Tests ===\n";

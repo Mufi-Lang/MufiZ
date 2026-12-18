@@ -211,8 +211,7 @@ pub fn main() !void {
 supported throughout 0.12.x. There is no scheduled removal. A future
 deprecation will be announced in release notes before removal. The CLI
 uses text diagnostics by default, with structured reports available
-through `--diagnostics=json`. Use `--legacy` for script runs that still
-require the earlier execution behavior.
+through `--diagnostics=json`. Script runs use typed execution.
 
 ### Core Functions
 

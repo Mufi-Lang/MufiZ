@@ -1,3 +1,5 @@
+from matrix import eye, flatten, matrix_get, ones, zeros;
+
 // Short Comprehensive Matrix Foreach Test Suite
 // Tests matrix foreach functionality using flatten() and 0-based indexing
 

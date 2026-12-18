@@ -1,3 +1,8 @@
+from matrix import horzcat, inv, vertcat;
+
+import matrix as linear;
+from matrix import det, eye, ones, trace, transpose, zeros;
+
 // Test Suite: Matrix Error Handling
 // Tests error conditions and edge cases for matrix operations
 
@@ -62,29 +67,29 @@ fun test_zero_matrix_edge_cases() {
     // All operations with zero matrices should be well-defined
     assert(det(Z22), 0.0);
     assert(trace(Z22), 0.0);
-    assert(norm(Z22), 0.0);
+    assert(linear.norm(Z22), 0.0);
 
     // Zero matrix operations
     var zero_sum = Z22 + Z22;
     assert(det(zero_sum), 0.0);
     assert(trace(zero_sum), 0.0);
-    assert(norm(zero_sum), 0.0);
+    assert(linear.norm(zero_sum), 0.0);
 
     var zero_product = Z22 * I22;
     assert(det(zero_product), 0.0);
     assert(trace(zero_product), 0.0);
-    assert(norm(zero_product), 0.0);
+    assert(linear.norm(zero_product), 0.0);
 
     var zero_scaled = 100 * Z22;
     assert(det(zero_scaled), 0.0);
     assert(trace(zero_scaled), 0.0);
-    assert(norm(zero_scaled), 0.0);
+    assert(linear.norm(zero_scaled), 0.0);
 
     // Zero matrix transpose
     var zero_transpose = transpose(Z22);
     assert(det(zero_transpose), 0.0);
     assert(trace(zero_transpose), 0.0);
-    assert(norm(zero_transpose), 0.0);
+    assert(linear.norm(zero_transpose), 0.0);
 
     print "✓ Zero matrix edge cases passed";
 }
@@ -111,7 +116,7 @@ fun test_large_number_handling() {
     var big_I = eye(10);
     assert(det(big_I), 1.0);
     assert(trace(big_I), 10.0);
-    assert(norm(big_I) > 3.16 and norm(big_I) < 3.17, true);  // sqrt(10)
+    assert(linear.norm(big_I) > 3.16 and linear.norm(big_I) < 3.17, true);  // sqrt(10)
 
     print "✓ Large number handling passed";
 }
@@ -167,7 +172,7 @@ fun test_mathematical_edge_cases() {
 
     // Test norm edge cases
     var unit_vec_as_matrix = ones(1, 5);
-    var norm_unit = norm(unit_vec_as_matrix);
+    var norm_unit = linear.norm(unit_vec_as_matrix);
     assert(norm_unit > 2.23 and norm_unit < 2.24, true);  // sqrt(5)
 
     // Test trace with non-square via concatenation
@@ -208,7 +213,7 @@ fun test_memory_and_performance_edges() {
     var chain4 = chain3 - eye(3);
 
     // Final result should be valid
-    assert(norm(chain4) > 0.0, true);
+    assert(linear.norm(chain4) > 0.0, true);
 
     print "✓ Memory and performance edges passed";
 }
@@ -231,7 +236,7 @@ fun test_numerical_precision_edges() {
     var near_zero = A + B;
     assert(det(near_zero), 0.0);
     assert(trace(near_zero), 0.0);
-    assert(norm(near_zero), 0.0);
+    assert(linear.norm(near_zero), 0.0);
 
     // Test precision in inverse operations
     var precise_test = eye(2) + ones(2, 2) * 0.1;
@@ -246,19 +251,19 @@ fun test_random_matrix_edge_cases() {
     print "\n[Test 9] Random matrix edge cases";
 
     // Test that random matrices have reasonable properties
-    var R = rand(3, 3);
-    var N = randn(3, 3);
+    var R = linear.rand(3, 3);
+    var N = linear.randn(3, 3);
 
     // Random matrices should have positive norms
-    assert(norm(R) > 0.0, true);
-    assert(norm(N) > 0.0, true);
+    assert(linear.norm(R) > 0.0, true);
+    assert(linear.norm(N) > 0.0, true);
 
     // Operations with random matrices should be stable
     var R_transpose = transpose(R);
-    assert(norm(R_transpose) > norm(R) - 0.01 and norm(R_transpose) < norm(R) + 0.01, true);
+    assert(linear.norm(R_transpose) > linear.norm(R) - 0.01 and linear.norm(R_transpose) < linear.norm(R) + 0.01, true);
 
     var R_scaled = R * 2;
-    assert(norm(R_scaled) > 2 * norm(R) - 0.01 and norm(R_scaled) < 2 * norm(R) + 0.01, true);
+    assert(linear.norm(R_scaled) > 2 * linear.norm(R) - 0.01 and linear.norm(R_scaled) < 2 * linear.norm(R) + 0.01, true);
 
     // Random matrix + identity should be well-conditioned
     var R_plus_I = R + eye(3);
@@ -281,7 +286,7 @@ fun test_recovery_after_errors() {
 
     // Perform operations that should work
     assert(det(singular), 0.0);
-    assert(norm(zero_mat), 0.0);
+    assert(linear.norm(zero_mat), 0.0);
     assert(trace(tiny), 0.000002);
 
     // Test that normal operations still work correctly
@@ -291,7 +296,7 @@ fun test_recovery_after_errors() {
 
     assert(det(normal_I), 1.0);
     assert(trace(normal_sum), 6.0);
-    assert(norm(normal_I) > 1.73 and norm(normal_I) < 1.74, true);
+    assert(linear.norm(normal_I) > 1.73 and linear.norm(normal_I) < 1.74, true);
 
     // Test complex operations still work
     var recovery_test = transpose(inv(eye(2) + ones(2, 2)));

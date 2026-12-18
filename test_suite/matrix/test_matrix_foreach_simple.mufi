@@ -1,3 +1,5 @@
+from matrix import flatten, matrix_get, matrix_set, zeros;
+
 // Minimal Matrix Foreach Test
 // Tests basic matrix foreach functionality using flatten() and 0-based indexing
 

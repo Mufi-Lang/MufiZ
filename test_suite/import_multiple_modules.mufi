@@ -1,3 +1,6 @@
+from collections import linked_list;
+from matrix import eye, size;
+
 // Test multiple module imports
 import math;
 import collections;

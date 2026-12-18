@@ -1,3 +1,5 @@
+from collections import len;
+
 import math;
 // Integration tests combining functions from multiple phases
 
@@ -18,12 +20,12 @@ var avg_v1 = sum(v1) / len(v1);
 print("Average v1:" + str(avg_v1));
 
 // Phase 1 + Phase 3: Math constants with statistics
-const_v = {PI, PI * 2, PI / 2};
+const_v = {math.PI, math.PI * 2, math.PI / 2};
 const_sum = sum(const_v);
 print("Constants sum:" + str(const_sum));
 
 // Phase 4: Numeric checks on various values
-var vals = {1.0, PI, E};
+var vals = {1.0, math.PI, math.E};
 foreach (val in vals) {
     print("isfinite(" + str(val) + "):" + str(isfinite(val)));
 }

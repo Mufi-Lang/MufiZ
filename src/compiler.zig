@@ -214,6 +214,7 @@ pub const Loop = struct {
 };
 
 pub const Compiler = struct {
+    last_call_end: i32,
     enclosing: ?*Compiler,
     function: *ObjFunction,
     type_: FunctionType,
@@ -524,6 +525,7 @@ pub fn initCompiler(compiler: *Compiler, type_: FunctionType) void {
     compiler.*.scopeDepth = 0;
     compiler.*.function = object_h.newFunction();
     compiler.*.innermostLoop = null;
+    compiler.*.last_call_end = -1;
 
     // Inherit source file from enclosing function
     if (current) |enclosing| {
@@ -1165,9 +1167,10 @@ pub fn call(canAssign: bool) void {
     _ = canAssign;
     const argCount = argumentList();
     emitBytes(@intFromEnum(OpCode.OP_CALL), argCount);
+    current.?.last_call_end = currentChunk().count;
 }
 pub fn dot(canAssign: bool) void {
-    consume(.TOKEN_IDENTIFIER, "Expect property name after '.'.");
+    if (!match(.TOKEN_PRINT)) consume(.TOKEN_IDENTIFIER, "Expect property name after '.'.");
     const name = identifierConstant(&parser.previous);
     if (canAssign and match(.TOKEN_EQUAL)) {
         expression();
@@ -2694,22 +2697,16 @@ pub fn returnStatement() void {
             errorWithSuggestions(&parser.previous, .INVALID_RETURN, "Cannot return a value from an initializer", &suggestions);
         }
 
-        // Simple approach: parse the expression and check if last instruction was OP_CALL
-        const chunkBeforeExpr = currentChunk().count;
+        const chunk_before = currentChunk().count;
         expression();
         consume(.TOKEN_SEMICOLON, "Expect ';' after return value.");
 
-        // Check if the last two bytes were OP_CALL + argCount, and convert to tail call
         const chunk = currentChunk();
-        if (chunk.count >= chunkBeforeExpr + 2 and
-            chunk.code.?[@intCast(chunk.count - 2)] == @intFromEnum(OpCode.OP_CALL))
-        {
-            // Replace OP_CALL with OP_TAIL_CALL for tail position calls
+        if (chunk.count > chunk_before and current.?.last_call_end == chunk.count)
             chunk.code.?[@intCast(chunk.count - 2)] = @intFromEnum(OpCode.OP_TAIL_CALL);
-            // Don't emit OP_RETURN for tail calls - the tail call handles it
-        } else {
-            emitByte(@intFromEnum(OpCode.OP_RETURN));
-        }
+
+        // Native calls complete in the current frame and need this return.
+        emitByte(@intFromEnum(OpCode.OP_RETURN));
     }
 }
 pub fn whileStatement() void {

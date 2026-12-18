@@ -316,3 +316,16 @@ pub const identity = DefineFunction(
     },
     identity_impl,
 );
+
+pub fn register() !void {
+    try @import("../stdlib_core.zig").getGlobalRegistry().registerExports("utils", .{
+        assert,
+        exit,
+        panic,
+        format,
+        equals,
+        hash,
+        clone,
+        identity,
+    });
+}

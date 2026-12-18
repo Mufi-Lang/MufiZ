@@ -1,3 +1,5 @@
+from collections import range_to_array;
+
 // Variable range test
 // Testing the use of variable ranges (start..end)
 

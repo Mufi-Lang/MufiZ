@@ -17,55 +17,41 @@ class MatrixBenchmark:
         self.results = {}
         
     def create_identity_bench(self, n):
-        """Benchmark identity matrix creation"""
+        """Benchmark identity matrix creation."""
         return f"""
-import "matrix"
-import "tensor"
-
-fn main() {{
-    var m = matrix_eye({n})
-    print("Created {n}x{n} identity matrix")
-}}
+import matrix;
+var m = matrix.eye({n});
+print("Created {n}x{n} identity matrix");
 """
 
     def create_matmul_bench(self, n):
-        """Benchmark matrix multiplication"""
+        """Benchmark matrix multiplication."""
         return f"""
-import "matrix"
-import "tensor"
-
-fn main() {{
-    var m1 = matrix_eye({n})
-    var m2 = matrix_eye({n})
-    var result = matrix_matmul(m1, m2)
-    print("Matrix multiply {n}x{n} complete")
-}}
+import matrix;
+var m1 = matrix.eye({n});
+var m2 = matrix.eye({n});
+var result = m1 * m2;
+print("Matrix multiply {n}x{n} complete");
 """
 
     def create_tensor_matmul_bench(self, n):
-        """Benchmark tensor matrix multiplication"""
+        """Benchmark tensor matrix multiplication."""
         return f"""
-import "tensor"
-
-fn main() {{
-    var t1 = tensor_eye({n})
-    var t2 = tensor_eye({n})
-    var result = tensor_matmul(t1, t2)
-    print("Tensor matmul {n}x{n} complete")
-}}
+import tensor;
+var t1 = tensor.tensor_eye({n});
+var t2 = tensor.tensor_eye({n});
+var result = tensor.tensor_matmul(t1, t2);
+print("Tensor matmul {n}x{n} complete");
 """
 
     def create_elementwise_bench(self, n):
-        """Benchmark element-wise operations"""
+        """Benchmark element-wise operations."""
         return f"""
-import "matrix"
-
-fn main() {{
-    var m1 = matrix_eye({n})
-    var m2 = matrix_eye({n})
-    var result = m1 .* m2
-    print("Element-wise multiply {n}x{n} complete")
-}}
+import matrix;
+var m1 = matrix.eye({n});
+var m2 = matrix.eye({n});
+var result = m1 .* m2;
+print("Element-wise multiply {n}x{n} complete");
 """
 
     def run_benchmark(self, name, code, size):
@@ -80,7 +66,7 @@ fn main() {{
         try:
             start = time.time()
             result = subprocess.run(
-                [self.mufiz_bin, "--full-stdlib", "-r", temp_file],
+                [self.mufiz_bin, "-r", temp_file],
                 capture_output=True,
                 timeout=30,
                 text=True

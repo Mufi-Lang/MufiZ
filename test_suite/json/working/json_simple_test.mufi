@@ -1,3 +1,8 @@
+from collections import hash_table, put;
+from json import json_get, json_set, json_stringify;
+
+from json import json_is_valid, json_parse;
+
 // Test Suite: Simple JSON functionality
 // Tests basic JSON operations using assert statements
 
@@ -8,7 +13,7 @@ fun test_json_validation() {
 
     // Valid JSON
     assert(json_is_valid("42"), true);
-    assert(json_is_valid("\"hello\""), true);
+    assert(json_is_valid(""" "hello" """), true);
     assert(json_is_valid("true"), true);
     assert(json_is_valid("null"), true);
     assert(json_is_valid("{}"), true);
@@ -28,7 +33,7 @@ fun test_json_parsing() {
     var num = json_parse("42");
     assert(num, 42);
 
-    var str = json_parse("\"hello\"");
+    var str = json_parse(""" "hello" """);
     assert(str, "hello");
 
     var bool_val = json_parse("true");
@@ -38,7 +43,7 @@ fun test_json_parsing() {
     assert(null_val, nil);
 
     // Parse object
-    var obj = json_parse("{\"name\": \"John\", \"age\": 30}");
+    var obj = json_parse(""" {"name": "John", "age": 30} """);
     assert(json_get(obj, "name"), "John");
     assert(json_get(obj, "age"), 30);
 
@@ -50,7 +55,7 @@ fun test_json_stringify() {
 
     // Stringify primitives
     assert(json_stringify(42), "42");
-    assert(json_stringify("hello"), "\"hello\"");
+    assert(json_stringify("hello"), """ "hello" """);
     assert(json_stringify(true), "true");
     assert(json_stringify(nil), "null");
 
@@ -66,7 +71,7 @@ fun test_json_stringify() {
 fun test_json_operations() {
     print("\n[Test] JSON operations");
 
-    var obj = json_parse("{\"count\": 0}");
+    var obj = json_parse(""" {"count": 0} """);
 
     // Get value
     assert(json_get(obj, "count"), 0);
@@ -85,7 +90,7 @@ fun test_json_operations() {
 fun test_json_roundtrip() {
     print("\n[Test] JSON round-trip");
 
-    var original = "{\"value\": 123, \"flag\": true}";
+    var original = """ {"value": 123, "flag": true} """;
     var parsed = json_parse(original);
     var back_to_json = json_stringify(parsed);
     var reparsed = json_parse(back_to_json);

@@ -349,3 +349,26 @@ pub const tensor_matmul = stdlib_core.DefineFunction(
     &[_][]const u8{"tensor_matmul(m1, m2)"},
     tensor_matmul_impl,
 );
+
+pub fn register() !void {
+    try @import("../stdlib_core.zig").getGlobalRegistry().registerExports("tensor", .{
+        tensor_eye,
+        tensor_rank,
+        tensor_total_size,
+        tensor_get_1d,
+        tensor_set_1d,
+        tensor_get_2d,
+        tensor_set_2d,
+        tensor_sum,
+        tensor_mean,
+        tensor_flatten,
+        tensor_transpose,
+        tensor_matmul,
+        tensor_add_scalar,
+        tensor_scalar_multiply,
+        tensor_add,
+        tensor_subtract,
+        tensor_elem_multiply,
+        tensor_elem_divide,
+    });
+}

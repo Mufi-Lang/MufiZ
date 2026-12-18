@@ -1,3 +1,5 @@
+from matrix import det, eye, horzcat, ones, rank, rref, trace, transpose, zeros;
+
 // Test Suite: Matrix RREF and Rank
 // Tests reduced row echelon form and rank computation
 

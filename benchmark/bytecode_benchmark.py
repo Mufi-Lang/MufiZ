@@ -90,7 +90,7 @@ def sample_peak_rss(command):
 
 
 def compare(binaries, script, checksum, runs, warmups, memory_runs):
-    commands = [[str(binary), "--full-stdlib", "-r", str(script)] for binary in binaries]
+    commands = [[str(binary), "-r", str(script)] for binary in binaries]
     times = [[], []]
     peak_memory = [[], []]
     expected = None

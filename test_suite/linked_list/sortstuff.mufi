@@ -1,3 +1,5 @@
+from collections import linked_list;
+
 var ll = linked_list();
 
 ll.push(3, 1, 5, 4);

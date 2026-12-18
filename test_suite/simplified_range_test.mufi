@@ -1,3 +1,5 @@
+from collections import range_to_array;
+
 // Simplified Range Test
 // This file tests only the most basic range functionality that is known to work
 

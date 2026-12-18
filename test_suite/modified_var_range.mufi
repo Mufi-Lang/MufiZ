@@ -1,3 +1,5 @@
+from collections import range_to_array;
+
 // Modified variable range test
 // This file tests how variable ranges work in the MufiZ language
 

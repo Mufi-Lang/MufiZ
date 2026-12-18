@@ -1,3 +1,5 @@
+from matrix import eye, qr, transpose;
+
 // QR Decomposition Tests
 print "=== QR Decomposition Tests ===\n";
 

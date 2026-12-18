@@ -189,3 +189,12 @@ pub const printf = DefineFunction(
     },
     printf_impl,
 );
+
+pub fn register() !void {
+    try @import("../stdlib_core.zig").getGlobalRegistry().registerExports("io", .{
+        print,
+        printf,
+        println,
+        input,
+    });
+}

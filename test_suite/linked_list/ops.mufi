@@ -1,3 +1,5 @@
+from collections import linked_list;
+
 var ll = linked_list();
 
 assert(ll.push_front(5), nil);

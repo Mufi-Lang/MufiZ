@@ -1,3 +1,5 @@
+from matrix import cholesky, eye, transpose;
+
 // Test Cholesky decomposition (simplified)
 // For symmetric positive definite (SPD) matrices: A = L*L^T
 

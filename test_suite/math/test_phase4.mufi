@@ -9,7 +9,7 @@ print("Seed set to 42, retrieved:" + str(s1));
 // Test randint
 var r1 = randint(1, 10);
 var r2 = randint(1, 10);
-print("randint(1,10):" + str(r1, r2));
+print("randint(1,10):" + str(r1) + ", " + str(r2));
 
 // Test isnan
 print("isnan(1.5):" + str(isnan(1.5)));

@@ -123,7 +123,7 @@ file from the virtual filesystem after the run. Start a fresh instance for each 
 ### JSON diagnostics
 
 Script runs and the terminal REPL use typed execution and print human-readable
-diagnostics by default. Use `--legacy` for scripts that rely on legacy fallbacks.
+diagnostics by default. Import the standard-library modules your script uses.
 
 Use `--diagnostics=json` with `-r` to get the same structured result on
 native MufiZ and WASI:
@@ -165,7 +165,7 @@ On macOS and Linux, separate runs report the median per-process peak RSS in MiB.
 Run an individual workload directly:
 
 ```sh
-./zig-out/bin/mufiz --full-stdlib -r benchmark/workloads/deep_recursion.mufi
+./zig-out/bin/mufiz -r benchmark/workloads/deep_recursion.mufi
 ```
 
 Regular builds enable constant folding during bytecode emission. Use

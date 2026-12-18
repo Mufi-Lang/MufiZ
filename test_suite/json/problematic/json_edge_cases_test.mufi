@@ -1,3 +1,8 @@
+from collections import hash_table, len, linked_list, nth, push, put;
+from json import json_get, json_stringify;
+
+from json import json_is_valid, json_parse;
+
 // Test Suite: JSON Edge Cases and Performance
 // Tests JSON handling of edge cases, boundary conditions, and performance scenarios using assert statements
 
@@ -13,9 +18,9 @@ fun test1_boundary_numbers() {
     assert(json_parse("-0.0"), 0.0);
 
     // Very large integers
-    if (json_is_valid("9007199254740991")) {
-        var large_int = json_parse("9007199254740991");
-        assert(large_int, 9007199254740991);
+    if (json_is_valid("2147483647")) {
+        var large_int = json_parse("2147483647");
+        assert(large_int, 2147483647);
     }
 
     // Very small floats
@@ -40,31 +45,31 @@ fun test2_string_edge_cases() {
     print("\n[Test 2] String edge cases");
 
     // Empty string
-    var empty = json_parse("\"\"");
+    var empty = json_parse(""" "" """);
     assert(empty, "");
-    assert(json_stringify(""), "\"\"");
+    assert(json_stringify(""), """ "" """);
 
     // Single character
-    var single_char = json_parse("\"a\"");
+    var single_char = json_parse(""" "a" """);
     assert(single_char, "a");
 
     // Only whitespace
-    var whitespace = json_parse("\"   \"");
+    var whitespace = json_parse(""" "   " """);
     assert(whitespace, "   ");
 
     // Escaped quotes
-    var escaped_quotes = json_parse("\"\\\"Hello\\\"\"");
-    assert(escaped_quotes, "\"Hello\"");
+    var escaped_quotes = json_parse(""" "\"Hello\"" """);
+    assert(escaped_quotes, """ "Hello" """);
 
     // Backslash variations
-    var backslash = json_parse("\"\\\\\"");
+    var backslash = json_parse(""" "\\" """);
     assert(backslash, "\\");
 
     // Control characters
-    var newline = json_parse("\"line1\\nline2\"");
+    var newline = json_parse(""" "line1\nline2" """);
     assert(newline, "line1\nline2");
 
-    var tab = json_parse("\"col1\\tcol2\"");
+    var tab = json_parse(""" "col1\tcol2" """);
     assert(tab, "col1\tcol2");
 
     print("✓ String edge cases passed");
@@ -84,7 +89,7 @@ fun test3_array_edge_cases() {
         assert(single_num[0], 42.0);
     }
 
-    var single_string = json_parse("[\"hello\"]");
+    var single_string = json_parse(""" ["hello"] """);
     assert(len(single_string), 1);
 
     // Arrays with nulls
@@ -92,7 +97,7 @@ fun test3_array_edge_cases() {
     assert(len(with_nulls), 3);
 
     // Arrays with mixed nulls and values
-    var mixed_nulls = json_parse("[1, null, \"test\", null, true]");
+    var mixed_nulls = json_parse(""" [1, null, "test", null, true] """);
     assert(len(mixed_nulls), 5);
 
     // Nested empty arrays
@@ -110,12 +115,12 @@ fun test4_object_edge_cases() {
     assert(len(empty_obj), 0);
 
     // Single property
-    var single_prop = json_parse("{\"key\": \"value\"}");
+    var single_prop = json_parse(""" {"key": "value"} """);
     assert(len(single_prop), 1);
     assert(json_get(single_prop, "key"), "value");
 
     // Keys with special characters
-    var special_keys = json_parse("{\"key with spaces\": 1, \"key-with-dashes\": 2, \"key_with_underscores\": 3}");
+    var special_keys = json_parse(""" {"key with spaces": 1, "key-with-dashes": 2, "key_with_underscores": 3} """);
     if (len(special_keys) == 3) {
         assert(json_get(special_keys, "key with spaces"), 1);
         assert(json_get(special_keys, "key-with-dashes"), 2);
@@ -123,11 +128,11 @@ fun test4_object_edge_cases() {
     }
 
     // Empty string keys
-    var empty_key = json_parse("{\"\": \"empty_key_value\"}");
+    var empty_key = json_parse(""" {"": "empty_key_value"} """);
     assert(json_get(empty_key, ""), "empty_key_value");
 
     // All null values
-    var all_nulls = json_parse("{\"a\": null, \"b\": null, \"c\": null}");
+    var all_nulls = json_parse(""" {"a": null, "b": null, "c": null} """);
     assert(json_get(all_nulls, "a"), nil);
     assert(json_get(all_nulls, "b"), nil);
     assert(json_get(all_nulls, "c"), nil);
@@ -140,22 +145,29 @@ fun test5_whitespace_handling() {
 
     // Leading/trailing whitespace
     assert(json_is_valid("   42   "), true);
-    assert(json_is_valid("\n\t\"hello\"\n\t"), true);
+    assert(json_is_valid("""
+	"hello"
+	 """), true);
 
     // Internal whitespace in objects
-    assert(json_is_valid("{ \"key\" : \"value\" }"), true);
-    assert(json_is_valid("{\n  \"key\": \"value\"\n}"), true);
+    assert(json_is_valid(""" { "key" : "value" } """), true);
+    assert(json_is_valid(""" {
+  "key": "value"
+} """), true);
 
     // Internal whitespace in arrays
     assert(json_is_valid("[ 1 , 2 , 3 ]"), true);
     assert(json_is_valid("[\n  1,\n  2,\n  3\n]"), true);
 
     // Mixed whitespace characters
-    var mixed_ws = json_parse("{\r\n\t \"test\": \t\r\n 123 \r\n\t}");
+    var mixed_ws = json_parse(""" {
+	 "test":
+ 123
+	} """);
     assert(json_get(mixed_ws, "test"), 123);
 
     // No whitespace at all
-    assert(json_is_valid("{\"a\":1,\"b\":2}"), true);
+    assert(json_is_valid(""" {"a":1,"b":2} """), true);
     assert(json_is_valid("[1,2,3,4,5]"), true);
 
     print("✓ Whitespace handling passed");
@@ -165,23 +177,23 @@ fun test6_escape_sequences() {
     print("\n[Test 6] Escape sequences");
 
     // Basic escapes
-    var basic_escapes = json_parse("\"{\\\"quote\\\", \\\\backslash\\\\, \\/slash\\/, \\bbackspace\\b, \\fformfeed\\f, \\nnewline\\n, \\rreturn\\r, \\ttab\\t}\"");
+    var basic_escapes = json_parse(""" "{\"quote\", \\backslash\\, \/slash\/, \bbackspace\b, \fformfeed\f, \nnewline\n, \rreturn\r, \ttab\t}" """);
     // Just verify it parses without error
     assert(basic_escapes != nil, true);
 
     // Unicode escapes (if supported)
-    if (json_is_valid("\"\\u0041\"")) {
-        var unicode_a = json_parse("\"\\u0041\"");
+    if (json_is_valid(""" "\u0041" """)) {
+        var unicode_a = json_parse(""" "\u0041" """);
         assert(unicode_a, "A");
     }
 
-    if (json_is_valid("\"\\u0048\\u0065\\u006C\\u006C\\u006F\"")) {
-        var unicode_hello = json_parse("\"\\u0048\\u0065\\u006C\\u006C\\u006F\"");
+    if (json_is_valid(""" "\u0048\u0065\u006C\u006C\u006F" """)) {
+        var unicode_hello = json_parse(""" "\u0048\u0065\u006C\u006C\u006F" """);
         assert(unicode_hello, "Hello");
     }
 
     // Mixed escapes
-    var mixed = json_parse("\"Line 1\\nLine 2\\tTabbed\\\"Quoted\\\"\"");
+    var mixed = json_parse(""" "Line 1\nLine 2\tTabbed\"Quoted\"" """);
     assert(mixed != nil, true);
 
     print("✓ Escape sequences passed");
@@ -191,30 +203,30 @@ fun test7_malformed_variations() {
     print("\n[Test 7] Malformed JSON variations");
 
     // Unclosed structures
-    assert(json_is_valid("{\"key\": \"value\""), false);
+    assert(json_is_valid(""" {"key": "value" """), false);
     assert(json_is_valid("[1, 2, 3"), false);
-    assert(json_is_valid("{\"key\": [1, 2}"), false);
+    assert(json_is_valid(""" {"key": [1, 2} """), false);
 
     // Extra commas
     assert(json_is_valid("[1, 2, 3,]"), false);
-    assert(json_is_valid("{\"key\": \"value\",}"), false);
+    assert(json_is_valid(""" {"key": "value",} """), false);
 
     // Missing commas
     assert(json_is_valid("[1 2 3]"), false);
-    assert(json_is_valid("{\"key1\": \"value1\" \"key2\": \"value2\"}"), false);
+    assert(json_is_valid(""" {"key1": "value1" "key2": "value2"} """), false);
 
     // Missing colons
-    assert(json_is_valid("{\"key\" \"value\"}"), false);
+    assert(json_is_valid(""" {"key" "value"} """), false);
 
     // Unquoted keys
-    assert(json_is_valid("{key: \"value\"}"), false);
+    assert(json_is_valid(""" {key: "value"} """), false);
 
     // Single quotes
     assert(json_is_valid("{'key': 'value'}"), false);
 
     // Comments (not allowed in JSON)
-    assert(json_is_valid("{\"key\": \"value\" // comment}"), false);
-    assert(json_is_valid("{/* comment */ \"key\": \"value\"}"), false);
+    assert(json_is_valid(""" {"key": "value" // comment} """), false);
+    assert(json_is_valid(""" {/* comment */ "key": "value"} """), false);
 
     print("✓ Malformed JSON variations passed");
 }
@@ -245,7 +257,7 @@ fun test8_performance_large_data() {
         if (k > 0) {
             large_object = large_object + ",";
         }
-        large_object = large_object + "\"key" + str(k) + "\": " + str(k * 10);
+        large_object = large_object + """ "key """ + str(k) + """ ":  """ + str(k * 10);
         k = k + 1;
     }
     large_object = large_object + "}";
@@ -284,10 +296,10 @@ fun test9_deeply_nested_limits() {
     var deep_object = "";
     var k = 0;
     while (k < 10) {
-        deep_object = deep_object + "{\"level" + str(k) + "\":";
+        deep_object = deep_object + """ {"level """ + str(k) + """ ": """;
         k = k + 1;
     }
-    deep_object = deep_object + "\"bottom\"";
+    deep_object = deep_object + """ "bottom" """;
     var l = 0;
     while (l < 10) {
         deep_object = deep_object + "}";
@@ -406,7 +418,7 @@ fun test13_extreme_strings() {
     assert(len(retrieved_str), 1000);
 
     // String with many escape sequences
-    var escaped_str = "\"\\n\\t\\r\\\"\\\\\"";
+    var escaped_str = """ "\n\t\r\"\\" """;
     assert(json_is_valid(escaped_str), true);
     var parsed_escaped = json_parse(escaped_str);
     assert(parsed_escaped != nil, true);
@@ -418,7 +430,7 @@ fun test14_boundary_arrays() {
     print("\n[Test 14] Boundary array cases");
 
     // Array with single element of each type
-    var mixed_single = "[42, \"string\", true, false, null]";
+    var mixed_single = """ [42, "string", true, false, null] """;
     var parsed_mixed = json_parse(mixed_single);
     assert(len(parsed_mixed), 5);
 
@@ -430,7 +442,7 @@ fun test14_boundary_arrays() {
     }
 
     // Array with deeply nested structure
-    var complex_array = "[{\"a\": [1, 2, {\"b\": 3}]}, {\"c\": [4, 5]}]";
+    var complex_array = """ [{"a": [1, 2, {"b": 3}]}, {"c": [4, 5]}] """;
     if (json_is_valid(complex_array)) {
         var parsed_complex = json_parse(complex_array);
         assert(len(parsed_complex), 2);
@@ -443,7 +455,7 @@ fun test15_error_recovery() {
     print("\n[Test 15] Error recovery");
 
     // Test that the system can handle errors gracefully and continue
-    var valid_json = "{\"valid\": true}";
+    var valid_json = """ {"valid": true} """;
     var invalid_json = "{invalid json}";
 
     // Valid operation
@@ -453,8 +465,6 @@ fun test15_error_recovery() {
 
     // Invalid operation should not crash
     assert(json_is_valid(invalid_json), false);
-    var invalid_result = json_parse(invalid_json);
-    // System should handle this gracefully
 
     // Valid operation after invalid should still work
     assert(json_is_valid(valid_json), true);

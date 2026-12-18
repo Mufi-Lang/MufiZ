@@ -1,3 +1,8 @@
+from collections import get, vari;
+
+from collections import hash_table, len, linked_list, nth, pairs, push, put;
+from json import json_get, json_is_valid, json_parse, json_set, json_stringify;
+
 // Test Suite: JSON Integration with other MufiZ features
 // Tests JSON functionality combined with other language features using assert statements
 
@@ -142,7 +147,7 @@ fun test5_json_with_functions() {
 fun test6_json_conditional_logic() {
     print("\n[Test 6] JSON with conditional logic");
 
-    var config_json = "{\"debug\": true, \"port\": 8080, \"database\": \"postgres\"}";
+    var config_json = """ {"debug": true, "port": 8080, "database": "postgres"} """;
     var config = json_parse(config_json);
 
     // Conditional logic based on JSON values
@@ -169,7 +174,7 @@ fun test7_json_data_transformation() {
     print("\n[Test 7] JSON data transformation");
 
     // Transform JSON data
-    var users_json = "[{\"id\": 1, \"name\": \"Alice\"}, {\"id\": 2, \"name\": \"Bob\"}, {\"id\": 3, \"name\": \"Charlie\"}]";
+    var users_json = """ [{"id": 1, "name": "Alice"}, {"id": 2, "name": "Bob"}, {"id": 3, "name": "Charlie"}] """;
     var users = json_parse(users_json);
 
     // Transform to hash table indexed by ID
@@ -259,7 +264,7 @@ fun test9_json_with_mathematical_operations() {
 fun test10_json_nested_data_access() {
     print("\n[Test 10] JSON nested data access");
 
-    var complex_json = "{\"company\": {\"name\": \"TechCorp\", \"employees\": [{\"name\": \"Alice\", \"department\": \"Engineering\"}, {\"name\": \"Bob\", \"department\": \"Sales\"}], \"location\": {\"city\": \"San Francisco\", \"country\": \"USA\"}}}";
+    var complex_json = """ {"company": {"name": "TechCorp", "employees": [{"name": "Alice", "department": "Engineering"}, {"name": "Bob", "department": "Sales"}], "location": {"city": "San Francisco", "country": "USA"}}} """;
 
     var company = json_parse(complex_json);
 
@@ -288,7 +293,7 @@ fun test10_json_nested_data_access() {
 fun test11_json_with_control_flow() {
     print("\n[Test 11] JSON with control flow");
 
-    var settings_json = "{\"features\": [\"auth\", \"logging\", \"cache\"], \"version\": \"2.1.0\"}";
+    var settings_json = """ {"features": ["auth", "logging", "cache"], "version": "2.1.0"} """;
     var settings = json_parse(settings_json);
 
     // Check for specific features
@@ -328,11 +333,11 @@ fun test12_json_error_handling_integration() {
     var i = 0;
     while (i < 5) {
         var config_str = "";
-        if (i == 0) config_str = "{\"name\": \"config1\", \"value\": 123}";
+        if (i == 0) config_str = """ {"name": "config1", "value": 123} """;
         if (i == 1) config_str = "{invalid json}";
-        if (i == 2) config_str = "{\"name\": \"config2\", \"value\": 456}";
+        if (i == 2) config_str = """ {"name": "config2", "value": 456} """;
         if (i == 3) config_str = "[1, 2, 3, 4]";
-        if (i == 4) config_str = "{\"name\": \"config3\", \"value\": 789}";
+        if (i == 4) config_str = """ {"name": "config3", "value": 789} """;
 
         if (json_is_valid(config_str)) {
             var config = json_parse(config_str);

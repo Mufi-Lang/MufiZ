@@ -1,181 +1,108 @@
 const std = @import("std");
-const builtin = @import("builtin");
+const core = @import("../stdlib_core.zig");
+const system = @import("../system.zig");
+const calendar = @import("calendar.zig");
+const object = @import("../object.zig");
+const vm = @import("../vm.zig");
 const Value = @import("../value.zig").Value;
-const stdlib_core = @import("../stdlib_core.zig");
-const DefineFunction = stdlib_core.DefineFunction;
-const ParamSpec = stdlib_core.ParamSpec;
-const ParamType = stdlib_core.ParamType;
-const NoParams = stdlib_core.NoParams;
-const OneNumber = stdlib_core.OneNumber;
 
-// Implementation functions
-
-fn now_impl(argc: i32, args: [*]Value) Value {
-    _ = argc;
-    _ = args;
-    const time = std.time.timestamp();
-    return Value.init_int(@intCast(time));
+fn milliseconds(comptime clock: std.Io.Clock) fn (i32, [*]Value) Value {
+    return struct {
+        fn call(_: i32, _: [*]Value) Value {
+            return Value.init_double(@floatFromInt(clock.now(system.global_io).toMilliseconds()));
+        }
+    }.call;
 }
 
-fn now_ns_impl(argc: i32, args: [*]Value) Value {
-    _ = argc;
-    _ = args;
-    const time = std.time.nanoTimestamp();
-    return Value.init_double(@floatFromInt(time));
-}
-
-fn now_ms_impl(argc: i32, args: [*]Value) Value {
-    _ = argc;
-    _ = args;
-    const time = std.time.milliTimestamp();
-    return Value.init_double(@floatFromInt(time));
-}
-
-fn now_us_impl(argc: i32, args: [*]Value) Value {
-    _ = argc;
-    _ = args;
-    const time = std.time.microTimestamp();
-    return Value.init_double(@floatFromInt(time));
-}
-
-fn sleep_impl(argc: i32, args: [*]Value) Value {
-    _ = argc;
-    const seconds = args[0].as_num_double();
-    const nanoseconds = @as(u64, @intFromFloat(seconds * 1_000_000_000));
-    if (builtin.target.cpu.arch != .wasm32) {
-        std.Thread.sleep(nanoseconds);
-    }
+fn sleepMs(_: i32, args: [*]Value) Value {
+    const duration = args[0].as_int();
+    if (duration < 0)
+        return core.diagnosticError(error.InvalidArgument, "INVALID_DURATION", "sleep_ms() requires a nonnegative integer.", .{});
+    if (duration != 0) system.global_io.sleep(.fromMilliseconds(duration), .awake) catch |err|
+        return core.diagnosticError(error.TimeError, "TIME_ERROR", "sleep_ms() failed ({s}).", .{@errorName(err)});
     return Value.init_nil();
 }
 
-fn sleep_ms_impl(argc: i32, args: [*]Value) Value {
-    _ = argc;
-    const milliseconds = args[0].as_num_double();
-    const nanoseconds = @as(u64, @intFromFloat(milliseconds * 1_000_000));
-    if (builtin.target.cpu.arch != .wasm32) {
-        std.Thread.sleep(nanoseconds);
+const unix_ms = core.DefineFunction("unix_ms", "time", "Return wall-clock milliseconds since the Unix epoch as a double.", core.NoParams, .double, &.{}, milliseconds(.real));
+const monotonic_ms = core.DefineFunction("monotonic_ms", "time", "Return monotonic milliseconds as a double for measuring elapsed time.", core.NoParams, .double, &.{}, milliseconds(.awake));
+const sleep_ms = core.DefineFunction("sleep_ms", "time", "Wait for a nonnegative number of milliseconds and return nil.", &.{
+    .{ .name = "milliseconds", .type = .int },
+}, .nil, &.{}, sleepMs);
+
+fn invalidDate() Value {
+    return core.diagnosticError(error.InvalidArgument, "INVALID_DATE", "Use a valid date in years 0001 through 9999 with whole-millisecond precision.", .{});
+}
+
+const calendar_fields = .{ "year", "month", "day", "hour", "minute", "second", "millisecond" };
+
+fn readParts(value: Value) !calendar.Parts {
+    if (!value.is_obj_type(.OBJ_HASH_TABLE)) return error.InvalidType;
+    const map = value.as_hash_table();
+    var parts: calendar.Parts = undefined;
+    inline for (calendar_fields, 0..) |field, index| {
+        const key = object.copyString(field.ptr, field.len);
+        @field(parts, field) = if (map.get(key)) |part| read: {
+            if (!part.is_int()) return error.InvalidType;
+            break :read part.as_int();
+        } else if (index < 3) return error.InvalidDate else 0;
     }
-    return Value.init_nil();
+    return parts;
 }
 
-fn sleep_us_impl(argc: i32, args: [*]Value) Value {
-    _ = argc;
-    const microseconds = args[0].as_num_double();
-    const nanoseconds = @as(u64, @intFromFloat(microseconds * 1_000));
-    if (builtin.target.cpu.arch != .wasm32) {
-        std.Thread.sleep(nanoseconds);
+fn timestamp(value: Value) !i64 {
+    const number = value.as_num_double();
+    if (!std.math.isFinite(number) or @trunc(number) != number or @abs(number) > 9_007_199_254_740_991.0)
+        return error.InvalidDate;
+    return @intFromFloat(number);
+}
+
+fn fromUtcParts(_: i32, args: [*]Value) Value {
+    const parts = readParts(args[0]) catch |err| {
+        if (err == error.InvalidType)
+            return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "UTC parts must be a hash map of integer fields.", .{});
+        return invalidDate();
+    };
+    return Value.init_double(@floatFromInt(calendar.fromParts(parts) catch return invalidDate()));
+}
+
+fn utcParts(_: i32, args: [*]Value) Value {
+    const parts = calendar.toParts(timestamp(args[0]) catch return invalidDate()) catch return invalidDate();
+    const map = object.HashTable.init();
+    const result = Value.init_obj(@ptrCast(map));
+    vm.push(result);
+    defer _ = vm.pop();
+    inline for (calendar_fields) |field| {
+        const key = object.copyString(field.ptr, field.len);
+        if (!map.put(key, Value.init_int(@intCast(@field(parts, field)))))
+            return core.diagnosticError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not allocate UTC parts.", .{});
     }
-    return Value.init_nil();
+    return result;
 }
 
-fn time_diff_impl(argc: i32, args: [*]Value) Value {
-    _ = argc;
-    const start_time = args[0].as_num_double();
-    const end_time = args[1].as_num_double();
-    return Value.init_double(end_time - start_time);
+fn parseIso(_: i32, args: [*]Value) Value {
+    const parsed = calendar.parse(args[0].as_zstring()) catch return invalidDate();
+    return Value.init_double(@floatFromInt(parsed));
 }
 
-// Public function wrappers with metadata
+fn formatIso(_: i32, args: [*]Value) Value {
+    const parts = calendar.toParts(timestamp(args[0]) catch return invalidDate()) catch return invalidDate();
+    var buffer: [24]u8 = undefined;
+    const text = std.fmt.bufPrint(&buffer, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}Z", .{
+        @as(u16, @intCast(parts.year)),        @as(u8, @intCast(parts.month)),  @as(u8, @intCast(parts.day)),
+        @as(u8, @intCast(parts.hour)),         @as(u8, @intCast(parts.minute)), @as(u8, @intCast(parts.second)),
+        @as(u16, @intCast(parts.millisecond)),
+    }) catch unreachable;
+    return Value.init_obj(@ptrCast(object.copyString(text.ptr, text.len)));
+}
 
-pub const now = DefineFunction(
-    "now",
-    "time",
-    "Get current Unix timestamp in seconds",
-    NoParams,
-    .int,
-    &[_][]const u8{
-        "now() -> 1703123456",
-    },
-    now_impl,
-);
+const Timestamp = [_]core.ParamSpec{.{ .name = "timestamp_ms", .type = .number }};
+const format_iso8601 = core.DefineFunction("format_iso8601", "time", "Format Unix milliseconds as UTC ISO 8601.", &Timestamp, .string, &.{}, formatIso);
+const parse_iso8601 = core.DefineFunction("parse_iso8601", "time", "Parse an ISO 8601 timestamp with Z or a numeric offset.", &.{.{ .name = "text", .type = .string }}, .double, &.{}, parseIso);
+const utc_parts = core.DefineFunction("utc_parts", "time", "Return UTC calendar fields for Unix milliseconds.", &Timestamp, .object, &.{}, utcParts);
+const from_utc_parts = core.DefineFunction("from_utc_parts", "time", "Convert UTC calendar fields to Unix milliseconds.", &.{.{ .name = "parts", .type = .object }}, .double, &.{}, fromUtcParts);
 
-pub const now_ns = DefineFunction(
-    "now_ns",
-    "time",
-    "Get current timestamp in nanoseconds",
-    NoParams,
-    .double,
-    &[_][]const u8{
-        "now_ns() -> 1703123456789123456.0",
-    },
-    now_ns_impl,
-);
-
-pub const now_ms = DefineFunction(
-    "now_ms",
-    "time",
-    "Get current timestamp in milliseconds",
-    NoParams,
-    .double,
-    &[_][]const u8{
-        "now_ms() -> 1703123456789.0",
-    },
-    now_ms_impl,
-);
-
-pub const now_us = DefineFunction(
-    "now_us",
-    "time",
-    "Get current timestamp in microseconds",
-    NoParams,
-    .double,
-    &[_][]const u8{
-        "now_us() -> 1703123456789123.0",
-    },
-    now_us_impl,
-);
-
-pub const sleep = DefineFunction(
-    "sleep",
-    "time",
-    "Sleep for specified number of seconds",
-    OneNumber,
-    .nil,
-    &[_][]const u8{
-        "sleep(1.5) -> nil  // Sleeps for 1.5 seconds",
-        "sleep(0.1) -> nil  // Sleeps for 100 milliseconds",
-    },
-    sleep_impl,
-);
-
-pub const sleep_ms = DefineFunction(
-    "sleep_ms",
-    "time",
-    "Sleep for specified number of milliseconds",
-    OneNumber,
-    .nil,
-    &[_][]const u8{
-        "sleep_ms(500) -> nil  // Sleeps for 500 milliseconds",
-        "sleep_ms(1000) -> nil  // Sleeps for 1 second",
-    },
-    sleep_ms_impl,
-);
-
-pub const sleep_us = DefineFunction(
-    "sleep_us",
-    "time",
-    "Sleep for specified number of microseconds",
-    OneNumber,
-    .nil,
-    &[_][]const u8{
-        "sleep_us(500000) -> nil  // Sleeps for 500 milliseconds",
-        "sleep_us(1000000) -> nil  // Sleeps for 1 second",
-    },
-    sleep_us_impl,
-);
-
-pub const time_diff = DefineFunction(
-    "time_diff",
-    "time",
-    "Calculate the difference between two timestamps",
-    &[_]ParamSpec{
-        .{ .name = "start", .type = .number },
-        .{ .name = "end", .type = .number },
-    },
-    .double,
-    &[_][]const u8{
-        "time_diff(1000, 2000) -> 1000.0",
-        "time_diff(now_ms(), now_ms() + 500) -> ~500.0",
-    },
-    time_diff_impl,
-);
+pub fn register() !void {
+    try core.getGlobalRegistry().registerExports("time", .{
+        unix_ms, monotonic_ms, sleep_ms, format_iso8601, parse_iso8601, utc_parts, from_utc_parts,
+    });
+}

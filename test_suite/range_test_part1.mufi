@@ -1,3 +1,5 @@
+from collections import range_to_array;
+
 // Range Test Part 1: Basic Range Creation and Iteration
 // This file tests the most basic range functionality in MufiZ
 // Created to test just the working parts of range features

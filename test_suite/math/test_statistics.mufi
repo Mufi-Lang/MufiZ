@@ -1,3 +1,5 @@
+from collections import cumprod, cumsum, diff, get, histogram, len, linspace, median, moving_average, percentile, quantile;
+
 // Test Phase 3 statistical functions
 
 // Test median

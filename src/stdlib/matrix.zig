@@ -682,3 +682,35 @@ pub const cholesky = DefineFunction(
     &[_][]const u8{ "cholesky(A) -> #{\"L\": lower_triangular_matrix}", "result = cholesky(A); if (result != null) L = result[\"L\"];" },
     cholesky_impl,
 );
+
+pub fn register() !void {
+    try @import("../stdlib_core.zig").getGlobalRegistry().registerExports("matrix", .{
+        eye,
+        ones,
+        zeros,
+        rand,
+        randn,
+        transpose,
+        det,
+        inv,
+        trace,
+        size,
+        norm,
+        matrix_get,
+        matrix_set,
+        flatten,
+        horzcat,
+        vertcat,
+        matrix_create,
+        reshape,
+        rref,
+        rank,
+        lu,
+        solve,
+        qr,
+        eig,
+        svd,
+        cholesky,
+        condNumber,
+    });
+}

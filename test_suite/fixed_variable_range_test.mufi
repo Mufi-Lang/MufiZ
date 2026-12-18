@@ -1,3 +1,5 @@
+from collections import range_to_array;
+
 // Fixed Variable Range Test
 // This file tests ranges with variables in a way that should work with MufiZ
 

@@ -1,3 +1,5 @@
+from symbolic import sym_add, sym_const, sym_div, sym_mul, sym_negate, sym_pow, sym_sub, sym_to_string, sym_var;
+
 // Test symbolic arithmetic operations
 print("=== TESTING SYMBOLIC ARITHMETIC ===\n");
 

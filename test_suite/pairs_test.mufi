@@ -1,3 +1,5 @@
+from collections import hash_table, len, linked_list;
+
 // Test Suite: Pairs Functionality
 // Tests the pair creation and manipulation features
 

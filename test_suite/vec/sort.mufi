@@ -1,3 +1,5 @@
+from collections import fvec, linspace;
+
 var a = fvec(4);
 var b = linspace(1.0, 4.0, 4);
 

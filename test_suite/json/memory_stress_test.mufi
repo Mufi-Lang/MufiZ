@@ -1,3 +1,7 @@
+from collections import linked_list;
+from collections import hash_table, nth, put;
+from json import json_get, json_is_valid, json_parse, json_stringify;
+
 // Memory Stress Test for JSON Operations
 // This test verifies that the allocator tracking fixes are working correctly
 // and that we can handle intensive JSON operations without memory crashes or leaks
@@ -79,14 +83,15 @@ fun test_nested_json_operations() {
 fun test_rapid_json_parsing() {
     print("\n[Test 4] Rapid JSON parsing stress test");
 
-    var test_cases = [
+    var test_cases = linked_list();
+    test_cases.push(
         "42",
-        "\"hello\"",
+        """ "hello" """,
         "true",
         "false",
         "null",
         "[1,2,3,4,5]"
-    ];
+    );
 
     var i = 0;
     while (i < 100) {

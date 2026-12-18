@@ -1,3 +1,5 @@
+from collections import range_to_array;
+
 // Simplified Range Test Suite
 // This file tests the essential range functionality in MufiZ
 // Created to replace multiple failing range tests

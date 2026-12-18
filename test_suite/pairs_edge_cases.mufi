@@ -1,3 +1,5 @@
+from collections import hash_table, linked_list;
+
 // Test Suite: Pairs Edge Cases
 // Tests edge cases and special scenarios for pairs functionality
 

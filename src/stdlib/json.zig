@@ -639,3 +639,14 @@ pub const json_set = DefineFunction(
     },
     json_set_impl,
 );
+
+pub fn register() !void {
+    try @import("../stdlib_core.zig").getGlobalRegistry().registerExports("json", .{
+        json_parse,
+        json_stringify,
+        json_is_valid,
+        json_pretty,
+        json_get,
+        json_set,
+    });
+}

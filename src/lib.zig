@@ -123,6 +123,8 @@ pub fn deinit() void {
     const module_registry = @import("module_registry.zig");
     module_registry.deinit();
 
+    @import("stdlib/network.zig").deinitServers();
+
     // Free the virtual machine
     vm.freeVM();
 

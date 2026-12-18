@@ -1,3 +1,5 @@
+from symbolic import sym_add, sym_const, sym_derivative, sym_evaluate, sym_mul, sym_pow, sym_sub, sym_substitute, sym_to_string, sym_var;
+
 // Comprehensive symbolic math test: quadratic formula
 // Demonstrates combining multiple symbolic operations
 print("=== SYMBOLIC QUADRATIC FORMULA TEST ===\n");

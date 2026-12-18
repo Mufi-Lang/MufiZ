@@ -298,7 +298,17 @@ pub fn run(allocator: std.mem.Allocator) !void {
     defer runner.deinit();
 
     try runner.setMain(@constCast(entry_point));
-    try runner.runFile();
+    const execution = @import("execution.zig");
+    var context = execution.ExecutionContext.init(allocator);
+    defer context.deinit();
+    runner.runFileWithContext(&context) catch |err| {
+        var stderr = std.Io.File.stderr().writerStreaming(system.global_io, &.{});
+        try execution.writeText(&stderr.interface, &context, err, .{
+            .path = entry_point,
+            .bytes = runner.main orelse "",
+        }, system.global_io);
+        return err;
+    };
 }
 
 /// Read the entry point from mufi.zon

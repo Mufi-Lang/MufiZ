@@ -1,3 +1,5 @@
+from matrix import zeros;
+
 // Matrix indexing calculations and operations - Part 2
 // Tests for matrix calculations, row/column operations, and arithmetic
 

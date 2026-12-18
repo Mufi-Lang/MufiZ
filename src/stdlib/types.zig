@@ -392,3 +392,17 @@ pub const is_object = DefineFunction(
     },
     is_object_impl,
 );
+
+pub fn register() !void {
+    try @import("../stdlib_core.zig").getGlobalRegistry().registerExports("types", .{
+        str,
+        int,
+        double,
+        bool_fn,
+        type_of,
+        is_nil,
+        is_string,
+        is_number,
+        is_bool,
+    });
+}

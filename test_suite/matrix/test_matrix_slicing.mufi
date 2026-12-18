@@ -1,3 +1,5 @@
+from matrix import det;
+
 // Test matrix slicing with colon syntax
 
 print "=== Matrix Slicing Tests ===";

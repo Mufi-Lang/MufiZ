@@ -29,26 +29,6 @@ logger = logging.getLogger(__name__)
 # Path to mufiz binary and flag to enable full stdlib (compat mode)
 MUFIZ_BIN = "./zig-out/bin/mufiz"
 MUFIZ_WASM = "./zig-out/wasm/mufiz.wasm"
-FULL_STDLIB_FLAG = "--full-stdlib"
-
-# These fixtures exercise behavior that predates typed diagnostics.
-# Keep the compatibility path covered without masking typed failures elsewhere.
-LEGACY_FIXTURES = {
-    "math/test_integration_phases.mufi",  # Unqualified, undefined math names
-    "math/test_constants.mufi",
-    "math/test_vector_operations.mufi",  # Dimension mismatch returns a sentinel
-    "math/test_phase4.mufi",  # Obsolete conversion call signatures
-    "matrix/test_matrix_integration.mufi",
-    "json/json_simple_test.mufi",  # Permissive parsing or legacy fallback values
-    "json/problematic/json_integration_test.mufi",
-    "json/problematic/json_edge_cases_test.mufi",
-    "json/json_advanced_test_partial.mufi",
-    "json/working/json_simple_test.mufi",
-    "json/working/json_basic_test.mufi",
-    "json/memory_stress_test.mufi",
-    "json/json_basic_test.mufi",
-}
-
 
 
 def run_test(num, test_file_path, interpreter):
@@ -76,9 +56,7 @@ def run_test(num, test_file_path, interpreter):
 
         # Run the test file with timeout to prevent hangs
         # Build command using constants so it's easy to change globally
-        cmd = [*interpreter, FULL_STDLIB_FLAG, "-r", test_file_path]
-        if os.path.relpath(test_file_path, "test_suite").replace(os.sep, "/") in LEGACY_FIXTURES:
-            cmd.append("--legacy")
+        cmd = [*interpreter, "-r", test_file_path]
         logger.debug(f"Running command: {cmd}")
         result = subprocess.run(
             cmd,
@@ -324,14 +302,175 @@ def check_json_diagnostics(interpreter, directory):
         ("var vector = {1}; vector.get(1);", "IndexOutOfBounds", "INDEX_OUT_OF_BOUNDS"),
         ("var pair = \"key\" => 1; pair.nth(2);", "IndexOutOfBounds", "INDEX_OUT_OF_BOUNDS"),
     ]
+    stdlib_cases += [
+        ('import network; network.url_decode("%XZ");', "InvalidArgument", "INVALID_URL_ESCAPE"),
+        ('import network; network.url_decode("%");', "InvalidArgument", "INVALID_URL_ESCAPE"),
+        ('import network; network.url_encode(1);', "TypeMismatch", "TYPE_MISMATCH"),
+        ('import network; network.url_with_query("https://example.com", #{"page": 1});', "TypeMismatch", "TYPE_MISMATCH"),
+        ('import network; network.url_resolve("/relative", "next");', "InvalidArgument", "INVALID_URL"),
+        ('import network; network.url_resolve("https://example.com", "/bad%ZZ");', "InvalidArgument", "INVALID_URL"),
+    ]
+    if len(interpreter) != 1:
+        stdlib_cases.append(
+            ('import network; network.http_get("http://127.0.0.1/");', "NetworkUnavailable", "NETWORK_UNAVAILABLE"),
+        )
+        stdlib_cases.append(
+            ('import network; network.http_listen(0);', "NetworkUnavailable", "NETWORK_UNAVAILABLE"),
+        )
+        stdlib_cases.append(
+            ('import network; network.http_render(1, 200, "page.html", #{});', "NetworkUnavailable", "NETWORK_UNAVAILABLE"),
+        )
     for source, error, code in stdlib_cases:
         with open(script_path, "w", encoding="utf-8") as script:
             script.write(source)
-        options = ("--full-stdlib",) if source.startswith("import collections") else ()
-        result, envelope = run(script_path, *options)
+        result, envelope = run(script_path)
         diagnostic, = envelope["diagnostics"]
         if result.returncode != 1 or envelope["error"] != error or diagnostic["code"] != code or not diagnostic["stack"]:
             raise ValueError(f"Unexpected standard library diagnostic for {source}: {diagnostic}")
+
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write("""
+            import math as m;
+            import collections;
+            import matrix;
+            import tensor;
+            import io;
+            import types;
+            import utils;
+            import json;
+            import serde;
+            import symbolic;
+            from collections import linked_list;
+            from symbolic import sym_to_string;
+
+            assert(m.PI > 3, true);
+            assert(collections.linked_list().len(), 0);
+            assert(linked_list().len(), 0);
+            assert(matrix.det(matrix.eye(2)), 1);
+            assert(tensor.tensor_rank(tensor.tensor_eye(2)), 2);
+            assert(types.str(7), "7");
+            assert(utils.equals(7, 7), true);
+            assert(json.json_parse("7"), 7);
+            assert(serde.serde_to_json(true), "true");
+            assert(sym_to_string(symbolic.sym_var("x")), "x");
+            io.print("module exports verified");
+        """)
+    result, envelope = run(script_path)
+    if result.returncode or result.stdout.strip() != "module exports verified" or envelope["diagnostics"]:
+        raise ValueError(f"Built-in modules failed in a default build: {result}, {envelope}")
+
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write('import matrix; matrix.pi();')
+    result, envelope = run(script_path)
+    if result.returncode != 1 or envelope["error"] != "ModuleMemberNotFound":
+        raise ValueError(f"Full stdlib leaked a math export into matrix: {result}, {envelope}")
+
+    workspace = os.path.join(directory, "filesystem", "nested").replace(os.sep, "/")
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write(f"""
+            import filesystem as fs;
+            import time;
+            var dir = {json.dumps(workspace)};
+            var file = dir + "/example.txt";
+            print(fs.exists(file) == false);
+            print(fs.make_dir(dir) == nil);
+            print(fs.is_dir(dir));
+            print(fs.write_text(file, "first") == nil);
+            print(fs.is_file(file));
+            print(fs.read_text(file) == "first");
+            print(fs.write_text(file, "café") == nil);
+            print(fs.read_text(file) == "café");
+            print(fs.list_dir(dir).get(0) == "example.txt");
+            var start = time.monotonic_ms();
+            print(time.sleep_ms(2) == nil);
+            print(time.monotonic_ms() - start >= 1);
+            print(time.unix_ms() > 1700000000000.0);
+        """)
+    result, envelope = run(script_path)
+    if result.returncode or result.stdout.split() != ["true"] * 12 or envelope["diagnostics"]:
+        raise ValueError(f"Unexpected filesystem or time result: {result}, {envelope}")
+
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write(f"""
+            import filesystem as fs;
+            import path;
+            import time;
+            var root = {json.dumps(workspace)};
+            var temp = fs.temp_dir(root);
+            var nested = path.join(temp, "nested");
+            fs.make_dir(nested);
+            var file = path.join(nested, "sample.txt");
+            print(fs.append_text(file, "a") == nil);
+            fs.append_text(file, "é");
+            var info = fs.stat(file);
+            print(info.get("kind") == "file");
+            print(info.get("size") == 3.0);
+            print(info.get("mtime_ms") > 0);
+            print(path.parent(file) == nested);
+            print(path.basename(file) == "sample.txt");
+            print(path.extension(file) == ".txt");
+            print(path.extension(".env") == "");
+            print(path.parent("file") == nil);
+            print(fs.walk_dir(temp).contains(path.join("nested", "sample.txt")));
+            var copy = path.join(temp, "copy.txt");
+            fs.copy_file(file, copy);
+            print(fs.read_text(copy) == "aé");
+            fs.write_text(copy, "old");
+            fs.copy_file(file, copy, true);
+            var moved = path.join(temp, "moved.txt");
+            fs.rename(copy, moved);
+            print(fs.exists(copy) == false);
+            print(fs.read_text(moved) == "aé");
+            fs.remove_file(moved);
+            fs.remove_file(file);
+            fs.remove_dir(nested);
+            fs.remove_dir(temp);
+            print(fs.exists(temp) == false);
+            print(time.format_iso8601(-1) == "1969-12-31T23:59:59.999Z");
+            print(time.parse_iso8601("1970-01-01T01:30:00+01:30") == 0.0);
+            print(time.parse_iso8601("1970-01-01T00:00:00.12Z") == 120.0);
+            print(time.format_iso8601(time.from_utc_parts(#{{"year": 2000, "month": 2, "day": 29}})) == "2000-02-29T00:00:00.000Z");
+            var fields = time.utc_parts(time.parse_iso8601("2024-03-01T01:02:03.004-03:30"));
+            print(fields.get("hour") == 4);
+            print(fields.get("minute") == 32);
+            print(fields.get("millisecond") == 4);
+        """)
+    result, envelope = run(script_path)
+    if result.returncode or result.stdout.split() != ["true"] * 21 or envelope["diagnostics"]:
+        raise ValueError(f"Unexpected expanded filesystem, path, or time result: {result}, {envelope}")
+
+    for source, code in [
+        ('import filesystem; filesystem.read_text("");', "INVALID_PATH"),
+        ('import filesystem; filesystem.read_text("missing-fs-test-file.txt");', "FILESYSTEM_ERROR"),
+        ('import time; time.sleep_ms(-1);', "INVALID_DURATION"),
+        ('import time; time.sleep_ms("2");', "TYPE_MISMATCH"),
+        ('import time; time.parse_iso8601("1900-02-29T00:00:00Z");', "INVALID_DATE"),
+        ('import time; time.parse_iso8601("2024-02-29T00:00:00");', "INVALID_DATE"),
+        ('import time; time.format_iso8601(0.5);', "INVALID_DATE"),
+        ('import path; path.join("src", 1);', "TYPE_MISMATCH"),
+    ]:
+        with open(script_path, "w", encoding="utf-8") as script:
+            script.write(source)
+        result, envelope = run(script_path)
+        diagnostic, = envelope["diagnostics"]
+        if result.returncode != 1 or diagnostic["code"] != code:
+            raise ValueError(f"Unexpected filesystem or time diagnostic for {source}: {diagnostic}")
+
+    network_import_cases = [
+        ('import network; url_encode("a+b");', "UndefinedVariable", None),
+        ('import network as net; net.assert(true, true);', "ModuleMemberNotFound", None),
+        ('from network import encodeComponent;', "ModuleMemberNotFound", None),
+        ('from network import url_encod;', "ModuleMemberNotFound", "url_encode"),
+    ]
+    for source, expected_error, expected_fix in network_import_cases:
+        with open(script_path, "w", encoding="utf-8") as script:
+            script.write(source)
+        result, envelope = run(script_path)
+        diagnostic, = envelope["diagnostics"]
+        if result.returncode != 1 or envelope["error"] != expected_error:
+            raise ValueError(f"Unexpected network import result for {source}: {result}, {envelope}")
+        if expected_fix and expected_fix not in [item["fix"] for item in diagnostic["suggestions"]]:
+            raise ValueError(f"Missing network export suggestion for {source}: {diagnostic}")
 
     with open(script_path, "w", encoding="utf-8") as script:
         script.write('print(input() == ""); print(int("0") == 0);')
@@ -341,7 +480,7 @@ def check_json_diagnostics(interpreter, directory):
 
     with open(script_path, "w", encoding="utf-8") as script:
         script.write('import collections as c; var v = c.fvec(8); c.push(v, 2); c.push(v, 4); print(c.mean(v)); print(c.get(c.hash_table(), "missing") == nil); print(input());')
-    result, envelope = run(script_path, "--full-stdlib", input_text="hello\n")
+    result, envelope = run(script_path, input_text="hello\n")
     if result.returncode or result.stdout.split() != ["3", "true", "hello"] or envelope["diagnostics"]:
         raise ValueError(f"Unexpected collection or stdin result: {result}, {envelope}")
 
@@ -373,8 +512,8 @@ def check_json_diagnostics(interpreter, directory):
     ]
     for source, error, code in serde_cases:
         with open(script_path, "w", encoding="utf-8") as script:
-            script.write(source)
-        result, envelope = run(script_path, "--full-stdlib")
+            script.write("from json import json_parse, json_stringify, json_set, json_is_valid, json_get;\nfrom serde import serde_from_json, serde_deserialize, serde_serialize, serde_to_json, serde_from_toml, serde_validate;\n" + source)
+        result, envelope = run(script_path)
         diagnostic, = envelope["diagnostics"]
         if result.returncode != 1 or envelope["error"] != error or diagnostic["code"] != code or not diagnostic["stack"]:
             raise ValueError(f"Unexpected JSON or Serde diagnostic for {source}: {diagnostic}")
@@ -397,8 +536,8 @@ def check_json_diagnostics(interpreter, directory):
         'print(serde_from_toml("value = 7")["value"] == 7);',
     ]
     with open(script_path, "w", encoding="utf-8") as script:
-        script.write("\n".join(examples))
-    result, envelope = run(script_path, "--full-stdlib")
+        script.write("from json import json_parse, json_stringify, json_set, json_is_valid, json_get;\nfrom serde import serde_from_json, serde_deserialize, serde_serialize, serde_to_json, serde_from_toml, serde_validate;\n" + "\n".join(examples))
+    result, envelope = run(script_path)
     if result.returncode or result.stdout.split() != ["true"] * len(examples) or envelope["diagnostics"]:
         raise ValueError(f"Unexpected successful JSON or Serde result: {result}, {envelope}")
 
@@ -428,8 +567,8 @@ def check_json_diagnostics(interpreter, directory):
     ]
     for source, error, code in matrix_tensor_cases:
         with open(script_path, "w", encoding="utf-8") as script:
-            script.write(source)
-        result, envelope = run(script_path, "--full-stdlib")
+            script.write("from matrix import zeros, eye, matrix_create, matrix_get, matrix_set, det, inv, qr, cholesky, eig, condNumber;\nfrom tensor import tensor_rank, tensor_eye, tensor_get_1d, tensor_get_2d, tensor_set_2d, tensor_elem_divide;\n" + source)
+        result, envelope = run(script_path)
         diagnostic, = envelope["diagnostics"]
         if result.returncode != 1 or envelope["error"] != error or diagnostic["code"] != code or not diagnostic["stack"]:
             raise ValueError(f"Unexpected matrix or tensor diagnostic for {source}: {diagnostic}")
@@ -441,8 +580,8 @@ def check_json_diagnostics(interpreter, directory):
         'print(condNumber(matrix_set(zeros(2), 0, 0, 1)) == double("inf"));',
     ]
     with open(script_path, "w", encoding="utf-8") as script:
-        script.write("\n".join(examples))
-    result, envelope = run(script_path, "--full-stdlib")
+        script.write("from matrix import zeros, eye, matrix_create, matrix_get, matrix_set, det, inv, qr, cholesky, eig, condNumber;\nfrom tensor import tensor_rank, tensor_eye, tensor_get_1d, tensor_get_2d, tensor_set_2d, tensor_elem_divide;\n" + "\n".join(examples))
+    result, envelope = run(script_path)
     if result.returncode or result.stdout.split() != ["true"] * len(examples) or envelope["diagnostics"]:
         raise ValueError(f"Unexpected successful matrix or tensor result: {result}, {envelope}")
 
@@ -574,7 +713,7 @@ def main():
             with open(basic_test_file, "w", encoding="utf-8") as script:
                 script.write('print("Basic test");')
             result = subprocess.run(
-                [*interpreter, FULL_STDLIB_FLAG, "-r", basic_test_file],
+                [*interpreter, "-r", basic_test_file],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -584,7 +723,7 @@ def main():
                 return 1
             log_file = os.path.join(directory, "log.txt")
             result = subprocess.run(
-                [*interpreter, FULL_STDLIB_FLAG, "-r", basic_test_file, "--output-file", log_file],
+                [*interpreter, "-r", basic_test_file, "--output-file", log_file],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -601,10 +740,6 @@ def main():
             result = subprocess.run([*interpreter, "-r", basic_test_file], capture_output=True, text=True, timeout=10)
             if result.returncode != 1 or result.stdout.strip() != "true" or "error [INVALID_CONVERSION]" not in result.stderr:
                 raise ValueError(f"Default script diagnostics failed: {result}")
-            result = subprocess.run([*interpreter, "--legacy", "-r", basic_test_file], capture_output=True, text=True, timeout=10)
-            if result.returncode or result.stdout.strip() != "false":
-                raise ValueError(f"Legacy script fallback failed: {result}")
-
             result = subprocess.run(
                 [*interpreter, "--repl"],
                 input='var saved = 7;\nvar text = "open\nprint(saved);\nquit\n',
@@ -647,8 +782,8 @@ def main():
                 raise ValueError(f"Collection methods failed without stdlib initialization: {result}")
 
             with open(basic_test_file, "w", encoding="utf-8") as script:
-                script.write('var items = linked_list(); var append = items.push; append("first"); print(items.pop());')
-            result = subprocess.run([*interpreter, FULL_STDLIB_FLAG, "-r", basic_test_file], capture_output=True, text=True, timeout=10)
+                script.write('from collections import linked_list; var items = linked_list(); var append = items.push; append("first"); print(items.pop());')
+            result = subprocess.run([*interpreter, "-r", basic_test_file], capture_output=True, text=True, timeout=10)
             if result.returncode or result.stdout.strip() != "first":
                 raise ValueError(f"Bound list method failed: {result}")
 

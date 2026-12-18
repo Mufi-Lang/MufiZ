@@ -1,3 +1,5 @@
+from matrix import zeros;
+
 // Matrix indexing test cases using A[row][col] syntax - Part 1
 // Basic operations and element access (0-based indexing)
 

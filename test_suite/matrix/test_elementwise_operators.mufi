@@ -1,3 +1,5 @@
+from matrix import size, trace, transpose;
+
 // Test Suite: Matrix basic operations  
 // Simplified test without element-wise operators
 

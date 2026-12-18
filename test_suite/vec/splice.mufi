@@ -1,3 +1,5 @@
+from collections import linspace, merge;
+
 var a = linspace(1.0, 10.0, 10);
 var b = a.splice(0, 2);
 var c = a.splice(3, 9);

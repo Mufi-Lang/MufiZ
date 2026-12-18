@@ -1,3 +1,5 @@
+from collections import fvec, push;
+
 // Test Suite: Foreach Loops
 // Tests foreach functionality with various collection types
 

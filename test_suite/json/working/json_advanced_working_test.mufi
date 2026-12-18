@@ -1,3 +1,6 @@
+from collections import hash_table, len, put;
+from json import json_get, json_is_valid, json_parse, json_set, json_stringify;
+
 // Test Suite: Advanced JSON functionality - Working Tests Only
 // This version only includes tests that work with the current JSON implementation
 // Tests are focused on numeric arrays and hash tables without complex string parsing

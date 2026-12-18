@@ -457,3 +457,18 @@ pub const serde_validate = DefineFunction("serde_validate", "serde", "Validate i
     .{ .name = "data", .type = .string },
     .{ .name = "format", .type = .string },
 }, .bool, &[_][]const u8{ "serde_validate(\"{\\\"valid\\\": true}\", \"json\") // -> true", "serde_validate(\"invalid json{\", \"json\") // -> false" }, serde_validate_impl);
+
+pub fn register() !void {
+    try @import("../stdlib_core.zig").getGlobalRegistry().registerExports("serde", .{
+        serde_serialize,
+        serde_deserialize,
+        serde_to_json,
+        serde_from_json,
+        serde_to_toml,
+        serde_from_toml,
+        serde_to_yaml,
+        serde_from_yaml,
+        serde_detect_format,
+        serde_validate,
+    });
+}

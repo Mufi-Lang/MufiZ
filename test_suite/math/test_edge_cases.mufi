@@ -1,3 +1,5 @@
+from collections import len, magnitude, median, mode, normalize;
+
 import math;
 // Edge case tests for all new math functions
 

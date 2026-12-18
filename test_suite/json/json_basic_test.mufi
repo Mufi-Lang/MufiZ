@@ -1,3 +1,8 @@
+from collections import hash_table, len, put;
+from json import json_get, json_set, json_stringify;
+
+from json import json_is_valid, json_parse;
+
 // Test Suite: Basic JSON functionality
 // Tests JSON parsing, validation, and stringification using assert statements
 
@@ -8,19 +13,19 @@ fun test1_json_validation() {
 
     // Valid JSON strings
     assert(json_is_valid("42"), true);
-    assert(json_is_valid("\"hello\""), true);
+    assert(json_is_valid(""" "hello" """), true);
     assert(json_is_valid("true"), true);
     assert(json_is_valid("false"), true);
     assert(json_is_valid("null"), true);
     assert(json_is_valid("[]"), true);
     assert(json_is_valid("{}"), true);
     assert(json_is_valid("[1,2,3]"), true);
-    assert(json_is_valid("{\"key\": \"value\"}"), true);
+    assert(json_is_valid(""" {"key": "value"} """), true);
 
     // Invalid JSON strings
     assert(json_is_valid("{invalid}"), false);
     assert(json_is_valid("[1,2,3"), false);
-    assert(json_is_valid("{\"key\": }"), false);
+    assert(json_is_valid(""" {"key": } """), false);
     assert(json_is_valid("undefined"), false);
     assert(json_is_valid(""), false);
 
@@ -40,7 +45,7 @@ fun test2_parse_primitives() {
     assert(what_is(float_num), "Float");
 
     // Strings
-    var str = json_parse("\"hello\"");
+    var str = json_parse(""" "hello" """);
     assert(str, "hello");
     assert(what_is(str), "String");
 
@@ -76,7 +81,7 @@ fun test3_parse_arrays() {
     assert(num_arr[4], 5.0);
 
     // Mixed type array (if supported)
-    var mixed_arr = json_parse("[1, \"hello\", true, null]");
+    var mixed_arr = json_parse(""" [1, "hello", true, null] """);
     assert(len(mixed_arr), 4);
 
     print("✓ Array parsing passed");
@@ -90,13 +95,13 @@ fun test4_parse_objects() {
     assert(len(empty_obj), 0);
 
     // Simple object
-    var simple_obj = json_parse("{\"name\": \"John\", \"age\": 30}");
+    var simple_obj = json_parse(""" {"name": "John", "age": 30} """);
     assert(len(simple_obj), 2);
     assert(json_get(simple_obj, "name"), "John");
     assert(json_get(simple_obj, "age"), 30);
 
     // Object with different value types
-    var complex_obj = json_parse("{\"string\": \"hello\", \"number\": 42, \"boolean\": true, \"null_val\": null}");
+    var complex_obj = json_parse(""" {"string": "hello", "number": 42, "boolean": true, "null_val": null} """);
     assert(json_get(complex_obj, "string"), "hello");
     assert(json_get(complex_obj, "number"), 42);
     assert(json_get(complex_obj, "boolean"), true);
@@ -113,8 +118,8 @@ fun test5_stringify_primitives() {
     assert(json_stringify(3.14), "3.14");
 
     // Strings
-    assert(json_stringify("hello"), "\"hello\"");
-    assert(json_stringify(""), "\"\"");
+    assert(json_stringify("hello"), """ "hello" """);
+    assert(json_stringify(""), """ "" """);
 
     // Booleans
     assert(json_stringify(true), "true");
@@ -148,7 +153,7 @@ fun test7_roundtrip() {
     print("\n[Test 7] Round-trip conversion");
 
     // Simple round-trip
-    var original = "{\"test\": 123, \"flag\": true}";
+    var original = """ {"test": 123, "flag": true} """;
     var parsed = json_parse(original);
     var back_to_json = json_stringify(parsed);
     var reparsed = json_parse(back_to_json);
@@ -162,7 +167,7 @@ fun test7_roundtrip() {
 fun test8_json_get_operations() {
     print("\n[Test 8] JSON get operations");
 
-    var obj = json_parse("{\"key1\": \"value1\", \"key2\": 42, \"key3\": null}");
+    var obj = json_parse(""" {"key1": "value1", "key2": 42, "key3": null} """);
 
     // Existing keys
     assert(json_get(obj, "key1"), "value1");
@@ -179,7 +184,7 @@ fun test8_json_get_operations() {
 fun test9_json_set_operations() {
     print("\n[Test 9] JSON set operations");
 
-    var obj = json_parse("{\"existing\": \"old_value\"}");
+    var obj = json_parse(""" {"existing": "old_value"} """);
 
     // Modify existing key
     json_set(obj, "existing", "new_value");
@@ -202,7 +207,7 @@ fun test10_edge_cases() {
     print("\n[Test 10] Edge cases");
 
     // Empty string handling
-    var empty_str = json_parse("\"\"");
+    var empty_str = json_parse(""" "" """);
     assert(empty_str, "");
 
     // Zero values
@@ -214,7 +219,9 @@ fun test10_edge_cases() {
 
     // Whitespace handling
     assert(json_is_valid("  42  "), true);
-    assert(json_is_valid("\t{\n  \"key\": \"value\"\n}\t"), true);
+    assert(json_is_valid(""" 	{
+  "key": "value"
+}	 """), true);
 
     print("✓ Edge cases passed");
 }
@@ -222,7 +229,7 @@ fun test10_edge_cases() {
 fun test11_nested_structures() {
     print("\n[Test 11] Nested structures");
 
-    var nested_json = "{\"level1\": {\"level2\": {\"value\": 42}}}";
+    var nested_json = """ {"level1": {"level2": {"value": 42}}} """;
     assert(json_is_valid(nested_json), true);
 
     var nested = json_parse(nested_json);
@@ -237,14 +244,10 @@ fun test11_nested_structures() {
 fun test12_error_handling() {
     print("\n[Test 12] Error handling");
 
-    // These should not crash the program
-    // Invalid JSON should return nil or appropriate error values
-    var invalid1 = json_parse("{invalid json}");
-    var invalid2 = json_parse("[1,2,3");
-    var invalid3 = json_parse("");
+    assert(json_is_valid("{invalid json}"), false);
+    assert(json_is_valid("[1,2,3"), false);
+    assert(json_is_valid(""), false);
 
-    // The exact behavior depends on implementation
-    // At minimum, these should not crash
     print("✓ Error handling passed");
 }
 

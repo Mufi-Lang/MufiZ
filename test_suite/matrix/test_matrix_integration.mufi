@@ -1,3 +1,5 @@
+from matrix import det, eye, inv, ones, trace, transpose, zeros;
+
 // Test Suite: Matrix Integration
 // Tests integration between matrix operations and other MufiZ features
 

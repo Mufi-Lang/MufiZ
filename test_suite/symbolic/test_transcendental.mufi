@@ -1,3 +1,5 @@
+from symbolic import sym_abs, sym_const, sym_cos, sym_div, sym_exp, sym_log, sym_mul, sym_sin, sym_sqrt, sym_tan, sym_to_string, sym_var;
+
 // Test symbolic transcendental functions
 print("=== TESTING SYMBOLIC TRANSCENDENTAL FUNCTIONS ===\n");
 

@@ -1,3 +1,5 @@
+from collections import range_to_array;
+
 // Minimal variable test
 
 // Define variables

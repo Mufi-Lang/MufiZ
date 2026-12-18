@@ -11,6 +11,7 @@ const stdlib_core = @import("stdlib_core.zig");
 pub const ModuleInfo = struct {
     name: []const u8,
     register_fn: *const fn () anyerror!void,
+    populate_constants: ?*const fn (*@import("object.zig").ObjModule) anyerror!void = null,
 };
 
 /// Registry of available standard library modules
@@ -18,6 +19,7 @@ pub const MODULE_REGISTRY = [_]ModuleInfo{
     .{
         .name = "math",
         .register_fn = stdlib_main.MathModule.register,
+        .populate_constants = stdlib_main.MathModule.populateConstants,
     },
     .{
         .name = "collections",
@@ -44,12 +46,32 @@ pub const MODULE_REGISTRY = [_]ModuleInfo{
         .register_fn = stdlib_main.UtilsModule.register,
     },
     .{
+        .name = "filesystem",
+        .register_fn = @import("stdlib/filesystem.zig").register,
+    },
+    .{
+        .name = "path",
+        .register_fn = @import("stdlib/path.zig").register,
+    },
+    .{
+        .name = "time",
+        .register_fn = @import("stdlib/time.zig").register,
+    },
+    .{
+        .name = "network",
+        .register_fn = stdlib_main.NetworkModule.register,
+    },
+    .{
         .name = "json",
         .register_fn = stdlib_main.JsonModule.register,
     },
     .{
         .name = "serde",
         .register_fn = stdlib_main.SerdeModule.register,
+    },
+    .{
+        .name = "symbolic",
+        .register_fn = stdlib_main.SymbolicModule.register,
     },
 };
 
@@ -114,19 +136,10 @@ pub fn loadModule(name: []const u8) !void {
         if (loaded) return; // Already loaded
     }
 
-    // 1. Check built-in modules in registry
-    for (MODULE_REGISTRY) |module| {
-        if (std.mem.eql(u8, module.name, name)) {
-            // Call the module's registration function to add functions to registry
-            try module.register_fn();
-
-            // Actually register the module's functions with the VM
-            const registry = stdlib_core.getGlobalRegistry();
-            registry.registerModule(name);
-
-            try loaded_modules.put(name, true);
-            return;
-        }
+    if (findBuiltIn(name)) |module| {
+        try module.register_fn();
+        try loaded_modules.put(module.name, true);
+        return;
     }
 
     // 2. Check registered dependencies from package manager
@@ -141,16 +154,12 @@ pub fn loadModule(name: []const u8) !void {
     return error.ModuleNotFound;
 }
 
-/// Load a specific function from a module
-/// This loads the entire module and makes the specific function available
+/// Resolve a named import through the same registered exports as the namespace.
 pub fn loadSpecificFunction(module_name: []const u8, func_name: []const u8) !void {
     try loadModule(module_name);
-    if (execution.active == null or !isBuiltInModule(module_name)) return;
-    for (stdlib_core.getGlobalRegistry().functions.items) |function| {
-        if (std.mem.eql(u8, function.module, module_name) and
-            std.mem.eql(u8, function.name, func_name)) return;
-    }
-    return error.ModuleMemberNotFound;
+    const module = findBuiltIn(module_name) orelse return;
+    const function = stdlib_core.getGlobalRegistry().findExport(module.name, func_name) orelse return error.ModuleMemberNotFound;
+    @import("vm.zig").defineNative(function.name, @ptrCast(function.call_fn));
 }
 
 /// Resolve a file path, checking dependencies if not found locally
@@ -289,14 +298,15 @@ pub fn loadFileWithBase(path: []const u8, base_file: ?[]const u8) !void {
     last_import_globals = try vm_module.getGlobalsSince(allocator, snapshot);
 }
 
-/// Check if a module name is a built-in module
-pub fn isBuiltInModule(name: []const u8) bool {
+fn findBuiltIn(name: []const u8) ?ModuleInfo {
     for (MODULE_REGISTRY) |module| {
-        if (std.mem.eql(u8, module.name, name)) {
-            return true;
-        }
+        if (std.mem.eql(u8, module.name, name)) return module;
     }
-    return false;
+    return null;
+}
+
+pub fn isBuiltInModule(name: []const u8) bool {
+    return findBuiltIn(name) != null;
 }
 
 /// Check if a module is loaded
@@ -315,68 +325,28 @@ pub fn populateModuleMembers(
 
     const Value = @import("value.zig").Value;
 
-    // For built-in modules, we still use the legacy filtering approach if no new_globals provided
+    const builtin_module = findBuiltIn(module_name);
+    if (builtin_module) |builtin| {
+        const object = @import("object.zig");
+        vm_module.push(Value.init_obj(@ptrCast(module)));
+        defer _ = vm_module.pop();
+        for (stdlib_core.getGlobalRegistry().functions.items) |function| {
+            if (!std.mem.eql(u8, function.module, builtin.name)) continue;
+            const native = Value.init_obj(@ptrCast(object.newNative(@ptrCast(function.call_fn))));
+            try module.setMember(function.name, native);
+        }
+        if (builtin.populate_constants) |populate| try populate(module);
+        return;
+    }
 
     if (new_globals == null) {
-
-        // Check if it's a built-in module
-
-        var is_builtin = false;
-
-        for (MODULE_REGISTRY) |m| {
-            if (std.mem.eql(u8, m.name, module_name)) {
-                is_builtin = true;
-
-                break;
+        if (vm_module.vm.globals.entries) |entries| {
+            for (entries[0..vm_module.vm.globals.capacity]) |entry| {
+                const key = entry.key orelse continue;
+                if (entry.deleted or !vm_module.isPublicGlobal(key)) continue;
+                try module.setMember(key.chars[0..key.length], entry.value);
             }
         }
-
-        // Get all globals from the VM
-
-        const iterator = vm_module.vm.globals.entries;
-
-        var i: usize = 0;
-
-        // For math module, also add constants
-
-        if (std.mem.eql(u8, module_name, "math")) {
-            try module.setMember("PI", Value{ .type = .VAL_DOUBLE, .as = .{ .num_double = 3.141592653589793 } });
-
-            try module.setMember("E", Value{ .type = .VAL_DOUBLE, .as = .{ .num_double = 2.718281828459045 } });
-
-            try module.setMember("TAU", Value{ .type = .VAL_DOUBLE, .as = .{ .num_double = 6.283185307179586 } });
-
-            try module.setMember("PHI", Value{ .type = .VAL_DOUBLE, .as = .{ .num_double = 1.618033988749895 } });
-
-            try module.setMember("SQRT2", Value{ .type = .VAL_DOUBLE, .as = .{ .num_double = 1.4142135623730951 } });
-
-            try module.setMember("LN2", Value{ .type = .VAL_DOUBLE, .as = .{ .num_double = 0.6931471805599453 } });
-
-            try module.setMember("LN10", Value{ .type = .VAL_DOUBLE, .as = .{ .num_double = 2.302585092994046 } });
-        }
-
-        if (iterator) |entries| {
-            while (i < vm_module.vm.globals.capacity) : (i += 1) {
-                if (entries[i].key) |objString| {
-                    if (entries[i].deleted) continue;
-
-                    const varName = objString.chars[0..@intCast(objString.length)];
-
-                    const value = entries[i].value;
-
-                    if (is_builtin) {
-                        if (value.type == .VAL_OBJ and value.as.obj != null and value.as.obj.?.type == .OBJ_NATIVE) {
-                            try module.setMember(varName, value);
-                        }
-                    } else {
-                        if (vm_module.isPublicGlobal(objString)) {
-                            try module.setMember(varName, value);
-                        }
-                    }
-                }
-            }
-        }
-
         return;
     }
 

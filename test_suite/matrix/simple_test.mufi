@@ -1,3 +1,5 @@
+from matrix import eye, flatten, matrix_get, matrix_set, ones, zeros;
+
 // Simple Matrix Test
 // Basic test to verify matrix functionality with 0-based indexing and flatten()
 

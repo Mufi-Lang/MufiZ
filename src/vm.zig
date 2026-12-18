@@ -418,9 +418,8 @@ pub fn runtimeErrorEnhanced(var_name: []const u8, line: u32, source: []const u8,
     resetStack();
 }
 
-pub fn defineNative(name: [*]const u8, function: NativeFn) void {
-    const nameSlice = std.mem.span(@as([*:0]const u8, @ptrCast(name)));
-    const nameString = object_h.copyNativeFunctionName(@ptrCast(nameSlice.ptr), @intCast(nameSlice.len));
+pub fn defineNative(name: []const u8, function: NativeFn) void {
+    const nameString = object_h.copyNativeFunctionName(name.ptr, name.len);
     push(Value{
         .type = .VAL_OBJ,
         .as = .{ .obj = @ptrCast(@alignCast(nameString)) },
@@ -433,7 +432,7 @@ pub fn defineNative(name: [*]const u8, function: NativeFn) void {
     push(nativeValue);
 
     // Store in hash table for OP_GET_GLOBAL
-    _ = tableSetProtected(&vm.globals, @ptrCast(@alignCast(vm.stack[0].as.obj)), vm.stack[1], true);
+    _ = tableSetProtected(&vm.globals, nameString, nativeValue, true);
 
     // ALSO store in globalValues array for OP_GET_GLOBAL_SLOT
     const slot = getGlobalSlot(nameString);
