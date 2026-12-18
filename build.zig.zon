@@ -1,6 +1,6 @@
 .{
     .name = .mufiz,
-    .version = "0.11.0",
+    .version = "0.12.0",
     .paths = .{"."},
     .fingerprint = 0xb3d4eb110ed297c6,
 }
