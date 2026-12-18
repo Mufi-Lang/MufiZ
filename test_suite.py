@@ -549,6 +549,27 @@ def main():
     try:
         with tempfile.TemporaryDirectory(dir=".") as temporary_directory:
             directory = os.path.relpath(temporary_directory)
+            if not args.wasm:
+                executable = os.path.abspath(MUFIZ_BIN)
+                result = subprocess.run(
+                    [executable, "pm", "new", "test_mufi"],
+                    cwd=directory, capture_output=True, text=True, timeout=10,
+                )
+                project = os.path.join(directory, "test_mufi")
+                if result.returncode or not all(
+                    os.path.isfile(os.path.join(project, path))
+                    for path in ("mufi.zon", "src/main.mufi")
+                ):
+                    logger.error("Project scaffolding failed: %s%s", result.stdout, result.stderr)
+                    return 1
+                result = subprocess.run(
+                    [executable, "pm", "run"],
+                    cwd=project, capture_output=True, text=True, timeout=10,
+                )
+                if result.returncode or "Hello from MufiZ!" not in result.stdout + result.stderr:
+                    logger.error("Generated project failed to run: %s%s", result.stdout, result.stderr)
+                    return 1
+
             basic_test_file = os.path.join(directory, "basic.mufi")
             with open(basic_test_file, "w", encoding="utf-8") as script:
                 script.write('print("Basic test");')

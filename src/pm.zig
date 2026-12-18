@@ -112,7 +112,7 @@ fn createProjectStructure(allocator: std.mem.Allocator, dir: std.Io.Dir, project
     const zon_content = try generateZonContent(allocator, project_name);
     defer allocator.free(zon_content);
 
-    try writeFile(dir, "mufi.zon", zon_content);
+    try writeFile(dir, "mufi.zon", zon_content, .{ .exclusive = true });
 
     // Create src directory
     dir.createDir(system.global_io, "src", @enumFromInt(0o755)) catch |err| {
@@ -126,7 +126,9 @@ fn createProjectStructure(allocator: std.mem.Allocator, dir: std.Io.Dir, project
     const main_content = generateMainMufiContent(project_name);
     var src_dir = try dir.openDir(system.global_io, "src", .{});
     defer src_dir.close(system.global_io);
-    try writeFile(src_dir, "main.mufi", main_content);
+    writeFile(src_dir, "main.mufi", main_content, .{ .exclusive = true }) catch |err| {
+        if (err != error.PathAlreadyExists) return err;
+    };
 }
 
 /// Generate the content for mufi.zon
@@ -181,8 +183,8 @@ fn generateMainMufiContent(project_name: []const u8) []const u8 {
 }
 
 /// Write content to a file
-fn writeFile(dir: std.Io.Dir, filename: []const u8, content: []const u8) !void {
-    const file = try dir.createFile(system.global_io, filename, .{});
+fn writeFile(dir: std.Io.Dir, filename: []const u8, content: []const u8, flags: std.Io.Dir.CreateFileOptions) !void {
+    const file = try dir.createFile(system.global_io, filename, flags);
     defer file.close(system.global_io);
     var buf: [4096]u8 = undefined;
     var writer = file.writer(system.global_io, &buf);
@@ -503,7 +505,7 @@ fn writeLockfile(allocator: std.mem.Allocator, root_dir: std.Io.Dir, resolved: s
     try content.appendSlice(allocator, "    },\n");
     try content.appendSlice(allocator, "}\n");
 
-    try writeFile(root_dir, "mufi.lock", content.items);
+    try writeFile(root_dir, "mufi.lock", content.items, .{});
     std.debug.print("📝 Generated mufi.lock\n", .{});
 }
 

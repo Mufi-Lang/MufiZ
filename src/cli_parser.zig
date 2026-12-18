@@ -1,5 +1,6 @@
 const std = @import("std");
 const mem = std.mem;
+const builtin = @import("builtin");
 
 pub const Args = struct {
     help: bool = false,
@@ -108,4 +109,22 @@ pub fn printHelp() void {
         \\    --full-stdlib                Initialize all standard library modules (compat mode)
     ;
     std.debug.print("{s}\n", .{help_text});
+    if (builtin.os.tag == .wasi) {
+        std.debug.print(
+            \\
+            \\PROJECT COMMAND:
+            \\    mufiz pm docs                Generate project documentation
+            \\
+        , .{});
+    } else {
+        std.debug.print(
+            \\
+            \\PROJECT COMMANDS:
+            \\    mufiz pm new <name>          Create a project in a new directory
+            \\    mufiz pm init <name>         Initialize a project in the current directory
+            \\    mufiz pm run                 Run the current project
+            \\    mufiz pm --help              Show all package manager commands
+            \\
+        , .{});
+    }
 }

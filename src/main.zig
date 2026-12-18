@@ -43,12 +43,16 @@ pub fn main(init: std.process.Init) !u8 {
         try args_list.append(gpa_allocator, try gpa_allocator.dupe(u8, arg));
     }
 
-    if (!features.sandbox and args_list.items.len == 3 and
-        std.mem.eql(u8, args_list.items[1], "pm") and
-        std.mem.eql(u8, args_list.items[2], "docs"))
-    {
-        try pm.docs(gpa_allocator);
-        return 0;
+    if (!features.sandbox and args_list.items.len >= 2 and std.mem.eql(u8, args_list.items[1], "pm")) {
+        if (builtin.os.tag == .wasi) {
+            if (args_list.items.len == 3 and std.mem.eql(u8, args_list.items[2], "docs")) {
+                try pm.docs(gpa_allocator);
+                return 0;
+            }
+            std.debug.print("This package manager command requires native MufiZ. WASI supports 'pm docs'.\n", .{});
+            return 1;
+        }
+        return handlePmCommand(args_list.items[2..], gpa_allocator);
     }
 
     // Initialize the MufiZ library with leak detection and safety checks
@@ -237,30 +241,29 @@ fn analyzeBytecode(path: []const u8) !void {
 }
 
 /// Handle package manager commands
-fn handlePmCommand(args: [][:0]u8) !void {
-    if (args.len < 3) {
+fn handlePmCommand(args: []const []const u8, allocator: std.mem.Allocator) !u8 {
+    if (args.len == 0) {
         pm.printHelp();
-        return;
+        return 0;
     }
 
-    const subcommand = args[2];
-    const allocator = std.heap.page_allocator;
+    const subcommand = args[0];
 
     if (std.mem.eql(u8, subcommand, "new")) {
-        if (args.len < 4) {
+        if (args.len < 2) {
             std.debug.print("Error: 'pm new' requires a project name\n", .{});
             std.debug.print("Usage: mufiz pm new <project_name>\n", .{});
-            return;
+            return 1;
         }
-        const project_name = args[3];
+        const project_name = args[1];
         try pm.newProject(allocator, project_name);
     } else if (std.mem.eql(u8, subcommand, "init")) {
-        if (args.len < 4) {
+        if (args.len < 2) {
             std.debug.print("Error: 'pm init' requires a project name\n", .{});
             std.debug.print("Usage: mufiz pm init <project_name>\n", .{});
-            return;
+            return 1;
         }
-        const project_name = args[3];
+        const project_name = args[1];
         try pm.initProject(allocator, project_name);
     } else if (std.mem.eql(u8, subcommand, "info")) {
         try pm.info(allocator);
@@ -271,22 +274,22 @@ fn handlePmCommand(args: [][:0]u8) !void {
     } else if (std.mem.eql(u8, subcommand, "update")) {
         try pm.update(allocator);
     } else if (std.mem.eql(u8, subcommand, "add")) {
-        if (args.len < 7) {
+        if (args.len < 5) {
             std.debug.print("Error: 'pm add' requires name, src, type, and version\n", .{});
             std.debug.print("Usage: mufiz pm add <name> <src> <type> <version>\n", .{});
-            return;
+            return 1;
         }
-        const name = args[3];
-        const src = args[4];
-        const dep_type = args[5];
-        const version = args[6];
+        const name = args[1];
+        const src = args[2];
+        const dep_type = args[3];
+        const version = args[4];
         try pm.addDependency(allocator, name, src, dep_type, version);
     } else if (std.mem.eql(u8, subcommand, "cache")) {
-        if (args.len < 4) {
+        if (args.len < 2) {
             std.debug.print("Error: 'pm cache' requires a subcommand (info|clear)\n", .{});
-            return;
+            return 1;
         }
-        const cache_cmd = args[3];
+        const cache_cmd = args[1];
         if (std.mem.eql(u8, cache_cmd, "info")) {
             try pm.cacheInfo(allocator);
         } else if (std.mem.eql(u8, cache_cmd, "clear")) {
@@ -294,13 +297,16 @@ fn handlePmCommand(args: [][:0]u8) !void {
         } else {
             std.debug.print("Error: Unknown cache command: {s}\n", .{cache_cmd});
             std.debug.print("Available: info, clear\n", .{});
+            return 1;
         }
     } else if (std.mem.eql(u8, subcommand, "docs")) {
         try pm.docs(allocator);
-    } else if (std.mem.eql(u8, subcommand, "help")) {
+    } else if (std.mem.eql(u8, subcommand, "help") or std.mem.eql(u8, subcommand, "--help") or std.mem.eql(u8, subcommand, "-h")) {
         pm.printHelp();
     } else {
         std.debug.print("Error: Unknown pm command: {s}\n", .{subcommand});
         pm.printHelp();
+        return 1;
     }
+    return 0;
 }
