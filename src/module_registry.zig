@@ -30,6 +30,10 @@ pub const MODULE_REGISTRY = [_]ModuleInfo{
         .register_fn = stdlib_main.MatrixModule.register,
     },
     .{
+        .name = "array",
+        .register_fn = @import("stdlib/array.zig").register,
+    },
+    .{
         .name = "tensor",
         .register_fn = stdlib_main.TensorModule.register,
     },

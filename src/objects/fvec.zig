@@ -2,7 +2,7 @@ const output = @import("../output.zig");
 const std = @import("std");
 
 const mem_utils = @import("../mem_utils.zig");
-const allocateObject = @import("../object.zig").allocateObject;
+const allocateObjectChecked = @import("../object.zig").allocateObjectChecked;
 const obj_h = @import("obj.zig");
 const Obj = obj_h.Obj;
 
@@ -22,20 +22,23 @@ pub const FloatVector = struct {
     /// The vector will grow automatically as needed when elements are added.
     /// @param initial_capacity The initial capacity of the vector. If 0, a default capacity of 8 will be used.
     pub fn init(initial_capacity: usize) Self {
-        const vector: Self = @ptrCast(@alignCast(allocateObject(@sizeOf(FloatVector), .OBJ_FVECTOR)));
-        // Default initial capacity if none specified
+        return initChecked(initial_capacity) catch {
+            std.debug.print("Failed to allocate FloatVector\n", .{});
+            std.process.exit(1);
+        };
+    }
+
+    pub fn initChecked(initial_capacity: usize) error{OutOfMemory}!Self {
         const capacity = if (initial_capacity == 0) 8 else initial_capacity;
+        const allocator = mem_utils.getAllocator();
+        const data = try mem_utils.alloc(allocator, f64, capacity);
+        errdefer mem_utils.free(allocator, data);
+        const vector: Self = @ptrCast(@alignCast(try allocateObjectChecked(@sizeOf(FloatVector), .OBJ_FVECTOR)));
         vector.size = capacity;
         vector.count = 0;
         vector.pos = 0;
         vector.sorted = false;
-
-        const allocator = mem_utils.getAllocator();
-        const data_slice = mem_utils.alloc(allocator, f64, capacity) catch {
-            std.debug.print("Failed to allocate memory for FloatVector data\n", .{});
-            std.process.exit(1);
-        };
-        vector.data = data_slice;
+        vector.data = data;
 
         return vector;
     }

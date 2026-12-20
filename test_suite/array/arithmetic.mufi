@@ -1,0 +1,62 @@
+import array as nd;
+
+fun test_arithmetic() {
+    var a = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6}), {2, 3});
+    var b = nd.reshape(nd.from_vector({6, 5, 4, 3, 2, 1}), {2, 3});
+    var added = nd.add(a, b);
+    assert(nd.shape(added), {2, 3});
+    assert(nd.get(added, {0, 0}), 7);
+    assert(nd.get(added, {1, 2}), 7);
+    assert(nd.get(nd.add(2, a), {1, 2}), 8);
+    assert(nd.get(nd.subtract(a, b), {0, 1}), -3);
+    assert(nd.get(nd.subtract(1, a), {1, 2}), -5);
+    assert(nd.get(nd.subtract(a, 1), {1, 2}), 5);
+    assert(nd.get(nd.multiply(a, b), {1, 0}), 12);
+    assert(nd.get(nd.multiply(a, 2), {1, 2}), 12);
+    assert(nd.get(nd.divide(a, b), {1, 2}), 6);
+    assert(nd.get(nd.divide(12, a), {1, 2}), 2);
+    assert(nd.get(nd.divide(a, 2), {0, 0}), 0.5);
+    nd.set(added, {0, 0}, 100);
+    assert(nd.get(a, {0, 0}), 1);
+    assert(nd.get(b, {0, 0}), 6);
+    assert(nd.shape(nd.add(nd.zeros({0, 3}), 2)), {0, 3});
+}
+
+fun test_reductions() {
+    var samples = nd.from_vector({1, 2, 3, 4, 5, 6});
+    var a = nd.reshape(samples, {2, 3});
+    assert(nd.sum(a), 21);
+    assert(nd.mean(a), 3.5);
+    assert(nd.sum(samples, -1), 21);
+    assert(nd.mean(samples, 0), 3.5);
+
+    var columns = nd.sum(a, 0);
+    assert(nd.shape(columns), {3});
+    assert(nd.get(columns, {0}), 5);
+    assert(nd.get(columns, {2}), 9);
+    var rows = nd.mean(a, -1);
+    assert(nd.shape(rows), {2});
+    assert(nd.get(rows, {0}), 2);
+    assert(nd.get(rows, {1}), 5);
+
+    var cube = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}), {2, 3, 2});
+    var middle = nd.sum(cube, 1);
+    assert(nd.shape(middle), {2, 2});
+    assert(nd.get(middle, {0, 1}), 12);
+    assert(nd.get(middle, {1, 0}), 27);
+}
+
+fun test_empty_reductions() {
+    var empty = nd.zeros({0, 3});
+    assert(nd.sum(empty), 0);
+    assert(nd.sum(nd.zeros({0}), 0), 0);
+    var columns = nd.sum(empty, 0);
+    assert(nd.shape(columns), {3});
+    assert(nd.get(columns, {1}), 0);
+    assert(nd.shape(nd.mean(empty, 1)), {0});
+    assert(nd.shape(nd.mean(nd.zeros({0, 0, 3}), 1)), {0, 3});
+}
+
+test_arithmetic();
+test_reductions();
+test_empty_reductions();

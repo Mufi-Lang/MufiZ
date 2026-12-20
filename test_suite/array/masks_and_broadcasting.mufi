@@ -1,0 +1,59 @@
+import array as nd;
+
+fun test_broadcasting() {
+    var a = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6}), {2, 1, 3});
+    var b = nd.reshape(nd.from_vector({10, 20, 30, 40}), {1, 4, 1});
+    var sum = nd.add(a, b);
+    assert(nd.shape(sum), {2, 4, 3});
+    assert(nd.get(sum, {0, 0, 0}), 11);
+    assert(nd.get(sum, {1, 3, 2}), 46);
+    assert(nd.get(nd.subtract(b, a), {1, 3, 2}), 34);
+    assert(nd.get(nd.multiply(a, nd.from_vector({1})), {0, 0, 0}), 1);
+}
+
+fun test_trailing_axes() {
+    var grid = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6}), {2, 3});
+    var weights = nd.from_vector({1, 2, 3});
+    assert(nd.get(nd.divide(grid, weights), {1, 2}), 2);
+    assert(nd.get(nd.greater(grid, weights), {0, 2}), false);
+    assert(nd.get(nd.greater(grid, weights), {1, 2}), true);
+    assert(nd.shape(nd.add(nd.zeros({0, 3}), weights)), {0, 3});
+}
+
+fun test_filter_and_reduce() {
+    var data = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6}), {2, 3});
+    var within = nd.logical_and(nd.greater_equal(data, 2), nd.less_equal(data, 5));
+    var readings = nd.select(data, within);
+    assert(nd.shape(readings), {4});
+    assert(nd.get(readings, {0}), 2);
+    assert(nd.get(readings, {-1}), 5);
+    assert(nd.mean(readings), 3.5);
+    assert(nd.shape(nd.select(data, nd.equal(data, -1))), {0});
+    var outside = nd.logical_or(nd.less(data, 2), nd.greater(data, 5));
+    assert(nd.sum(nd.select(data, outside)), 7);
+    assert(nd.get(nd.not_equal(data, 3), {0, 2}), false);
+    assert(nd.get(nd.logical_not(within), {0, 0}), true);
+}
+
+fun test_mask_arrays() {
+    var data = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6}), {2, 3});
+    var flags = nd.greater(data, 3);
+    var by_column = nd.greater(nd.from_vector({0, 1, 2}), 0);
+    var combined = nd.logical_and(flags, by_column);
+    assert(nd.shape(combined), {2, 3});
+    assert(nd.get(combined, {1, 0}), false);
+    assert(nd.get(combined, {1, 1}), true);
+    var transposed = nd.transpose(flags);
+    assert(nd.get(transposed, {0, 1}), true);
+    nd.set(transposed, {0, 1}, false);
+    assert(nd.get(flags, {1, 0}), true);
+    var sliced = nd.slice(flags, -1, 1..3);
+    assert(nd.shape(sliced), {2, 2});
+    assert(nd.get(nd.reshape(sliced, {4}), {0}), false);
+    assert(nd.get(nd.select(flags, flags), {2}), true);
+}
+
+test_broadcasting();
+test_trailing_axes();
+test_filter_and_reduce();
+test_mask_arrays();

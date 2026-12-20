@@ -105,14 +105,13 @@ fn tensor_transpose_impl(_: i32, argv: [*]Value) Value {
 fn tensor_matmul_impl(_: i32, argv: [*]Value) Value {
     const t1 = argv[0].as_tensor();
     const t2 = argv[1].as_tensor();
-    if (t1.rank != 2 or t2.rank != 2 or t1.shape[1] != t2.shape[0])
-        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "tensor_matmul() requires two rank-2 tensors with matching inner dimensions.", .{});
-    if (!checkTensorSize(t1.shape[0], t2.shape[1])) return Value.init_nil();
-    if (t1.matmul(t2)) |result| {
-        return Value.init_obj(@ptrCast(result));
-    } else {
-        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Matrix dimensions incompatible for multiplication", .{});
-    }
+    const result = t1.matmulChecked(t2) catch |err| switch (err) {
+        error.DimensionMismatch => return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "tensor_matmul() requires two rank-2 tensors with matching inner dimensions.", .{}),
+        error.NumberOutOfRange => return stdlib_core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Tensor dimensions {d} by {d} exceed the addressable range.", .{ t1.shape[0], t2.shape[1] }),
+        error.OutOfMemory => return stdlib_core.diagnosticError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not allocate the tensor product.", .{}),
+        error.TypeMismatch, error.InvalidArgument => unreachable,
+    };
+    return Value.init_obj(@ptrCast(result));
 }
 
 fn tensor_add_scalar_impl(_: i32, argv: [*]Value) Value {

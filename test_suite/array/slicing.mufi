@@ -1,0 +1,44 @@
+import array as nd;
+
+var vector = nd.from_vector({10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21});
+var grid = nd.reshape(vector, {3, 4});
+
+var middle = nd.slice(grid, 0, 1..2);
+assert(nd.shape(middle), {1, 4});
+assert(nd.get(middle, {0, 0}), 14);
+assert(nd.get(middle, {0, 3}), 17);
+
+var last_two = nd.slice(grid, -1, -2..=-1);
+assert(nd.shape(last_two), {3, 2});
+assert(nd.get(last_two, {0, 0}), 12);
+assert(nd.get(last_two, {1, 0}), 16);
+assert(nd.get(last_two, {2, 1}), 21);
+nd.set(last_two, {2, 1}, 99);
+assert(nd.get(grid, {2, 3}), 21);
+assert(nd.shape(nd.slice(grid, -1, 4..4)), {3, 0});
+assert(nd.shape(nd.slice(grid, 1, 3..1)), {3, 0});
+assert(nd.shape(nd.slice(nd.zeros({3, 0}), -1, 0..0)), {3, 0});
+
+var transposed = nd.transpose(grid);
+assert(nd.shape(transposed), {4, 3});
+assert(nd.get(transposed, {0, 2}), 18);
+assert(nd.get(transposed, {3, 1}), 17);
+nd.set(transposed, {3, 1}, 99);
+assert(nd.get(grid, {1, 3}), 17);
+
+fun test_axis_permutation(vector) {
+    var cube = nd.reshape(vector, {2, 2, 3});
+    var cropped = nd.slice(cube, 1, 1..2);
+    assert(nd.shape(cropped), {2, 1, 3});
+    assert(nd.get(cropped, {0, 0, 1}), 14);
+    assert(nd.get(cropped, {1, 0, 2}), 21);
+
+    var reordered = nd.transpose(cube, {-1, 0, 1});
+    assert(nd.shape(reordered), {3, 2, 2});
+    assert(nd.get(reordered, {2, 1, 0}), 18);
+    assert(nd.get(reordered, {0, 0, 1}), 13);
+    assert(nd.shape(nd.transpose(nd.zeros({2, 0, 3}))), {3, 0, 2});
+    assert(nd.get(nd.transpose(vector), {11}), 21);
+}
+
+test_axis_permutation(vector);

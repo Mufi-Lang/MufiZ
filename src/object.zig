@@ -149,10 +149,12 @@ comptime {
 
 // Object allocation and factory functions
 pub fn allocateObject(size: usize, type_: ObjType) *Obj {
+    return allocateObjectChecked(size, type_) catch @panic("Failed to allocate object memory");
+}
+
+pub fn allocateObjectChecked(size: usize, type_: ObjType) error{OutOfMemory}!*Obj {
     const allocator = mem_utils.getAllocator();
-    const mem_slice = mem_utils.alloc(allocator, u8, size) catch {
-        @panic("Failed to allocate object memory");
-    };
+    const mem_slice = try mem_utils.alloc(allocator, u8, size);
 
     // Zero out the allocated memory to prevent uninitialized data issues
     @memset(mem_slice, 0);

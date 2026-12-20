@@ -885,7 +885,7 @@ pub fn blackenObject(object: *Obj) void {
         },
         .OBJ_SYMBOL => {},
         .OBJ_TENSOR => {
-            // Tensor has no GC-managed fields to mark (only contains f64 data and metadata)
+            // Tensor buffers contain only floating-point or Boolean elements.
         },
 
         else => {},

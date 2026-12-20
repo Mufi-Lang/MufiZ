@@ -203,6 +203,7 @@ pub fn initializeStdlib() !void {
     try MatrixModule.register();
     try JsonModule.register();
     try TensorModule.register();
+    try @import("stdlib/array.zig").register();
     try SerdeModule.register();
     try SymbolicModule.register();
 

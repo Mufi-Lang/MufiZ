@@ -1,0 +1,53 @@
+import array as nd;
+import tensor as legacy;
+import matrix as linear;
+
+fun test_rectangular_product() {
+    var left = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6}), {2, 3});
+    var right = nd.transpose(nd.reshape(nd.from_vector({7, 9, 11, 8, 10, 12}), {2, 3}));
+    var product = nd.matmul(left, right);
+    assert(nd.shape(product), {2, 2});
+    assert(nd.get(product, {0, 0}), 58);
+    assert(nd.get(product, {0, 1}), 64);
+    assert(nd.get(product, {1, 0}), 139);
+    assert(nd.get(product, {1, 1}), 154);
+    assert(nd.get(legacy.tensor_matmul(left, right), {1, 0}), 139);
+    nd.set(product, {0, 0}, 0);
+    assert(nd.get(left, {0, 0}), 1);
+    assert(nd.get(right, {0, 0}), 7);
+
+    var converted = nd.from_matrix(linear.eye(3));
+    var preserved = nd.matmul(left, converted);
+    assert(nd.shape(preserved), {2, 3});
+    assert(nd.get(preserved, {1, 2}), 6);
+}
+
+fun test_empty_product() {
+    var zeros = nd.matmul(nd.zeros({2, 0}), nd.zeros({0, 3}));
+    assert(nd.shape(zeros), {2, 3});
+    assert(nd.sum(zeros), 0);
+    assert(nd.shape(nd.matmul(nd.zeros({0, 2}), nd.zeros({2, 3}))), {0, 3});
+    assert(nd.shape(nd.matmul(nd.zeros({2147483647, 0}), nd.zeros({0, 0}))), {2147483647, 0});
+    assert(nd.shape(legacy.tensor_matmul(nd.zeros({2, 1}), nd.zeros({1, 0}))), {2, 0});
+}
+
+fun test_block_boundaries() {
+    var left = nd.zeros({65, 66});
+    var right = nd.zeros({66, 67});
+    nd.set(left, {64, 0}, 1);
+    nd.set(left, {64, 64}, 2);
+    nd.set(left, {64, 65}, 3);
+    nd.set(right, {0, 66}, 4);
+    nd.set(right, {64, 66}, 5);
+    nd.set(right, {65, 66}, 6);
+    nd.set(right, {65, 0}, 7);
+    var product = nd.matmul(left, right);
+    assert(nd.shape(product), {65, 67});
+    assert(nd.get(product, {64, 66}), 32);
+    assert(nd.get(product, {64, 0}), 21);
+    assert(nd.get(product, {63, 66}), 0);
+}
+
+test_rectangular_product();
+test_empty_product();
+test_block_boundaries();

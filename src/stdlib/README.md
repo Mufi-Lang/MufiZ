@@ -15,7 +15,7 @@ print(json.json_stringify(#{"name": "Mufi"}));
 print(eye(2));
 ```
 
-The built-in module registry lists math, collections, matrix, tensor, io,
+The built-in module registry lists math, collections, array, matrix, tensor, io,
 types, utils, filesystem, path, time, network, json, serde, and symbolic. Functions support native
 and WASI targets according to their module capabilities. Networking, for
 example, provides URL utilities on both targets and HTTP on native builds.
@@ -24,6 +24,76 @@ Each module declares its exported functions with `registerExports`. Declare
 a wrapper with `DefineFunction` from `src/stdlib_core.zig` to supply its name,
 description, parameters, and return type. The same declarations serve
 qualified imports, named imports, and CLI documentation.
+
+## Numeric arrays
+
+Use the `array` module for fixed-shape, row-major floating-point arrays of
+any positive rank. Shape and index arguments are vectors. Dimensions may be
+zero, and scalar reads and writes use one zero-based coordinate per axis.
+Negative coordinates count from the end of the corresponding axis.
+
+```mufi
+import array as nd;
+
+var samples = nd.from_vector({10, 20, 30, 40, 50, 60});
+var grid = nd.reshape(samples, {2, 3});
+nd.set(grid, {0, -1}, 32);
+print(nd.get(grid, {0, 2}));
+print(nd.shape(grid));
+```
+
+`nd.zeros(shape)` creates a zero-filled array. `nd.from_vector(values)` and
+`nd.from_matrix(matrix)` copy existing data into rank-1 and rank-2 arrays,
+respectively. Matrix conversion preserves logical rows and columns.
+`nd.reshape(array, shape)` copies data in row-major order and requires an
+equal element count. `nd.shape(array)` returns a detached vector of dimensions.
+The existing vector, matrix, and tensor APIs remain available during migration.
+
+`nd.slice(array, axis, range)` copies a contiguous range and preserves rank.
+Axes and endpoints can be negative. Use `start..stop` for an exclusive stop
+or `start..=stop` for an inclusive stop. Exclusive stops may equal the axis
+length. Out-of-bounds endpoints are errors. A descending span returns an
+empty axis.
+
+`nd.transpose(array)` copies the array with axis order reversed. Supply a
+vector of axes to choose the order. For a rank-3 array,
+`nd.transpose(cube, {2, 0, 1})` makes the old last axis the new first axis.
+List each axis exactly once. Negative axes count from the end.
+
+Use `nd.add(a, b)`, `nd.subtract(a, b)`, `nd.multiply(a, b)`, and
+`nd.divide(a, b)` for element-wise arithmetic. You can supply a real scalar
+on either side. For two arrays, align dimensions from the right. Each pair
+must match or have a length of one on either side. Missing leading dimensions
+count as one. For example, adding a `{3}` array to a `{2, 3}` array produces
+shape `{2, 3}`. Division by zero reports a typed error.
+
+Use `nd.equal`, `nd.not_equal`, `nd.less`, `nd.less_equal`, `nd.greater`, and
+`nd.greater_equal` to compare numeric elements using the same broadcasting
+rules. These functions return Boolean arrays. Read or set a mask element with
+`nd.get` or `nd.set`. Use `nd.logical_and`, `nd.logical_or`, and
+`nd.logical_not` to combine or invert masks.
+
+`nd.select(array, mask)` requires the mask to have the source shape and
+copies the selected elements into a rank-1 array in row-major order.
+
+```mufi
+var readings = nd.from_vector({1, 2, 3, 4, 5, 6});
+var mask = nd.logical_and(nd.greater_equal(readings, 2), nd.less_equal(readings, 5));
+print(nd.mean(nd.select(readings, mask)));
+```
+
+`nd.sum(array)` and `nd.mean(array)` return a scalar over the whole array.
+Pass a zero-based axis (negative axes count from the end) to remove that axis
+and compute one result per slice. A rank-1 reduction returns a scalar. An
+empty sum is zero. Mean reports an error for a slice with no elements.
+When there are no slices to reduce, the result is an empty array with the
+remaining dimensions.
+
+Use `nd.matmul(left, right)` for matrix multiplication. Both operands must
+be rank-2 numeric arrays. Shapes `{m, n}` and `{n, p}` produce a new array
+with shape `{m, p}`. A zero inner dimension produces a zero-filled result.
+To multiply a matrix by a vector, reshape the vector to a column first.
+Use `nd.multiply` for element-wise multiplication.
 
 ## Filesystem
 

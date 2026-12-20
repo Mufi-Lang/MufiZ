@@ -200,6 +200,56 @@ def check_json_diagnostics(interpreter, directory):
         if log.read().strip() != "before error":
             raise ValueError("Diagnostics and program output were not separated")
 
+    array_errors = [
+        ("nd.zeros({});", "InvalidArgument"),
+        ("nd.zeros({2, -1});", "InvalidArgument"),
+        ("nd.zeros({1.5});", "InvalidArgument"),
+        ("nd.zeros({2147483647, 2147483647, 2147483647});", "NumberOutOfRange"),
+        ("nd.reshape(nd.zeros({2}), {3});", "DimensionMismatch"),
+        ("nd.get(nd.zeros({2, 3}), {0});", "DimensionMismatch"),
+        ("nd.get(nd.zeros({0}), {0});", "IndexOutOfBounds"),
+        ("nd.get(nd.zeros({2}), {-3});", "IndexOutOfBounds"),
+        ("nd.set(nd.zeros({2}), {0.5}, 5);", "InvalidArgument"),
+        ("nd.get(nd.zeros({2}), 0);", "TypeMismatch"),
+        ("nd.slice(nd.zeros({2}), 1, 0..1);", "IndexOutOfBounds"),
+        ("nd.slice(nd.zeros({2}), 0, -3..1);", "IndexOutOfBounds"),
+        ("nd.slice(nd.zeros({2}), 0, 0..=2);", "IndexOutOfBounds"),
+        ("nd.slice(nd.zeros({2}), 0, 1);", "TypeMismatch"),
+        ("nd.transpose(nd.zeros({2, 3}), {0, -2});", "InvalidArgument"),
+        ("nd.transpose(nd.zeros({2, 3}), {1});", "InvalidArgument"),
+        ("nd.transpose(nd.zeros({2, 3}), {0, 2});", "InvalidArgument"),
+        ("nd.transpose(nd.zeros({2, 3}), {0, 1.5});", "InvalidArgument"),
+        ("nd.add(nd.zeros({2, 3}), nd.zeros({2}));", "DimensionMismatch"),
+        ("nd.add(nd.zeros({0, 2}), nd.zeros({0, 3}));", "DimensionMismatch"),
+        ("nd.multiply(2, 3);", "TypeMismatch"),
+        ('nd.subtract(nd.zeros({2}), "text");', "TypeMismatch"),
+        ("nd.divide(nd.zeros({2}), 0);", "DivisionByZero"),
+        ("nd.divide(1, nd.zeros({2}));", "DivisionByZero"),
+        ("nd.divide(nd.zeros({2}), nd.from_vector({1, 0}));", "DivisionByZero"),
+        ("nd.sum(nd.zeros({1, 2}), -3);", "IndexOutOfBounds"),
+        ("nd.mean(nd.zeros({0}));", "EmptyCollection"),
+        ("nd.mean(nd.zeros({2, 0}), 1);", "EmptyCollection"),
+        ("nd.greater(nd.zeros({2, 3}), nd.zeros({2}));", "DimensionMismatch"),
+        ("nd.divide(nd.zeros({2, 3}), nd.from_vector({1, 0, 2}));", "DivisionByZero"),
+        ("nd.select(nd.zeros({2}), nd.zeros({2}));", "TypeMismatch"),
+        ("nd.select(nd.zeros({2, 3}), nd.greater(nd.zeros({3}), 0));", "DimensionMismatch"),
+        ("nd.sum(nd.greater(nd.zeros({2}), 0));", "TypeMismatch"),
+        ("nd.set(nd.greater(nd.zeros({2}), 0), {0}, 1);", "TypeMismatch"),
+        ("nd.logical_and(nd.zeros({2}), nd.greater(nd.zeros({2}), 0));", "TypeMismatch"),
+        ("nd.matmul(nd.zeros({2}), nd.zeros({2, 1}));", "DimensionMismatch"),
+        ("nd.matmul(nd.zeros({2, 3, 4}), nd.zeros({4, 1}));", "DimensionMismatch"),
+        ("nd.matmul(nd.zeros({2, 3}), nd.zeros({4, 2}));", "DimensionMismatch"),
+        ("nd.matmul(nd.zeros({2, 3}), nd.greater(nd.zeros({3, 2}), 0));", "TypeMismatch"),
+        ("nd.matmul(nd.zeros({2147483647, 0}), nd.zeros({0, 2147483647}));", "NumberOutOfRange"),
+        ("import tensor as legacy; legacy.tensor_sum(nd.greater(nd.zeros({2}), 0));", "TypeMismatch"),
+    ]
+    for source, error in array_errors:
+        with open(script_path, "w", encoding="utf-8") as script:
+            script.write(f"import array as nd;\n{source}")
+        result, envelope = run(script_path)
+        if result.returncode != 1 or envelope["error"] != error or not envelope["diagnostics"]:
+            raise ValueError(f"Unexpected array diagnostic for {source}: {result}, {envelope}")
+
     child_path = os.path.join(directory, "child.mufi")
     with open(child_path, "w", encoding="utf-8") as child:
         child.write("var broken = ;")

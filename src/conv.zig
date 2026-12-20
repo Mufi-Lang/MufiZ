@@ -38,7 +38,7 @@ pub fn what_is(val: Value) []const u8 {
                 .OBJ_RANGE => return "Range",
                 .OBJ_PAIR => return "Pair",
                 .OBJ_MODULE => return "Module",
-                .OBJ_TENSOR => return "Tensor",
+                .OBJ_TENSOR => return if (val.as_tensor().dtype == .boolean) "Boolean array" else "Tensor",
                 .OBJ_SYMBOL => return "Symbol",
             }
         },

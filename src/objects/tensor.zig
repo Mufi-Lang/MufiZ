@@ -1,7 +1,7 @@
 const output = @import("../output.zig");
 const std = @import("std");
 const mem_utils = @import("../mem_utils.zig");
-const allocateObject = @import("../object.zig").allocateObject;
+const allocateObjectChecked = @import("../object.zig").allocateObjectChecked;
 const obj_h = @import("obj.zig");
 const Obj = obj_h.Obj;
 
@@ -16,69 +16,73 @@ pub const Tensor = struct {
     data: []f64,                    // Flat data storage (row-major order)
     offset: usize = 0,              // For views/slices (not yet implemented)
 
+    dtype: DType,
+    mask_data: []bool,
+
+    pub const DType = enum { float, boolean };
     const Self = *@This();
 
     /// Create a new tensor with specified dimensions
     /// Initializes all elements to zero
     pub fn init(shape_slice: []const usize) Self {
-        if (shape_slice.len == 0) {
-            std.debug.print("Tensor rank must be > 0\n", .{});
+        return initChecked(shape_slice) catch |err| {
+            std.debug.print("Failed to create tensor: {s}\n", .{@errorName(err)});
             std.process.exit(1);
+        };
+    }
+
+    pub fn checkedSize(shape: []const usize) error{ InvalidArgument, NumberOutOfRange }!usize {
+        return checkedSizeFor(shape, .float);
+    }
+
+    fn checkedSizeFor(shape: []const usize, dtype: DType) error{ InvalidArgument, NumberOutOfRange }!usize {
+        if (shape.len == 0) return error.InvalidArgument;
+        if (std.mem.indexOfScalar(usize, shape, 0) != null) return 0;
+
+        var total: usize = 1;
+        for (shape) |dimension| {
+            total = std.math.mul(usize, total, dimension) catch return error.NumberOutOfRange;
         }
+        const element_size: usize = if (dtype == .float) @sizeOf(f64) else @sizeOf(bool);
+        if (total > std.math.maxInt(usize) / element_size) return error.NumberOutOfRange;
+        return total;
+    }
 
-        // Verify all dimensions are positive
-        for (shape_slice) |dim| {
-            if (dim == 0) {
-                std.debug.print("Tensor dimensions must be positive\n", .{});
-                std.process.exit(1);
-            }
-        }
+    pub fn initChecked(dimensions: []const usize) error{ InvalidArgument, NumberOutOfRange, OutOfMemory }!Self {
+        return initTyped(dimensions, .float);
+    }
 
-        // Calculate total size
-        var total_size: usize = 1;
-        for (shape_slice) |dim| {
-            total_size *= dim;
-        }
-
-        const tensor: Self = @ptrCast(@alignCast(allocateObject(@sizeOf(Tensor), .OBJ_TENSOR)));
-
+    fn initTyped(dimensions: []const usize, dtype: DType) error{ InvalidArgument, NumberOutOfRange, OutOfMemory }!Self {
+        const total = try checkedSizeFor(dimensions, dtype);
         const allocator = mem_utils.getAllocator();
-
-        // Allocate and copy shape
-        const shape_alloc = mem_utils.alloc(allocator, usize, shape_slice.len) catch {
-            std.debug.print("Failed to allocate shape for Tensor\n", .{});
-            std.process.exit(1);
-        };
-        for (0..shape_slice.len) |i| {
-            shape_alloc[i] = shape_slice[i];
-        }
-        tensor.shape = shape_alloc;
-        tensor.rank = shape_slice.len;
-
-        // Allocate and compute strides (row-major: rightmost dimension changes fastest)
-        const stride_alloc = mem_utils.alloc(allocator, usize, shape_slice.len) catch {
-            std.debug.print("Failed to allocate stride for Tensor\n", .{});
-            std.process.exit(1);
-        };
-        stride_alloc[shape_slice.len - 1] = 1;
-        if (shape_slice.len > 1) {
-            var i: i64 = @intCast(shape_slice.len - 2);
-            while (i >= 0) : (i -= 1) {
-                stride_alloc[@intCast(i)] = stride_alloc[@intCast(i + 1)] * shape_slice[@intCast(i + 1)];
+        const shape = try allocator.dupe(usize, dimensions);
+        errdefer allocator.free(shape);
+        const stride = try allocator.alloc(usize, shape.len);
+        errdefer allocator.free(stride);
+        if (total == 0) {
+            @memset(stride, 0);
+        } else {
+            var step: usize = 1;
+            var axis = shape.len;
+            while (axis > 0) {
+                axis -= 1;
+                stride[axis] = step;
+                step *= shape[axis];
             }
         }
-        tensor.stride = stride_alloc;
-
-        // Allocate data (all zeros)
-        const data_slice = mem_utils.alloc(allocator, f64, total_size) catch {
-            std.debug.print("Failed to allocate data for Tensor\n", .{});
-            std.process.exit(1);
-        };
-        for (0..total_size) |i| {
-            data_slice[i] = 0.0;
-        }
-        tensor.data = data_slice;
-
+        const data: []f64 = if (dtype == .float) try allocator.alloc(f64, total) else &.{};
+        errdefer if (data.len != 0) allocator.free(data);
+        const mask: []bool = if (dtype == .boolean) try allocator.alloc(bool, total) else &.{};
+        errdefer if (mask.len != 0) allocator.free(mask);
+        @memset(data, 0);
+        @memset(mask, false);
+        const tensor: Self = @ptrCast(@alignCast(try allocateObjectChecked(@sizeOf(Tensor), .OBJ_TENSOR)));
+        tensor.rank = shape.len;
+        tensor.shape = shape;
+        tensor.stride = stride;
+        tensor.data = data;
+        tensor.dtype = dtype;
+        tensor.mask_data = mask;
         return tensor;
     }
 
@@ -102,11 +106,7 @@ pub const Tensor = struct {
 
     /// Total number of elements in tensor
     pub fn size(self: Self) usize {
-        var total: usize = 1;
-        for (0..self.rank) |i| {
-            total *= self.shape[i];
-        }
-        return total;
+        return if (self.dtype == .float) self.data.len else self.mask_data.len;
     }
 
     /// Compute linear index from multi-dimensional indices
@@ -222,130 +222,234 @@ pub const Tensor = struct {
         return t;
     }
 
-    /// Element-wise addition
+    pub const Arithmetic = enum {
+        add,
+        subtract,
+        multiply,
+        divide,
+
+        fn apply(comptime operation: Arithmetic, left: anytype, right: @TypeOf(left)) @TypeOf(left) {
+            return switch (operation) {
+                .add => left + right,
+                .subtract => left - right,
+                .multiply => left * right,
+                .divide => left / right,
+            };
+        }
+    };
+
+    pub const Operand = union(enum) { array: Self, scalar: f64 };
+
+    const ArithmeticError = error{ InvalidArgument, NumberOutOfRange, OutOfMemory, TypeMismatch, DimensionMismatch, DivisionByZero };
+
+    pub fn arithmeticChecked(comptime operation: Arithmetic, left: Operand, right: Operand) ArithmeticError!Self {
+        const shape = switch (left) {
+            .array => |value| value.shape,
+            .scalar => switch (right) {
+                .array => |value| value.shape,
+                .scalar => return error.TypeMismatch,
+            },
+        };
+        if (right == .array and !std.mem.eql(usize, shape, right.array.shape)) return error.DimensionMismatch;
+        if (operation == .divide) switch (right) {
+            .array => |divisors| for (divisors.data) |divisor| {
+                if (divisor == 0) return error.DivisionByZero;
+            },
+            .scalar => |divisor| if (divisor == 0) return error.DivisionByZero,
+        };
+
+        const result = try initChecked(shape);
+        const width = 4;
+        const Batch = @Vector(width, f64);
+        var index: usize = 0;
+        while (index + width <= result.data.len) : (index += width) {
+            const a: Batch = switch (left) {
+                .array => |value| value.data[index..][0..width].*,
+                .scalar => |value| @splat(value),
+            };
+            const b: Batch = switch (right) {
+                .array => |value| value.data[index..][0..width].*,
+                .scalar => |value| @splat(value),
+            };
+            result.data[index..][0..width].* = operation.apply(a, b);
+        }
+        for (result.data[index..], index..) |*element, offset| {
+            const a = switch (left) {
+                .array => |value| value.data[offset],
+                .scalar => |value| value,
+            };
+            const b = switch (right) {
+                .array => |value| value.data[offset],
+                .scalar => |value| value,
+            };
+            element.* = operation.apply(a, b);
+        }
+        return result;
+    }
+
+    fn broadcastShape(left: Operand, right: Operand) ![]usize {
+        const left_shape: []const usize = if (left == .array) left.array.shape else &.{};
+        const right_shape: []const usize = if (right == .array) right.array.shape else &.{};
+        const rank = @max(left_shape.len, right_shape.len);
+        if (rank == 0) return error.TypeMismatch;
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.alloc(usize, rank);
+        errdefer allocator.free(shape);
+        const left_start = rank - left_shape.len;
+        const right_start = rank - right_shape.len;
+        for (shape, 0..) |*dimension, axis| {
+            const a = if (axis < left_start) 1 else left_shape[axis - left_start];
+            const b = if (axis < right_start) 1 else right_shape[axis - right_start];
+            dimension.* = if (a == 1) b else if (b == 1 or a == b) a else return error.DimensionMismatch;
+        }
+        return shape;
+    }
+
+    fn broadcastValue(operand: Operand, result: Self, index: usize) f64 {
+        return switch (operand) {
+            .scalar => |value| value,
+            .array => |array| array.data[broadcastOffset(array, result, index)],
+        };
+    }
+
+    fn broadcastOffset(source: Self, result: Self, index: usize) usize {
+        const leading = result.rank - source.rank;
+        var offset: usize = 0;
+        for (source.shape, source.stride, 0..) |dimension, stride, axis| {
+            if (dimension == 1) continue;
+            const coordinate = (index / result.stride[leading + axis]) % dimension;
+            offset += coordinate * stride;
+        }
+        return offset;
+    }
+
+    pub fn broadcastArithmeticChecked(comptime operation: Arithmetic, left: Operand, right: Operand) ArithmeticError!Self {
+        if (left == .scalar or right == .scalar or std.mem.eql(usize, left.array.shape, right.array.shape))
+            return arithmeticChecked(operation, left, right);
+
+        const shape = try broadcastShape(left, right);
+        const allocator = mem_utils.getAllocator();
+        defer allocator.free(shape);
+        if (operation == .divide and try checkedSize(shape) != 0) {
+            for (right.array.data) |divisor| {
+                if (divisor == 0) return error.DivisionByZero;
+            }
+        }
+        const result = try initChecked(shape);
+        for (result.data, 0..) |*element, index|
+            element.* = operation.apply(broadcastValue(left, result, index), broadcastValue(right, result, index));
+        return result;
+    }
+
+    pub const Comparison = enum { equal, not_equal, less, less_equal, greater, greater_equal };
+
+    pub fn compareChecked(comptime operation: Comparison, left: Operand, right: Operand) !Self {
+        const shape = try broadcastShape(left, right);
+        const allocator = mem_utils.getAllocator();
+        defer allocator.free(shape);
+        const result = try initTyped(shape, .boolean);
+        for (result.mask_data, 0..) |*element, index| {
+            const a = broadcastValue(left, result, index);
+            const b = broadcastValue(right, result, index);
+            element.* = switch (operation) {
+                .equal => a == b,
+                .not_equal => a != b,
+                .less => a < b,
+                .less_equal => a <= b,
+                .greater => a > b,
+                .greater_equal => a >= b,
+            };
+        }
+        return result;
+    }
+
+    pub fn logicalChecked(self: Self, other: Self, comptime conjunction: bool) !Self {
+        if (self.dtype != .boolean or other.dtype != .boolean) return error.TypeMismatch;
+        const shape = try broadcastShape(.{ .array = self }, .{ .array = other });
+        defer mem_utils.getAllocator().free(shape);
+        const result = try initTyped(shape, .boolean);
+        for (result.mask_data, 0..) |*element, index| {
+            const a = self.mask_data[broadcastOffset(self, result, index)];
+            const b = other.mask_data[broadcastOffset(other, result, index)];
+            element.* = if (conjunction) a and b else a or b;
+        }
+        return result;
+    }
+
+    pub fn logicalNotChecked(self: Self) !Self {
+        if (self.dtype != .boolean) return error.TypeMismatch;
+        const result = try initTyped(self.shape, .boolean);
+        for (result.mask_data, self.mask_data) |*out, value| out.* = !value;
+        return result;
+    }
+
+    pub fn selectChecked(self: Self, mask: Self) !Self {
+        if (mask.dtype != .boolean) return error.TypeMismatch;
+        if (!std.mem.eql(usize, self.shape, mask.shape)) return error.DimensionMismatch;
+        var count: usize = 0;
+        for (mask.mask_data) |selected| count += @intFromBool(selected);
+        const result = try initTyped(&.{count}, self.dtype);
+        var index: usize = 0;
+        for (mask.mask_data, 0..) |selected, offset| {
+            if (!selected) continue;
+            self.copyElements(result, index, offset, 1);
+            index += 1;
+        }
+        return result;
+    }
+
+    fn copyElements(self: Self, result: Self, destination: usize, source: usize, count: usize) void {
+        switch (self.dtype) {
+            .float => @memcpy(result.data[destination..][0..count], self.data[source..][0..count]),
+            .boolean => @memcpy(result.mask_data[destination..][0..count], self.mask_data[source..][0..count]),
+        }
+    }
+
+    fn legacyArithmetic(self: Self, other: Self, comptime operation: Arithmetic) ?Self {
+        return arithmeticChecked(operation, .{ .array = self }, .{ .array = other }) catch |err| {
+            switch (err) {
+                error.DimensionMismatch, error.DivisionByZero => return null,
+                else => {
+                    std.debug.print("Failed to calculate tensor result: {s}\n", .{@errorName(err)});
+                    std.process.exit(1);
+                },
+            }
+        };
+    }
+
     pub fn add(self: Self, other: Self) ?Self {
-        if (self.rank != other.rank) return null;
-        for (0..self.rank) |i| {
-            if (self.shape[i] != other.shape[i]) return null;
-        }
-
-        const result = Tensor.init(self.shape);
-        const total = self.size();
-        
-        // SIMD-accelerated addition for large tensors
-        const simd_width = 4;
-        var i: usize = 0;
-        while (i + simd_width <= total) : (i += simd_width) {
-            const vec_a: @Vector(simd_width, f64) = self.data[i..i+simd_width][0..simd_width].*;
-            const vec_b: @Vector(simd_width, f64) = other.data[i..i+simd_width][0..simd_width].*;
-            const vec_result = vec_a + vec_b;
-            result.data[i..i+simd_width][0..simd_width].* = vec_result;
-        }
-        
-        // Handle remaining elements
-        while (i < total) : (i += 1) {
-            result.data[i] = self.data[i] + other.data[i];
-        }
-        return result;
+        return self.legacyArithmetic(other, .add);
     }
 
-    /// Element-wise subtraction
     pub fn subtract(self: Self, other: Self) ?Self {
-        if (self.rank != other.rank) return null;
-        for (0..self.rank) |i| {
-            if (self.shape[i] != other.shape[i]) return null;
-        }
-
-        const result = Tensor.init(self.shape);
-        const total = self.size();
-        
-        // SIMD-accelerated subtraction for large tensors
-        const simd_width = 4;
-        var i: usize = 0;
-        while (i + simd_width <= total) : (i += simd_width) {
-            const vec_a: @Vector(simd_width, f64) = self.data[i..i+simd_width][0..simd_width].*;
-            const vec_b: @Vector(simd_width, f64) = other.data[i..i+simd_width][0..simd_width].*;
-            const vec_result = vec_a - vec_b;
-            result.data[i..i+simd_width][0..simd_width].* = vec_result;
-        }
-        
-        // Handle remaining elements
-        while (i < total) : (i += 1) {
-            result.data[i] = self.data[i] - other.data[i];
-        }
-        return result;
+        return self.legacyArithmetic(other, .subtract);
     }
 
-    /// Element-wise multiplication
     pub fn multiply(self: Self, other: Self) ?Self {
-        if (self.rank != other.rank) return null;
-        for (0..self.rank) |i| {
-            if (self.shape[i] != other.shape[i]) return null;
-        }
-
-        const result = Tensor.init(self.shape);
-        const total = self.size();
-        
-        // SIMD-accelerated multiplication for large tensors
-        const simd_width = 4;
-        var i: usize = 0;
-        while (i + simd_width <= total) : (i += simd_width) {
-            const vec_a: @Vector(simd_width, f64) = self.data[i..i+simd_width][0..simd_width].*;
-            const vec_b: @Vector(simd_width, f64) = other.data[i..i+simd_width][0..simd_width].*;
-            const vec_result = vec_a * vec_b;
-            result.data[i..i+simd_width][0..simd_width].* = vec_result;
-        }
-        
-        // Handle remaining elements
-        while (i < total) : (i += 1) {
-            result.data[i] = self.data[i] * other.data[i];
-        }
-        return result;
+        return self.legacyArithmetic(other, .multiply);
     }
 
-    /// Element-wise division
     pub fn divide(self: Self, other: Self) ?Self {
-        if (self.rank != other.rank) return null;
-        for (0..self.rank) |i| {
-            if (self.shape[i] != other.shape[i]) return null;
-        }
+        return self.legacyArithmetic(other, .divide);
+    }
 
-        const total = self.size();
-        for (other.data[0..total]) |divisor| {
-            if (divisor == 0) return null;
-        }
-        const result = Tensor.init(self.shape);
-        
-        // SIMD-accelerated division for large tensors
-        const simd_width = 4;
-        var i: usize = 0;
-        while (i + simd_width <= total) : (i += simd_width) {
-            const vec_a: @Vector(simd_width, f64) = self.data[i..i+simd_width][0..simd_width].*;
-            const vec_b: @Vector(simd_width, f64) = other.data[i..i+simd_width][0..simd_width].*;
-            const vec_result = vec_a / vec_b;
-            result.data[i..i+simd_width][0..simd_width].* = vec_result;
-        }
-        
-        // Handle remaining elements
-        while (i < total) : (i += 1) {
-            result.data[i] = self.data[i] / other.data[i];
-        }
-        return result;
+    pub fn matmul(self: Self, other: Self) ?Self {
+        return self.matmulChecked(other) catch null;
     }
 
     /// Matrix multiplication for 2D tensors (matrices)
     /// For self[m×n] @ other[n×p], returns result[m×p]
     /// Uses blocked algorithm for better cache locality
-    pub fn matmul(self: Self, other: Self) ?Self {
-        if (self.rank != 2 or other.rank != 2) return null;
-        if (self.shape[1] != other.shape[0]) return null;
+    pub fn matmulChecked(self: Self, other: Self) error{ TypeMismatch, DimensionMismatch, InvalidArgument, NumberOutOfRange, OutOfMemory }!Self {
+        if (self.dtype != .float or other.dtype != .float) return error.TypeMismatch;
+        if (self.rank != 2 or other.rank != 2 or self.shape[1] != other.shape[0])
+            return error.DimensionMismatch;
 
         const m = self.shape[0];
         const n = self.shape[1];
         const p = other.shape[1];
-
-        var result_shape = [_]usize{m, p};
-        const result = Tensor.init(&result_shape);
+        const result = try initChecked(&.{ m, p });
+        if (n == 0 or result.size() == 0) return result;
 
         const block_size = 64;
         
@@ -429,20 +533,95 @@ pub const Tensor = struct {
         return self.sum() / @as(f64, @floatFromInt(self.size()));
     }
 
+    /// Reduce one dimension and return the remaining dimensions in their original order.
+    pub fn reduceAxisChecked(self: Self, axis: usize, comptime average: bool) error{ InvalidArgument, NumberOutOfRange, OutOfMemory, EmptyCollection }!Self {
+        if (self.rank < 2 or axis >= self.rank) return error.InvalidArgument;
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.alloc(usize, self.rank - 1);
+        defer allocator.free(shape);
+        @memcpy(shape[0..axis], self.shape[0..axis]);
+        @memcpy(shape[axis..], self.shape[axis + 1 ..]);
+
+        const count = self.shape[axis];
+        if (average and count == 0 and try checkedSize(shape) != 0) return error.EmptyCollection;
+        const result = try initChecked(shape);
+        if (count == 0 or result.data.len == 0) return result;
+
+        const inner = self.stride[axis];
+        for (result.data, 0..) |*element, index| {
+            const start = (index / inner) * count * inner + index % inner;
+            var total: f64 = 0;
+            for (0..count) |coordinate| total += self.data[start + coordinate * inner];
+            element.* = if (average) total / @as(f64, @floatFromInt(count)) else total;
+        }
+        return result;
+    }
+
     /// Reshape tensor to new shape (must have same total size)
     pub fn reshape(self: Self, new_shape_slice: []const usize) ?Self {
-        var new_size: usize = 1;
-        for (new_shape_slice) |dim| {
-            new_size *= dim;
+        return self.reshapeChecked(new_shape_slice) catch null;
+    }
+
+    pub fn reshapeChecked(self: Self, shape: []const usize) !Self {
+        if (try checkedSizeFor(shape, self.dtype) != self.size()) return error.DimensionMismatch;
+        const result = try initTyped(shape, self.dtype);
+        self.copyElements(result, 0, 0, self.size());
+        return result;
+    }
+
+    /// Copy a half-open span along one axis, preserving all other dimensions.
+    pub fn sliceAxisChecked(self: Self, axis: usize, start: usize, end: usize) !Self {
+        if (axis >= self.rank or start > end or end > self.shape[axis]) return error.IndexOutOfBounds;
+
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.dupe(usize, self.shape);
+        defer allocator.free(shape);
+        shape[axis] = end - start;
+
+        const result = try initTyped(shape, self.dtype);
+        if (result.size() == 0) return result;
+
+        const inner = self.stride[axis];
+        const source_block = self.shape[axis] * inner;
+        const result_block = shape[axis] * inner;
+        var destination: usize = 0;
+        var source = start * inner;
+        while (destination < result.size()) : (destination += result_block) {
+            self.copyElements(result, destination, source, result_block);
+            source += source_block;
+        }
+        return result;
+    }
+
+    /// Copy and permute the dimensions. A null order reverses the axes.
+    pub fn transposeAxesChecked(self: Self, order: ?[]const usize) !Self {
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.alloc(usize, self.rank);
+        defer allocator.free(shape);
+
+        if (order) |axes| {
+            if (axes.len != self.rank) return error.InvalidPermutation;
+            @memset(shape, std.math.maxInt(usize));
+            for (axes) |axis| {
+                if (axis >= self.rank or shape[axis] != std.math.maxInt(usize)) return error.InvalidPermutation;
+                shape[axis] = 0;
+            }
         }
 
-        if (new_size != self.size()) {
-            return null; // Size mismatch
+        for (shape, 0..) |*dimension, axis| {
+            dimension.* = self.shape[if (order) |axes| axes[axis] else self.rank - 1 - axis];
         }
-
-        const result = Tensor.init(new_shape_slice);
-        for (0..self.size()) |i| {
-            result.data[i] = self.data[i];
+        const result = try initTyped(shape, self.dtype);
+        for (0..result.size()) |index| {
+            var remaining = index;
+            var source: usize = 0;
+            for (result.stride, 0..) |stride, axis| {
+                const coordinate = remaining / stride;
+                remaining %= stride;
+                const source_axis = if (order) |axes| axes[axis] else self.rank - 1 - axis;
+                source += coordinate * self.stride[source_axis];
+            }
+            self.copyElements(result, index, source, 1);
         }
         return result;
     }
@@ -506,6 +685,7 @@ pub const Tensor = struct {
         if (self.data.len > 0) {
             mem_utils.free(allocator, self.data);
         }
+        if (self.mask_data.len > 0) mem_utils.free(allocator, self.mask_data);
         if (self.shape.len > 0) {
             mem_utils.free(allocator, self.shape);
         }
@@ -518,7 +698,9 @@ pub const Tensor = struct {
 
     /// Print tensor (basic formatting)
     pub fn print(self: Self) void {
-        if (self.rank == 1) {
+        if (self.dtype == .boolean) {
+            output.print("BoolArray(shape={any}, values={any})", .{ self.shape, self.mask_data });
+        } else if (self.rank == 1) {
             output.print("[", .{});
             for (0..self.shape[0]) |i| {
                 if (i > 0) output.print(", ", .{});

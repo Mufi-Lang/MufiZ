@@ -18,6 +18,7 @@ pub const ParamType = enum(u8) {
     matrix,
     tensor,
     float_vector,
+    array,
 
     pub fn matches(self: ParamType, value: Value) bool {
         return switch (self) {
@@ -31,7 +32,8 @@ pub const ParamType = enum(u8) {
             .number => value.is_prim_num(),
             .string => value.is_string(),
             .matrix => value.is_matrix(),
-            .tensor => value.is_obj_type(.OBJ_TENSOR),
+            .tensor => value.is_obj_type(.OBJ_TENSOR) and value.as_tensor().dtype == .float,
+            .array => value.is_obj_type(.OBJ_TENSOR),
             .float_vector => value.is_fvec(),
         };
     }
@@ -49,6 +51,7 @@ pub const ParamType = enum(u8) {
             .string => "String",
             .matrix => "Matrix",
             .tensor => "Tensor",
+            .array => "Array",
             .float_vector => "FloatVector",
         };
     }
@@ -90,7 +93,7 @@ pub fn NativeWrapper(comptime meta: FunctionMeta, comptime func: anytype) type {
                 std.mem.eql(u8, meta.module, "path") or std.mem.eql(u8, meta.module, "filesystem") or std.mem.eql(u8, meta.module, "time") or
                 std.mem.eql(u8, meta.module, "types") or std.mem.eql(u8, meta.module, "collections") or
                 std.mem.eql(u8, meta.module, "json") or std.mem.eql(u8, meta.module, "serde") or
-                std.mem.eql(u8, meta.module, "matrix") or std.mem.eql(u8, meta.module, "tensor");
+                std.mem.eql(u8, meta.module, "matrix") or std.mem.eql(u8, meta.module, "tensor") or std.mem.eql(u8, meta.module, "array");
 
             // Validate argument count
             const min_required = blk: {
