@@ -2,6 +2,7 @@
 /// Handles efficient storage and retrieval of downloaded packages
 const std = @import("std");
 const fs = std.fs;
+const system = @import("system.zig");
 const mem = std.mem;
 const Allocator = std.mem.Allocator;
 
@@ -58,7 +59,8 @@ pub const Cache = struct {
 
     /// Initialize the cache manager
     pub fn init(allocator: Allocator) !Cache {
-        const cache_dir = try getCacheDirectory(allocator);
+        const home = if (system.global_environ) |env| env.get("HOME") else null;
+        const cache_dir = try getCacheDirectory(allocator, home);
         errdefer allocator.free(cache_dir);
 
         // Ensure cache directory exists
@@ -76,18 +78,9 @@ pub const Cache = struct {
     }
 
     /// Get the cache directory path (~/.mufiz/cache)
-    fn getCacheDirectory(allocator: Allocator) ![]const u8 {
-        var home: []const u8 = undefined;
-        
-        if (std.c.getenv("HOME")) |home_ptr| {
-            const home_len = std.mem.len(home_ptr);
-            home = home_ptr[0..home_len];
-        } else {
-            // Fallback to current directory
-            return try allocator.dupe(u8, ".mufiz/cache");
-        }
-
-        return try std.fmt.allocPrint(allocator, "{s}/.mufiz/cache/{s}", .{ home, CACHE_VERSION });
+    fn getCacheDirectory(allocator: Allocator, home: ?[]const u8) ![]const u8 {
+        const directory = home orelse return allocator.dupe(u8, ".mufiz/cache");
+        return std.fmt.allocPrint(allocator, "{s}/.mufiz/cache/{s}", .{ directory, CACHE_VERSION });
     }
 
     /// Ensure cache directory structure exists
@@ -303,3 +296,14 @@ pub const CacheStats = struct {
         }
     }
 };
+
+test "cache directory uses the process home or the relative fallback" {
+    const allocator = std.testing.allocator;
+    const from_home = try Cache.getCacheDirectory(allocator, "/home/mufi");
+    defer allocator.free(from_home);
+    try std.testing.expectEqualStrings("/home/mufi/.mufiz/cache/v1", from_home);
+
+    const fallback = try Cache.getCacheDirectory(allocator, null);
+    defer allocator.free(fallback);
+    try std.testing.expectEqualStrings(".mufiz/cache", fallback);
+}

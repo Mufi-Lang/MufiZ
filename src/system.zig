@@ -9,6 +9,7 @@ const vm_h = @import("vm.zig");
 const execution = @import("execution.zig");
 
 pub var global_io: std.Io = undefined;
+pub var global_environ: ?*const std.process.Environ.Map = null;
 
 pub const MAJOR: u8 = 0;
 pub const MINOR: u8 = 12;

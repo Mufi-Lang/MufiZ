@@ -29,6 +29,7 @@ pub fn getGlobalAllocator() std.mem.Allocator {
 pub fn main(init: std.process.Init) !u8 {
     const gpa_allocator = init.gpa;
     mufiz.system.global_io = init.io;
+    mufiz.system.global_environ = init.environ_map;
 
     // Convert Args to slice of strings for compatibility with existing code
     var args_list = try std.ArrayList([]const u8).initCapacity(gpa_allocator, 16);
