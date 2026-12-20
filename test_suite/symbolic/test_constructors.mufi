@@ -1,3 +1,5 @@
+from symbolic import sym_add, sym_const, sym_is_constant, sym_mul, sym_to_string, sym_var;
+
 // Test symbolic expression constructors and basic operations
 print("=== TESTING SYMBOLIC CONSTRUCTORS ===\n");
 

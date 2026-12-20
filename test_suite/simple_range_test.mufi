@@ -1,3 +1,5 @@
+from collections import range_to_array;
+
 // Simple range test file for MufiZ
 // Tests basic range functionality
 

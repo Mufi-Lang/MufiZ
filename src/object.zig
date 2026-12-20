@@ -182,9 +182,16 @@ pub fn allocateObject(size: usize, type_: ObjType) *Obj {
 pub fn newBoundMethod(receiver: Value, method: *ObjClosure) *ObjBoundMethod {
     const bound: *ObjBoundMethod = @as(*ObjBoundMethod, @ptrCast(@alignCast(allocateObject(@sizeOf(ObjBoundMethod), .OBJ_BOUND_METHOD))));
     bound.*.receiver = receiver;
-    bound.*.method = method;
+    bound.*.method = .{ .closure = method };
     return bound;
 }
+pub fn newBoundNative(receiver: Value, native: NativeFn) *ObjBoundMethod {
+    const bound: *ObjBoundMethod = @ptrCast(@alignCast(allocateObject(@sizeOf(ObjBoundMethod), .OBJ_BOUND_METHOD)));
+    bound.receiver = receiver;
+    bound.method = .{ .native = native };
+    return bound;
+}
+
 pub fn newClass(name: *ObjString) *ObjClass {
     return Class.init(name);
 }
@@ -332,7 +339,10 @@ pub fn printObject(value: Value) void {
     switch (obj.*.type) {
         .OBJ_BOUND_METHOD => {
             const bound_method = @as(*ObjBoundMethod, @ptrCast(@alignCast(value.as.obj)));
-            printFunction(bound_method.*.method.*.function);
+            switch (bound_method.method) {
+                .closure => |closure| printFunction(closure.function),
+                .native => print("<native method>", .{}),
+            }
         },
         .OBJ_CLASS => {
             const class = @as(*ObjClass, @ptrCast(value.as.obj));

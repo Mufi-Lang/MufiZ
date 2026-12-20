@@ -1,8 +1,8 @@
-# Grammar and Data Generation Updates
+# Grammar Updates
 
 ## Summary
 
-Updated the MufiZ grammar and dataset generator to reflect the actual implemented features of the language and include comprehensive standard library function usage.
+This note records an earlier revision of the PEG and EBNF grammars.
 
 ## Changes Made
 

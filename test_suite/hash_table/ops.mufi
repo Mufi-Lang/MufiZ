@@ -1,10 +1,22 @@
-var table = hash_table();
+var table = #{"key1": "value1"};
+assert(table.put("key2", "value2"), nil);
+assert(table.set("key2", "updated"), nil);
+assert(table.get("key2"), "updated");
+table.put("empty", nil);
 
-put(table, "key1", "value1");
-put(table, "key2", "value2");
+assert(table.get("key1"), "value1");
+assert(table.get("missing"), nil);
+assert(table.get("empty"), nil);
+assert(table.contains("empty"), true);
+assert(table.contains("missing"), false);
 
-assert(get(table, "key1"),"value1");
-
-var r = remove(table, "key1");
-
-assert(r, true);
+var remove_key = table.remove;
+assert(remove_key("key1"), true);
+assert(table.remove("key1"), false);
+assert(table.get("key1"), nil);
+assert(table.len(), 2);
+assert(table.remove("empty"), true);
+assert(table.contains("empty"), false);
+assert(table.clear(), nil);
+assert(table.is_empty(), true);
+assert(table.pairs().len(), 0);

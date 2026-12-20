@@ -1,6 +1,8 @@
+from collections import fvec, linspace;
+
 var a = fvec(4);
 var b = linspace(1.0, 4.0, 4);
 
-push(a, 2.0, 1.0, 3.0, 4.0);
-sort(a);
+a.push(2.0, 1.0, 3.0, 4.0);
+a.sort();
 assert(a, b);

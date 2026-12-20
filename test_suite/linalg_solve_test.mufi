@@ -1,3 +1,5 @@
+from matrix import solve, zeros;
+
 // Test Linear System Solver
 print("Testing Linear System Solver...");
 

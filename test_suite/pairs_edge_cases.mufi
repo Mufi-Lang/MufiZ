@@ -1,3 +1,5 @@
+from collections import hash_table, linked_list;
+
 // Test Suite: Pairs Edge Cases
 // Tests edge cases and special scenarios for pairs functionality
 
@@ -57,10 +59,10 @@ fun test3_identical_pairs() {
 fun test4_duplicate_keys() {
     print("\n[Test 4] Multiple pairs with same keys");
     var duplicate_list = linked_list();
-    push(duplicate_list, "key" => 1);
-    push(duplicate_list, "key" => 2);
-    push(duplicate_list, "key" => 3);
-    push(duplicate_list, "other" => 4);
+    duplicate_list.push("key" => 1);
+    duplicate_list.push("key" => 2);
+    duplicate_list.push("key" => 3);
+    duplicate_list.push("other" => 4);
 
     print("List with duplicate keys: ");
     print(duplicate_list);
@@ -69,10 +71,10 @@ fun test4_duplicate_keys() {
 fun test5_complex_nested() {
     print("\n[Test 5] Pairs with complex nested structures");
     var nested_ht = hash_table();
-    put(nested_ht, "inner", 100);
+    nested_ht.put("inner", 100);
 
     var nested_ll = linked_list();
-    push(nested_ll, 200);
+    nested_ll.push(200);
 
     var ht_pair = "hashtable" => nested_ht;
     var list_pair = "list" => nested_ll;
@@ -86,23 +88,23 @@ fun test5_complex_nested() {
 fun test6_empty_conversion() {
     print("\n[Test 6] Empty hash table conversion");
     var empty_ht = hash_table();
-    var empty_pairs = pairs(empty_ht);
+    var empty_pairs = empty_ht.pairs();
 
     print("Empty hash table pairs: ");
     print(empty_pairs);
     print("Is empty: ");
-    print(is_empty(empty_pairs));
+    print(empty_pairs.is_empty());
     print("Length: ");
-    print(len(empty_pairs));
+    print(empty_pairs.len());
 }
 
 fun test7_nil_values() {
     print("\n[Test 7] Hash table with nil values");
     var nil_ht = hash_table();
-    put(nil_ht, "nil_val", nil);
-    put(nil_ht, "not_nil", "value");
+    nil_ht.put("nil_val", nil);
+    nil_ht.put("not_nil", "value");
 
-    var nil_pairs = pairs(nil_ht);
+    var nil_pairs = nil_ht.pairs();
     print("Pairs with nil: ");
     print(nil_pairs);
 }
@@ -142,11 +144,11 @@ fun test10_nested_chain() {
 fun test11_mixed_types() {
     print("\n[Test 11] Mixed type pairs in collection");
     var mixed = linked_list();
-    push(mixed, "string" => "text");
-    push(mixed, "number" => 42);
-    push(mixed, "float" => 3.14);
-    push(mixed, "bool" => true);
-    push(mixed, "nil" => nil);
+    mixed.push("string" => "text");
+    mixed.push("number" => 42);
+    mixed.push("float" => 3.14);
+    mixed.push("bool" => true);
+    mixed.push("nil" => nil);
 
     print("Mixed type pairs: ");
     print(mixed);
@@ -157,25 +159,25 @@ fun test12_rapid_creation() {
     var rapid_list = linked_list();
     var i = 0;
     while (i < 10) {
-        push(rapid_list, i => (i * 2));
+        rapid_list.push(i => (i * 2));
         i = i + 1;
     }
 
     print("Created ");
-    print(len(rapid_list));
+    print(rapid_list.len());
     print(" pairs rapidly");
 }
 
 fun test13_bounds_checking() {
     print("\n[Test 13] Bounds checking with nth");
     var bounds_list = linked_list();
-    push(bounds_list, "first" => 1);
-    push(bounds_list, "second" => 2);
+    bounds_list.push("first" => 1);
+    bounds_list.push("second" => 2);
 
     print("First pair: ");
-    print(nth(bounds_list, 0));
+    print(bounds_list.nth(0));
     print("Second pair: ");
-    print(nth(bounds_list, 1));
+    print(bounds_list.nth(1));
     print("Attempting to access beyond bounds would error");
     // Uncomment to test error:
     // print(nth(bounds_list, 2));  // Should error
@@ -184,31 +186,31 @@ fun test13_bounds_checking() {
 fun test14_single_entry() {
     print("\n[Test 14] Single entry hash table");
     var single_ht = hash_table();
-    put(single_ht, "only", "one");
+    single_ht.put("only", "one");
 
-    var single_pairs = pairs(single_ht);
+    var single_pairs = single_ht.pairs();
     print("Single pair: ");
     print(single_pairs);
     print("Length: ");
-    print(len(single_pairs));
+    print(single_pairs.len());
 }
 
 fun test15_pair_as_key() {
     print("\n[Test 15] Attempting pair as hash table key");
     var test_ht = hash_table();
     // Pairs cannot be used as keys, using string instead
-    put(test_ht, "pair_key", "a" => "b");
+    test_ht.put("pair_key", "a" => "b");
     print("Hash table with string key created successfully");
 }
 
 fun test16_self_referential() {
     print("\n[Test 16] Self-referential test");
     var self_list = linked_list();
-    push(self_list, "list" => self_list);
+    self_list.push("list" => self_list);
 
     print("Self-referential structure created");
     print("Length: ");
-    print(len(self_list));
+    print(self_list.len());
 }
 
 fun test17_performance() {
@@ -216,13 +218,13 @@ fun test17_performance() {
     var perf_ht = hash_table();
     var j = 0;
     while (j < 20) {
-        put(perf_ht, "key" + j, j * 10);
+        perf_ht.put("key" + j, j * 10);
         j = j + 1;
     }
 
-    var perf_pairs = pairs(perf_ht);
+    var perf_pairs = perf_ht.pairs();
     print("Created ");
-    print(len(perf_pairs));
+    print(perf_pairs.len());
     print(" pairs from hash table");
     print("Performance test completed");
 }

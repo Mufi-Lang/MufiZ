@@ -99,7 +99,7 @@ Project structure:
 Next steps:
   1. cd calculator-app
   2. Edit src/main.mufi to write your code
-  3. Run your project with: mufiz -r src/main.mufi
+  3. Run your project with: mufiz src/main.mufi
 ```
 
 ### `mufiz pm init <name>`
@@ -539,7 +539,7 @@ mufiz pm run
 Or run specific files:
 
 ```bash
-mufiz -r src/main.mufi
+mufiz src/main.mufi
 ```
 
 ## Troubleshooting
@@ -595,7 +595,7 @@ Or update the `entry_point` in `mufi.toml` to point to the correct file.
 
 3. Verify the file syntax:
    ```bash
-   mufiz -r src/main.mufi
+   mufiz src/main.mufi
    ```
 
 4. Check for compilation errors in your code
@@ -639,7 +639,7 @@ mufiz pm new my-game --template game
 
 - **Package Manager Help**: `mufiz pm help`
 - **General Help**: `mufiz --help`
-- **Documentation**: `mufiz --docs`
+- **Project documentation**: `mufiz pm docs`
 - **GitHub**: [https://github.com/mufiz-lang/mufiz](https://github.com/mufiz-lang/mufiz)
 
 ## Contributing

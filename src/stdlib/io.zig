@@ -28,9 +28,9 @@ fn input_impl(argc: i32, args: [*]Value) Value {
     while (pos < input_buffer.len - 1) {
         var byte_buffer: [1]u8 = undefined;
         const amt = if (use_io)
-            stdin.interface.readSliceShort(&byte_buffer) catch return Value.init_nil()
+            stdin.interface.readSliceShort(&byte_buffer) catch |err| return stdlib_core.diagnosticError(error.InputReadFailed, "INPUT_READ_FAILED", "input() could not read stdin ({s}).", .{@errorName(err)})
         else
-            std.posix.read(std.posix.STDIN_FILENO, &byte_buffer) catch return Value.init_nil();
+            std.posix.read(std.posix.STDIN_FILENO, &byte_buffer) catch |err| return stdlib_core.diagnosticError(error.InputReadFailed, "INPUT_READ_FAILED", "input() could not read stdin ({s}).", .{@errorName(err)});
 
         if (amt == 0) break; // EOF
         const byte = byte_buffer[0];
@@ -48,7 +48,10 @@ fn input_impl(argc: i32, args: [*]Value) Value {
     const trimmed = std.mem.trim(u8, input_buffer[0..pos], " \t\r\n");
 
     // Allocate and copy the string
-    const result = mem_utils.getAllocator().dupe(u8, trimmed) catch return Value.init_nil();
+    const allocator = mem_utils.getAllocator();
+    const result = allocator.dupe(u8, trimmed) catch
+        return stdlib_core.diagnosticError(error.OutOfMemory, "OUT_OF_MEMORY", "input() could not allocate its result.", .{});
+    defer allocator.free(result);
     return Value.init_string(result);
 }
 
@@ -146,7 +149,7 @@ pub const print = DefineFunction(
     "io",
     "Print values separated by spaces",
     &[_]ParamSpec{
-        .{ .name = "values", .type = .any }, // Variadic - accepts any number of any type
+        .{ .name = "values", .type = .any, .optional = true, .variadic = true },
     },
     .nil,
     &[_][]const u8{
@@ -161,7 +164,7 @@ pub const println = DefineFunction(
     "io",
     "Print values separated by spaces followed by newline",
     &[_]ParamSpec{
-        .{ .name = "values", .type = .any }, // Variadic
+        .{ .name = "values", .type = .any, .optional = true, .variadic = true },
     },
     .nil,
     &[_][]const u8{
@@ -177,7 +180,7 @@ pub const printf = DefineFunction(
     "Print formatted string with {} placeholders",
     &[_]ParamSpec{
         .{ .name = "format", .type = .string },
-        .{ .name = "args", .type = .any, .optional = true }, // Variadic optional args
+        .{ .name = "args", .type = .any, .optional = true, .variadic = true },
     },
     .nil,
     &[_][]const u8{
@@ -186,3 +189,12 @@ pub const printf = DefineFunction(
     },
     printf_impl,
 );
+
+pub fn register() !void {
+    try @import("../stdlib_core.zig").getGlobalRegistry().registerExports("io", .{
+        print,
+        printf,
+        println,
+        input,
+    });
+}

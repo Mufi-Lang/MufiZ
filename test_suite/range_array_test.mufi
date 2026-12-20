@@ -1,3 +1,5 @@
+from collections import range_to_array;
+
 // Range Array Test
 // This file tests the range operators and range_to_array function
 

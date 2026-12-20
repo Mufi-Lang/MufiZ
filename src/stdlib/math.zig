@@ -1248,3 +1248,76 @@ pub const stddev = DefineFunction(
     &[_][]const u8{"stddev([1,2,3]) -> ~1.41"},
     stddev_impl,
 );
+
+pub fn register() !void {
+    try @import("../stdlib_core.zig").getGlobalRegistry().registerExports("math", .{
+        ln,
+        log2,
+        log10,
+        pi,
+        exp,
+        sin,
+        cos,
+        tan,
+        asin,
+        acos,
+        atan,
+        complex,
+        abs,
+        phase,
+        rand,
+        randn,
+        pow,
+        sqrt,
+        ceil,
+        floor,
+        round,
+        max,
+        min,
+        sinh,
+        cosh,
+        tanh,
+        asinh,
+        acosh,
+        atanh,
+        atan2,
+        deg2rad,
+        rad2deg,
+        hypot,
+        conj,
+        real,
+        imag,
+        gcd,
+        lcm,
+        factorial,
+        trunc,
+        sign,
+        clamp,
+        isfinite,
+        isnan,
+        isinf,
+        isprime,
+        dot,
+        norm,
+        length,
+        sum,
+        mean,
+        variance,
+        stddev,
+        set_seed,
+        get_seed,
+        randint,
+        nextprime,
+    });
+}
+
+/// Non-callable exports in the math namespace.
+pub fn populateConstants(module: *@import("../object.zig").ObjModule) !void {
+    try module.setMember("PI", Value.init_double(3.141592653589793));
+    try module.setMember("E", Value.init_double(2.718281828459045));
+    try module.setMember("TAU", Value.init_double(6.283185307179586));
+    try module.setMember("PHI", Value.init_double(1.618033988749895));
+    try module.setMember("SQRT2", Value.init_double(1.4142135623730951));
+    try module.setMember("LN2", Value.init_double(0.6931471805599453));
+    try module.setMember("LN10", Value.init_double(2.302585092994046));
+}

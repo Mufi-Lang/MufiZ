@@ -74,10 +74,15 @@ pub const JsonSerializer = struct {
         options: SerializeOptions,
         context: *SerdeContext,
     ) SerdeError![]const u8 {
+        if (options.strict_json and options.pretty and std.mem.trim(u8, options.indent, " \t\r\n").len != 0)
+            return error.InvalidOption;
+
         self.output.clearRetainingCapacity();
         self.depth = 0;
 
         try self.serializeValue(value, options, context);
+
+        if (options.strict_json and !std.unicode.utf8ValidateSlice(self.output.items)) return error.UnsupportedType;
 
         // Return owned copy of the serialized data
         return self.allocator.dupe(u8, self.output.items);
@@ -89,7 +94,8 @@ pub const JsonSerializer = struct {
         options: SerializeOptions,
         context: *SerdeContext,
     ) SerdeError!void {
-        if (self.depth >= options.max_depth) {
+        const max_depth = if (options.strict_json) @min(options.max_depth, 256) else options.max_depth;
+        if (self.depth >= max_depth) {
             return SerdeError.TooDeep;
         }
 
@@ -103,18 +109,20 @@ pub const JsonSerializer = struct {
                 try self.output.print(self.allocator, "{d}", .{value.as.num_int});
             },
             .VAL_DOUBLE => {
-                // Handle special float values
-                if (std.math.isNan(value.as.num_double)) {
-                    try self.output.appendSlice(self.allocator, "null");
-                } else if (std.math.isInf(value.as.num_double)) {
+                if (!std.math.isFinite(value.as.num_double)) {
+                    if (options.strict_json) return error.UnsupportedType;
                     try self.output.appendSlice(self.allocator, "null");
                 } else {
                     try self.output.print(self.allocator, "{d}", .{value.as.num_double});
                 }
             },
             .VAL_COMPLEX => {
+                if (options.strict_json and (!std.math.isFinite(value.as.complex.r) or !std.math.isFinite(value.as.complex.i))) return error.UnsupportedType;
                 try self.output.append(self.allocator, '{');
-                if (options.pretty) try self.appendNewlineAndIndent(options);
+                if (options.pretty) {
+                    self.depth += 1;
+                    try self.appendNewlineAndIndent(options);
+                }
 
                 try self.output.appendSlice(self.allocator, "\"r\":");
                 if (options.pretty) try self.output.append(self.allocator, ' ');
@@ -197,7 +205,7 @@ pub const JsonSerializer = struct {
                 '\u{08}' => try self.output.appendSlice(self.allocator, "\\b"),
                 '\u{0C}' => try self.output.appendSlice(self.allocator, "\\f"),
                 0x00...0x07, 0x0B, 0x0E...0x1F, 0x7F => {
-                    try self.output.print(self.allocator, "\\u{:04}", .{char});
+                    try self.output.print(self.allocator, "\\u{x:0>4}", .{char});
                 },
                 else => try self.output.append(self.allocator, char),
             }
@@ -305,7 +313,8 @@ pub const JsonSerializer = struct {
     ) SerdeError!void {
         try self.output.append(self.allocator, '[');
 
-        for (fvec.data[0..fvec.size], 0..) |value, i| {
+        for (fvec.data[0..fvec.count], 0..) |value, i| {
+            if (options.strict_json and !std.math.isFinite(value)) return error.UnsupportedType;
             if (i > 0) try self.output.append(self.allocator, ',');
             if (options.pretty) try self.output.append(self.allocator, ' ');
 
@@ -336,6 +345,7 @@ pub const JsonSerializer = struct {
                 if (options.pretty) try self.output.append(self.allocator, ' ');
 
                 const value = matrix.get(@intCast(row), @intCast(col));
+                if (options.strict_json and !std.math.isFinite(value)) return error.UnsupportedType;
                 try self.output.print(self.allocator, "{d}", .{value});
             }
             if (options.pretty) try self.output.append(self.allocator, ' ');
@@ -827,18 +837,21 @@ pub fn deserializeJson(
     var context = SerdeContext.init(allocator);
     defer context.deinit(allocator);
 
+    if (options.strict_json) return @import("json_value.zig").parse(data, allocator, options.max_depth, .serde);
+
     var deserializer = JsonDeserializer.init(data, allocator);
     return deserializer.deserialize(data, options, &context);
 }
 
 // Register JSON format with the global registry
+const format_extensions = [_][]const u8{".json"};
+
 pub fn registerJsonFormat(allocator: std.mem.Allocator) !void {
     const registry = serde.getGlobalRegistry(allocator);
-    const extensions = [_][]const u8{".json"};
 
     try registry.registerFormat(
         "json",
-        &extensions,
+        &format_extensions,
         serializeJson,
         deserializeJson,
         detectJsonFormat,

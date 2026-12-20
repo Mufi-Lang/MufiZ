@@ -1,0 +1,39 @@
+from collections import linked_list;
+
+import network;
+
+var url = network.parse_url("https://example.com:8443/a%20b?q=a+b#fragment");
+assert(url.get("scheme"), "https");
+assert(url.get("host"), "example.com");
+assert(url.get("port"), 8443);
+assert(url.get("path"), "/a%20b");
+assert(url.get("query"), "q=a+b");
+assert(url.get("fragment"), "fragment");
+assert(network.url_encode("café +?#"), "caf%C3%A9%20%2B%3F%23");
+assert(network.url_decode("caf%C3%A9%20%2B%3F%23"), "café +?#");
+assert(network.url_decode("a+b"), "a+b");
+
+import network as net;
+from network import url_decode;
+assert(net.url_encode("a+b"), "a%2Bb");
+assert(url_decode("a%2Bb"), "a+b");
+
+var base = "https://example.com/docs/v1/index?old=1#top";
+assert(net.url_resolve(base, "../api?limit=2"), "https://example.com/docs/api?limit=2");
+assert(net.url_resolve(base, "//cdn.example.com:8443/assets"), "https://cdn.example.com:8443/assets");
+assert(net.url_resolve(base, "?new=1"), "https://example.com/docs/v1/index?new=1");
+assert(net.url_resolve(base, "#section"), "https://example.com/docs/v1/index?old=1#section");
+assert(net.url_resolve(base, ""), "https://example.com/docs/v1/index?old=1");
+assert(net.url_resolve(base, "http://other.example/a/../b"), "http://other.example/b");
+assert(net.url_resolve("https://example.com", "api"), "https://example.com/api");
+
+var tags = linked_list();
+tags.push("mufi lang", "zig+wasm");
+assert(net.url_with_query(base, #{"tag": tags}),
+    "https://example.com/docs/v1/index?old=1&tag=mufi%20lang&tag=zig%2Bwasm#top");
+assert(net.url_with_query("https://example.com/path?#top", #{"x&y": "café#"}),
+    "https://example.com/path?x%26y=caf%C3%A9%23#top");
+assert(net.url_with_query("https://example.com?q=%2b&#top", #{"x": ""}),
+    "https://example.com?q=%2b&x=#top");
+assert(net.url_with_query(base, #{"tag": linked_list()}), base);
+assert(net.url_with_query("https://example.com", #{"x": "one"}), "https://example.com?x=one");

@@ -1,3 +1,5 @@
+from symbolic import sym_add, sym_const, sym_expand, sym_mul, sym_simplify, sym_to_string, sym_var;
+
 // Test symbolic simplification and expansion
 print("=== TESTING SYMBOLIC SIMPLIFICATION & EXPANSION ===\n");
 

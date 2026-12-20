@@ -478,3 +478,31 @@ pub const sym_get_variables = DefineFunction(
     &.{"sym_get_variables(expr)"},
     sym_get_variables_impl,
 );
+
+pub fn register() !void {
+    try @import("../stdlib_core.zig").getGlobalRegistry().registerExports("symbolic", .{
+        sym_const,
+        sym_var,
+        sym_to_string,
+        sym_is_constant,
+        sym_add,
+        sym_sub,
+        sym_mul,
+        sym_div,
+        sym_pow,
+        sym_negate,
+        sym_sin,
+        sym_cos,
+        sym_tan,
+        sym_exp,
+        sym_log,
+        sym_sqrt,
+        sym_abs,
+        sym_derivative,
+        sym_simplify,
+        sym_expand,
+        sym_substitute,
+        sym_evaluate,
+        sym_get_variables,
+    });
+}

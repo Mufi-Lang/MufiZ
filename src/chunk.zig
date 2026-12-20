@@ -128,12 +128,22 @@ pub const InlineCache = struct {
 };
 
 /// Chunk structure containing bytecode and metadata
+pub const NameHint = struct {
+    offset: usize,
+    span: @import("execution.zig").ByteSpan,
+    line: u32,
+    column: u32,
+    distance: usize,
+    candidate: ?[]const u8,
+};
+
 pub const Chunk = struct {
     count: i32,
     capacity: i32,
     code: ?[*]u8,
     lines: ?[*]i32,
     constants: value_h.ValueArray,
+    name_hints: std.ArrayList(NameHint) = .empty,
     
     // Phase 2: Inline caches (one per instruction offset)
     // Using a map for sparse storage
@@ -153,6 +163,7 @@ pub fn initChunk(chunk: *Chunk) void {
     chunk.*.code = null;
     chunk.*.lines = null;
     chunk.*.inline_caches = null;
+    chunk.*.name_hints = .empty;
     value_h.initValueArray(&chunk.*.constants);
 }
 
@@ -169,8 +180,20 @@ pub fn freeChunk(chunk: *Chunk) void {
     if (chunk.*.inline_caches) |*caches| {
         caches.deinit();
     }
+    for (chunk.name_hints.items) |hint| {
+        if (hint.candidate) |candidate| allocator.free(candidate);
+    }
+    chunk.name_hints.deinit(allocator);
     value_h.freeValueArray(&chunk.*.constants);
     initChunk(chunk);
+}
+
+pub fn addNameHint(chunk: *Chunk, hint: NameHint) !void {
+    const allocator = mem_utils.getAllocator();
+    var owned = hint;
+    if (hint.candidate) |candidate| owned.candidate = try allocator.dupe(u8, candidate);
+    errdefer if (owned.candidate) |candidate| allocator.free(candidate);
+    try chunk.name_hints.append(allocator, owned);
 }
 
 pub fn writeChunk(chunk: *Chunk, byte: u8, line: i32) void {

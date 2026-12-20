@@ -1,3 +1,5 @@
+from matrix import det, eye, ones, trace, zeros;
+
 // Test Suite: Matrix Arithmetic Operations
 // Tests matrix addition, subtraction, multiplication, and scalar operations
 

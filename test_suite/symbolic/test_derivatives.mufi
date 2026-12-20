@@ -1,3 +1,5 @@
+from symbolic import sym_add, sym_const, sym_cos, sym_derivative, sym_div, sym_exp, sym_log, sym_mul, sym_pow, sym_sin, sym_to_string, sym_var;
+
 // Test symbolic calculus: derivatives
 print("=== TESTING SYMBOLIC CALCULUS: DERIVATIVES ===\n");
 

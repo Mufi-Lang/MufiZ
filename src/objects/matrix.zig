@@ -993,8 +993,9 @@ pub const Matrix = struct {
 
         for (0..sigma_vals.rows) |i| {
             const s = sigma_vals.get(i, 0);
+            if (s <= 1e-15) return std.math.inf(f64);
             if (s > sigma_max) sigma_max = s;
-            if (s < sigma_min and s > 1e-15) sigma_min = s;
+            if (s < sigma_min) sigma_min = s;
         }
 
         if (sigma_min < 1e-15 or sigma_min == std.math.inf(f64)) {
@@ -1004,25 +1005,24 @@ pub const Matrix = struct {
         return sigma_max / sigma_min;
     }
 
+    pub fn isSymmetric(self: Self) bool {
+        if (self.rows != self.cols) return false;
+        for (0..self.rows) |row| {
+            for (row + 1..self.cols) |col| {
+                if (@abs(self.get(row, col) - self.get(col, row)) > 1e-10) return false;
+            }
+        }
+        return true;
+    }
+
     /// Cholesky decomposition: A = L*L^T for symmetric positive definite matrices
     /// Returns {L: lower triangular matrix}
     /// Returns null if matrix is not symmetric positive definite
     pub fn choleskyDecomposition(self: Self) ?struct { L: Self } {
-        if (self.rows != self.cols) {
-            return null; // Must be square
-        }
+        if (!self.isSymmetric()) return null;
 
         const n = self.rows;
         var L = Matrix.init(n, n);
-
-        // Check if matrix is symmetric (required for Cholesky)
-        for (0..n) |i| {
-            for (0..n) |j| {
-                if (@abs(self.get(i, j) - self.get(j, i)) > 1e-10) {
-                    return null; // Not symmetric
-                }
-            }
-        }
 
         // Perform Cholesky decomposition
         for (0..n) |i| {

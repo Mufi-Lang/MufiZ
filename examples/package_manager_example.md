@@ -192,7 +192,7 @@ Constants:
 ### Method 2: Using Direct Execution
 
 ```bash
-mufiz -r src/main.mufi
+mufiz src/main.mufi
 ```
 
 ## Viewing Project Information

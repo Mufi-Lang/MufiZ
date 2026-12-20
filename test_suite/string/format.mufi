@@ -2,3 +2,7 @@ var f = "hello bob!";
 var bob = "bob";
 var f2 = format("hello {}!", bob);
 assert(f, f2);
+
+assert(f2.len(), 10);
+assert(f2.contains(bob), true);
+assert("".is_empty(), true);

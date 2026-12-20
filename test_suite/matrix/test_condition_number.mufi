@@ -1,3 +1,5 @@
+from matrix import condNumber, eye;
+
 // Test condition number calculation (simplified)
 // Condition number κ(A) = σ_max / σ_min is a measure of numerical stability
 

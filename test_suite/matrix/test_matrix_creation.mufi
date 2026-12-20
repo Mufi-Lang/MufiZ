@@ -1,3 +1,8 @@
+from matrix import ones, zeros;
+
+import matrix as linear;
+from matrix import det, eye, trace;
+
 // Test Suite: Matrix Creation
 // Tests basic matrix creation functions using assertions
 
@@ -23,9 +28,9 @@ fun test_identity_matrices() {
     assert(trace(I5), 5.0);
 
     // Test norm (identity matrices have norm = sqrt(dimension))
-    var norm1 = norm(I1);
-    var norm2 = norm(I2);
-    var norm3 = norm(I3);
+    var norm1 = linear.norm(I1);
+    var norm2 = linear.norm(I2);
+    var norm3 = linear.norm(I3);
 
     assert(norm1, 1.0);
     assert(norm2 > 1.4 and norm2 < 1.5, true);  // sqrt(2) ≈ 1.414
@@ -57,9 +62,9 @@ fun test_ones_matrices() {
     assert(det(O33), 0.0);  // Ones matrix (except 1x1) is singular
 
     // Test norms
-    assert(norm(O11), 1.0);
-    assert(norm(O22), 2.0);   // 4 elements, each = 1, so norm = sqrt(4) = 2
-    assert(norm(O33), 3.0);   // 9 elements, each = 1, so norm = sqrt(9) = 3
+    assert(linear.norm(O11), 1.0);
+    assert(linear.norm(O22), 2.0);   // 4 elements, each = 1, so norm = sqrt(4) = 2
+    assert(linear.norm(O33), 3.0);   // 9 elements, each = 1, so norm = sqrt(9) = 3
 
     print "✓ Ones matrix creation passed";
 }
@@ -85,27 +90,27 @@ fun test_zeros_matrices() {
     assert(det(Z33), 0.0);
 
     // All zero matrices should have norm = 0
-    assert(norm(Z11), 0.0);
-    assert(norm(Z22), 0.0);
-    assert(norm(Z33), 0.0);
-    assert(norm(Z25), 0.0);
-    assert(norm(Z52), 0.0);
+    assert(linear.norm(Z11), 0.0);
+    assert(linear.norm(Z22), 0.0);
+    assert(linear.norm(Z33), 0.0);
+    assert(linear.norm(Z25), 0.0);
+    assert(linear.norm(Z52), 0.0);
 
     print "✓ Zeros matrix creation passed";
 }
 
 fun test_random_matrices() {
     print "\n[Test 4] Random matrix creation";
-    var R22 = rand(2, 2);
-    var R33 = rand(3, 3);
-    var N22 = randn(2, 2);
-    var N33 = randn(3, 3);
+    var R22 = linear.rand(2, 2);
+    var R33 = linear.rand(3, 3);
+    var N22 = linear.randn(2, 2);
+    var N33 = linear.randn(3, 3);
 
     // Random matrices should have non-zero norms (with very high probability)
-    var norm_R22 = norm(R22);
-    var norm_R33 = norm(R33);
-    var norm_N22 = norm(N22);
-    var norm_N33 = norm(N33);
+    var norm_R22 = linear.norm(R22);
+    var norm_R33 = linear.norm(R33);
+    var norm_N22 = linear.norm(N22);
+    var norm_N33 = linear.norm(N33);
 
     assert(norm_R22 > 0.0, true);
     assert(norm_R33 > 0.0, true);
@@ -143,15 +148,15 @@ fun test_matrix_properties_consistency() {
     // Same matrices should have same properties
     assert(det(I2_a), det(I2_b));
     assert(trace(I2_a), trace(I2_b));
-    assert(norm(I2_a), norm(I2_b));
+    assert(linear.norm(I2_a), linear.norm(I2_b));
 
     assert(det(O3_a), det(O3_b));
     assert(trace(O3_a), trace(O3_b));
-    assert(norm(O3_a), norm(O3_b));
+    assert(linear.norm(O3_a), linear.norm(O3_b));
 
     assert(det(Z2_a), det(Z2_b));
     assert(trace(Z2_a), trace(Z2_b));
-    assert(norm(Z2_a), norm(Z2_b));
+    assert(linear.norm(Z2_a), linear.norm(Z2_b));
 
     print "✓ Matrix properties consistency passed";
 }
@@ -169,12 +174,12 @@ fun test_large_matrices() {
     // Test large ones matrix
     assert(det(O88), 0.0);  // Should be singular
     assert(trace(O88), 8.0);
-    assert(norm(O88), 8.0); // sqrt(64) = 8
+    assert(linear.norm(O88), 8.0); // sqrt(64) = 8
 
     // Test large zeros matrix
     assert(det(Z1515), 0.0);
     assert(trace(Z1515), 0.0);
-    assert(norm(Z1515), 0.0);
+    assert(linear.norm(Z1515), 0.0);
 
     print "✓ Large matrix creation passed";
 }
@@ -195,9 +200,9 @@ fun test_edge_cases() {
     assert(trace(O1), 1.0);
     assert(trace(Z1), 0.0);
 
-    assert(norm(I1), 1.0);
-    assert(norm(O1), 1.0);
-    assert(norm(Z1), 0.0);
+    assert(linear.norm(I1), 1.0);
+    assert(linear.norm(O1), 1.0);
+    assert(linear.norm(Z1), 0.0);
 
     // Very rectangular matrices
     var tall = ones(10, 1);
@@ -205,8 +210,8 @@ fun test_edge_cases() {
 
     assert(trace(tall), 1.0);  // ones(10,1) matrix, trace = min(10,1) = 1 diagonal element = 1
     assert(trace(wide), 0.0);  // zeros(1,10) matrix, trace = 0 (all elements are zero)
-    assert(norm(tall) > 3.0, true);  // sqrt(10) ≈ 3.16
-    assert(norm(wide), 0.0);
+    assert(linear.norm(tall) > 3.0, true);  // sqrt(10) ≈ 3.16
+    assert(linear.norm(wide), 0.0);
 
     print "✓ Edge cases passed";
 }
@@ -221,7 +226,7 @@ fun test_mathematical_properties() {
 
     assert(det(sum_I_Z), det(I3));
     assert(trace(sum_I_Z), trace(I3));
-    assert(norm(sum_I_Z), norm(I3));
+    assert(linear.norm(sum_I_Z), linear.norm(I3));
 
     // Test that 2*I has determinant 2^n for n×n matrix
     var I2 = eye(2);

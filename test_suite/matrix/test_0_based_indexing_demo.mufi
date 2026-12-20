@@ -1,3 +1,5 @@
+from matrix import flatten, matrix_get, matrix_set, zeros;
+
 // 0-Based Matrix Indexing Demo
 // Demonstrates the new 0-based indexing system in MufiZ matrices
 

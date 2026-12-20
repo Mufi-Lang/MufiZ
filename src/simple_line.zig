@@ -43,21 +43,29 @@ pub const SimpleLineEditor = struct {
 
     // Read a line with basic terminal handling
     pub fn readLine(self: *Self, prompt: []const u8) !?[]const u8 {
-        _ = self;
-        _ = prompt;
-        // STUB: Not ported to Zig 0.16 Io API yet
-        return null;
+        std.debug.print("{s}", .{prompt});
+        // Do not read ahead. A Mufi input() call may read the next line.
+        const io = @import("system.zig").global_io;
+        var reader = std.Io.File.stdin().readerStreaming(io, &.{});
+        var length: usize = 0;
+        var overflow = false;
+        while (true) {
+            var byte: [1]u8 = undefined;
+            if (try reader.interface.readSliceShort(&byte) == 0) {
+                if (length == 0 and !overflow) return null;
+                break;
+            }
+            if (byte[0] == '\n') break;
+            if (length == self.buffer.len) {
+                overflow = true;
+            } else {
+                self.buffer[length] = byte[0];
+                length += 1;
+            }
+        }
+        if (overflow) return error.LineTooLong;
+        return self.buffer[0..length];
     }
-
-
-    // Simple fallback readline
-    pub fn readLineSimple(self: *Self, prompt: []const u8) !?[]const u8 {
-        _ = self;
-        _ = prompt;
-        // STUB: Not ported to Zig 0.16 Io API yet
-        return null;
-    }
-
 
     // Get a line from history
     pub fn getHistoryLine(self: Self, index: usize) ?[]const u8 {

@@ -1,3 +1,5 @@
+from matrix import eye, flatten, matrix_get, matrix_set, ones, zeros;
+
 // Basic Matrix Operations Test (Short Version)
 // Test fundamental matrix operations with 0-based indexing and flatten() for foreach
 

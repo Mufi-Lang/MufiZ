@@ -1,4 +1,5 @@
 const std = @import("std");
+const execution = @import("../execution.zig");
 const Value = @import("../value.zig").Value;
 const stdlib_core = @import("../stdlib_core.zig");
 const DefineFunction = stdlib_core.DefineFunction;
@@ -10,27 +11,44 @@ const mem_utils = @import("../mem_utils.zig");
 
 // Implementation functions
 
+fn unsupportedConversion(function: []const u8, value: Value) Value {
+    return stdlib_core.diagnosticError(error.InvalidConversion, "INVALID_CONVERSION", "{s}() cannot convert a value of type {s}.", .{ function, @import("../conv.zig").what_is(value) });
+}
+
+fn conversionAllocationFailed(function: []const u8) Value {
+    return stdlib_core.diagnosticError(error.OutOfMemory, "OUT_OF_MEMORY", "{s}() could not allocate its result.", .{function});
+}
+
 fn int_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
     switch (args[0].type) {
         .VAL_DOUBLE => {
             const d = @ceil(args[0].as_double());
+            if (!std.math.isFinite(d) or d < std.math.minInt(i32) or d > std.math.maxInt(i32)) {
+                return stdlib_core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "int() needs a finite value whose rounded result fits in a 32-bit integer.", .{});
+            }
             const i: i32 = @intFromFloat(d);
             return Value.init_int(i);
         },
         .VAL_OBJ => {
             if (Value.is_obj_type(args[0], .OBJ_STRING)) {
                 const s = args[0].as_zstring();
-                const i = std.fmt.parseInt(i32, s, 10) catch 0;
+                const i = std.fmt.parseInt(i32, s, 10) catch |err| {
+                    if (execution.active == null) return Value.init_int(0);
+                    if (err == error.Overflow) {
+                        return stdlib_core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "int() text exceeds the 32-bit integer range.", .{});
+                    }
+                    return stdlib_core.diagnosticError(error.InvalidConversion, "INVALID_CONVERSION", "int() expects text representing a base-10 integer.", .{});
+                };
                 return Value.init_int(i);
             } else {
-                return Value.init_nil();
+                return unsupportedConversion("int", args[0]);
             }
         },
         .VAL_INT => return args[0], // Already an int
         .VAL_BOOL => return Value.init_int(if (args[0].as_bool()) 1 else 0),
-        else => return Value.init_nil(),
+        else => return unsupportedConversion("int", args[0]),
     }
 }
 
@@ -46,15 +64,24 @@ fn double_impl(argc: i32, args: [*]Value) Value {
         .VAL_OBJ => {
             if (Value.is_obj_type(args[0], .OBJ_STRING)) {
                 const s = args[0].as_zstring();
-                const d = std.fmt.parseFloat(f64, s) catch 0.0;
+                const d = std.fmt.parseFloat(f64, s) catch {
+                    if (execution.active == null) return Value.init_double(0.0);
+                    return stdlib_core.diagnosticError(error.InvalidConversion, "INVALID_CONVERSION", "double() expects text representing a number.", .{});
+                };
+                if (execution.active != null and std.math.isInf(d)) {
+                    const magnitude = if (s.len > 0 and (s[0] == '+' or s[0] == '-')) s[1..] else s;
+                    if (!std.ascii.eqlIgnoreCase(magnitude, "inf") and !std.ascii.eqlIgnoreCase(magnitude, "infinity")) {
+                        return stdlib_core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "double() text exceeds the floating-point range.", .{});
+                    }
+                }
                 return Value.init_double(d);
             } else {
-                return Value.init_nil();
+                return unsupportedConversion("double", args[0]);
             }
         },
         .VAL_DOUBLE => return args[0], // Already a double
         .VAL_BOOL => return Value.init_double(if (args[0].as_bool()) 1.0 else 0.0),
-        else => return Value.init_nil(),
+        else => return unsupportedConversion("double", args[0]),
     }
 }
 
@@ -66,28 +93,28 @@ fn str_impl(argc: i32, args: [*]Value) Value {
     switch (value.type) {
         .VAL_INT => {
             const i = value.as_int();
-            s = std.fmt.allocPrint(mem_utils.getAllocator(), "{d}", .{i}) catch return Value.init_nil();
+            s = std.fmt.allocPrint(mem_utils.getAllocator(), "{d}", .{i}) catch return conversionAllocationFailed("str");
         },
         .VAL_DOUBLE => {
             const d = value.as_double();
-            s = std.fmt.allocPrint(mem_utils.getAllocator(), "{}", .{d}) catch return Value.init_nil();
+            s = std.fmt.allocPrint(mem_utils.getAllocator(), "{}", .{d}) catch return conversionAllocationFailed("str");
         },
         .VAL_BOOL => {
             const b = value.as_bool();
-            s = std.fmt.allocPrint(mem_utils.getAllocator(), "{}", .{b}) catch return Value.init_nil();
+            s = std.fmt.allocPrint(mem_utils.getAllocator(), "{}", .{b}) catch return conversionAllocationFailed("str");
         },
         .VAL_NIL => {
-            s = std.fmt.allocPrint(mem_utils.getAllocator(), "nil", .{}) catch return Value.init_nil();
+            s = std.fmt.allocPrint(mem_utils.getAllocator(), "nil", .{}) catch return conversionAllocationFailed("str");
         },
         .VAL_COMPLEX => {
             const c = value.as_complex();
-            s = std.fmt.allocPrint(mem_utils.getAllocator(), "{}+{}i", .{ c.r, c.i }) catch return Value.init_nil();
+            s = std.fmt.allocPrint(mem_utils.getAllocator(), "{}+{}i", .{ c.r, c.i }) catch return conversionAllocationFailed("str");
         },
         .VAL_OBJ => {
             if (value.is_string()) {
                 return value; // Already a string
             } else {
-                s = std.fmt.allocPrint(mem_utils.getAllocator(), "[object]", .{}) catch return Value.init_nil();
+                s = std.fmt.allocPrint(mem_utils.getAllocator(), "[object]", .{}) catch return conversionAllocationFailed("str");
             }
         },
     }
@@ -134,7 +161,9 @@ fn type_of_impl(argc: i32, args: [*]Value) Value {
         .VAL_OBJ => if (value.is_string()) "string" else "object",
     };
 
-    const s = mem_utils.getAllocator().dupe(u8, type_name) catch return Value.init_nil();
+    const allocator = mem_utils.getAllocator();
+    const s = allocator.dupe(u8, type_name) catch return conversionAllocationFailed("type_of");
+    defer allocator.free(s);
     return Value.init_string(s);
 }
 
@@ -363,3 +392,17 @@ pub const is_object = DefineFunction(
     },
     is_object_impl,
 );
+
+pub fn register() !void {
+    try @import("../stdlib_core.zig").getGlobalRegistry().registerExports("types", .{
+        str,
+        int,
+        double,
+        bool_fn,
+        type_of,
+        is_nil,
+        is_string,
+        is_number,
+        is_bool,
+    });
+}

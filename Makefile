@@ -1,4 +1,4 @@
-.PHONY: help clean build test update-all update-stdlib update-grammar update-keywords install
+.PHONY: help clean build test update-all update-stdlib update-grammar update-keywords update-metadata install
 
 # Color codes for output
 GREEN  := \033[0;32m
@@ -52,7 +52,7 @@ rebuild: clean build
 
 run-repl: build
 	@echo "$(BLUE)[1/1]$(NC) Starting MufiZ REPL..."
-	@./zig-out/bin/mufiz --repl
+	@./zig-out/bin/mufiz repl
 
 test: build
 	@echo "$(BLUE)[1/1]$(NC) Running tests..."
@@ -74,16 +74,12 @@ update-all: update-stdlib update-grammar update-keywords
 	@echo "  • lang.json            (Grammar and metadata)"
 	@echo ""
 
-update-stdlib:
-	@echo "$(BLUE)[1/3]$(NC) Extracting standard library functions..."
-	@python3 tools/extract_stdlib.py
-	@if [ -f "tools/stdlib_functions.json" ]; then \
-		echo "$(GREEN)✓ Extracted stdlib functions$(NC)"; \
-	else \
-		echo "$(RED)✗ Failed to extract stdlib$(NC)"; \
-		exit 1; \
-	fi
-	@echo ""
+update-stdlib update-keywords: update-metadata
+
+update-metadata:
+	@echo "Extracting standard library and keyword metadata..."
+	@python3 tools/generate_metadata.py
+	@test -f mufiz_stdlib.json && test -f mufiz_keywords.json
 
 update-grammar:
 	@echo "$(BLUE)[2/3]$(NC) Generating grammar from source code..."
@@ -92,17 +88,6 @@ update-grammar:
 		echo "$(GREEN)✓ Generated grammar JSON$(NC)"; \
 	else \
 		echo "$(RED)✗ Failed to generate grammar$(NC)"; \
-		exit 1; \
-	fi
-	@echo ""
-
-update-keywords:
-	@echo "$(BLUE)[3/3]$(NC) Extracting keywords from source code..."
-	@python3 tools/generate_metadata.py
-	@if [ -f "mufiz_keywords.json" ]; then \
-		echo "$(GREEN)✓ Extracted keywords$(NC)"; \
-	else \
-		echo "$(RED)✗ Failed to extract keywords$(NC)"; \
 		exit 1; \
 	fi
 	@echo ""

@@ -57,6 +57,8 @@ pub const SerdeError = error{
     TypeMismatch,
     /// Invalid number format
     InvalidNumber,
+    NumberOutOfRange,
+    InvalidOption,
     /// Invalid string escape sequence
     InvalidEscape,
     /// Unexpected end of input
@@ -139,6 +141,7 @@ pub const SerdeContext = struct {
 pub const SerializeOptions = struct {
     /// Pretty print with indentation
     pretty: bool = false,
+    strict_json: bool = false,
     /// Indentation string (spaces or tabs)
     indent: []const u8 = "  ",
     /// Maximum nesting depth (prevents stack overflow)
@@ -151,6 +154,7 @@ pub const SerializeOptions = struct {
 
 /// Configuration options for deserialization
 pub const DeserializeOptions = struct {
+    strict_json: bool = false,
     /// Maximum nesting depth
     max_depth: u32 = 100,
     /// Allow trailing commas
@@ -244,7 +248,7 @@ pub const FormatRegistry = struct {
             .deserialize_fn = deserialize_fn,
             .detect_fn = detect_fn,
         };
-        try self.formats.append(entry);
+        try self.formats.append(self.allocator, entry);
     }
 
     pub fn getByName(self: *const FormatRegistry, name: []const u8) ?*const FormatEntry {

@@ -1,3 +1,5 @@
+from collections import len, linked_list, push;
+
 // Keep a growing collection and its payloads alive until the end.
 import collections;
 import types;

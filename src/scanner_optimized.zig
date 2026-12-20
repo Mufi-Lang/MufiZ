@@ -10,7 +10,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 const errors = @import("errors.zig");
-const mem_utils = @import("mem_utils.zig");
+const execution = @import("execution.zig");
 
 // ========================================
 // SIMD SUPPORT
@@ -235,17 +235,28 @@ pub const TokenType = enum(c_int) {
     TOKEN_AT = 86,  // @ symbol prefix (for symbolic variables)
 };
 
+pub const ScanError = enum {
+    invalid_character,
+    unterminated_string,
+    unterminated_triple_string,
+    unterminated_backtick_string,
+    unterminated_comment,
+};
+
 pub const Token = struct {
     type: TokenType,
     start: [*]const u8,
     length: i32,
     line: i32,
+    scan_error: ?ScanError = null,
 };
 
 pub const Scanner = struct {
     start: [*]const u8,
     current: [*]const u8,
     line: i32,
+    token_line: i32,
+    source_start: [*]const u8,
     source_end: [*]const u8, // Cache end pointer for bounds checking
 
     // Performance optimization: cache frequently accessed values
@@ -257,8 +268,10 @@ pub var scanner: Scanner = undefined;
 
 pub fn init_scanner(source: [*]u8) void {
     scanner.start = @ptrCast(source);
+    scanner.source_start = source;
     scanner.current = @ptrCast(source);
     scanner.line = 1;
+    scanner.token_line = 1;
     // Calculate end by finding null terminator
     var len: usize = 0;
     while (source[len] != '\x00') len += 1;
@@ -269,7 +282,7 @@ pub fn init_scanner(source: [*]u8) void {
 
 /// Get the start of the source code for column calculation
 pub fn getSourceStart() [*]const u8 {
-    return scanner.start;
+    return scanner.source_start;
 }
 
 // Public helper functions to match original scanner interface (removed duplicates)
@@ -453,7 +466,7 @@ fn handleQuote() Token {
                 _ = advance_internal();
                 return make_token(.TOKEN_MULTILINE_STRING);
             }
-            if (c == '\x00') return errorToken(@constCast("Unterminated multiline string."));
+            if (c == '\x00') return errorToken(.unterminated_triple_string, "Unterminated multiline string.");
             if (c == '\n') scanner.line += 1;
             _ = advance_internal();
         }
@@ -491,7 +504,6 @@ fn handleSlash() Token {
     } else if (match_internal('#')) {
         // Multi-line comment - backtrack and skip
         scanner.current -= 1;
-        skip_whitespace();
         return scanToken();
     } else {
         return make_token(.TOKEN_SLASH);
@@ -552,8 +564,18 @@ fn handleUnknown() Token {
     // Get the character from scanner state (already advanced)
     const c = scanner.start[0];
 
+    if (execution.active != null) {
+        const width = std.unicode.utf8ByteSequenceLength(c) catch 1;
+        const remaining = @intFromPtr(scanner.source_end) - @intFromPtr(scanner.start);
+        if (width > 1 and width <= remaining and std.unicode.utf8ValidateSlice(scanner.start[0..width])) {
+            scanner.current = scanner.start + width;
+        }
+        return errorToken(.invalid_character, "Unexpected character");
+    }
+
     if (errorManagerInitialized and globalErrorManager != null) {
-        const error_msg = std.fmt.allocPrint(std.heap.page_allocator, "Unexpected character '{c}' (ASCII {d})", .{ c, c }) catch "Unexpected character";
+        var message: [64]u8 = undefined;
+        const error_msg = std.fmt.bufPrint(&message, "Unexpected character '{c}' (ASCII {d})", .{ c, c }) catch "Unexpected character";
         const errorInfo = errors.ErrorInfo{
             .code = .UNEXPECTED_TOKEN,
             .category = .SYNTAX,
@@ -571,7 +593,7 @@ fn handleUnknown() Token {
         globalErrorManager.?.reportError(errorInfo);
     }
 
-    return errorToken(@constCast("Unexpected character"));
+    return errorToken(.invalid_character, "Unexpected character");
 }
 
 // Dispatch table: 256 entries mapping each ASCII char to a handler
@@ -661,11 +683,15 @@ pub fn make_token(type_: TokenType) Token {
     };
 }
 
-pub fn errorToken(message: [*]u8) Token {
-    // Report error if error manager is available
+fn errorToken(kind: ScanError, message: [:0]const u8) Token {
+    if (execution.active != null) {
+        var token = make_token(.TOKEN_ERROR);
+        token.line = scanner.token_line;
+        token.scan_error = kind;
+        return token;
+    }
+
     if (errorManagerInitialized and globalErrorManager != null) {
-        const msg_len = mem_utils.strlen(message);
-        const msg_slice = message[0..msg_len];
 
         const errorInfo = errors.ErrorInfo{
             .code = .INVALID_CHARACTER,
@@ -674,7 +700,7 @@ pub fn errorToken(message: [*]u8) Token {
             .line = @intCast(@as(u32, @bitCast(scanner.line))),
             .column = @intCast(@intFromPtr(scanner.current) - @intFromPtr(scanner.start) + 1),
             .length = 1,
-            .message = msg_slice,
+            .message = message,
             .suggestions = &[_]errors.ErrorSuggestion{},
             .file_path = "",
         };
@@ -684,14 +710,14 @@ pub fn errorToken(message: [*]u8) Token {
     return Token{
         .type = .TOKEN_ERROR,
         .start = @constCast("Error"),
-        .length = @intCast(mem_utils.strlen(message)),
+        .length = @intCast(message.len),
         .line = scanner.line,
     };
 }
 
 // Optimized whitespace skipping with branchless bounds checks
 // This provides better branch prediction and eliminates redundant checks
-pub fn skip_whitespace() void {
+fn skip_whitespace() ?Token {
     while (@intFromPtr(scanner.current) < @intFromPtr(scanner.source_end)) {
         const c = scanner.current[0];
 
@@ -728,6 +754,8 @@ pub fn skip_whitespace() void {
                 continue;
             } else if (next == '#') {
                 // Multi-line comment with nesting
+                const comment_start = scanner.current;
+                const comment_line = scanner.line;
                 scanner.current += 2;
                 var nesting: u32 = 1;
 
@@ -752,6 +780,11 @@ pub fn skip_whitespace() void {
                     scanner.current += 1;
                 }
 
+                if (nesting > 0 and execution.active != null) {
+                    scanner.start = comment_start;
+                    scanner.token_line = comment_line;
+                    return errorToken(.unterminated_comment, "Unterminated multi-line comment");
+                }
                 // Check for unterminated comment
                 if (nesting > 0 and errorManagerInitialized and globalErrorManager != null) {
                     const errorInfo = errors.ErrorInfo{
@@ -775,6 +808,7 @@ pub fn skip_whitespace() void {
         // No more whitespace or comments
         break;
     }
+    return null;
 }
 
 pub inline fn match(expected: u8) bool {
@@ -920,7 +954,7 @@ pub fn string() Token {
 
         if (c == '\x00') {
             // Unterminated string
-            if (errorManagerInitialized and globalErrorManager != null) {
+            if (execution.active == null and errorManagerInitialized and globalErrorManager != null) {
                 const errorInfo = errors.ErrorInfo{
                     .code = .UNTERMINATED_STRING,
                     .category = .SYNTAX,
@@ -935,7 +969,7 @@ pub fn string() Token {
                 };
                 globalErrorManager.?.reportError(errorInfo);
             }
-            return errorToken(@constCast("Unterminated string."));
+            return errorToken(.unterminated_string, "Unterminated string.");
         }
 
         if (c == '\n') {
@@ -961,7 +995,7 @@ pub fn processMultilineString() Token {
         }
 
         if (c == '\x00') {
-            return errorToken(@constCast("Unterminated multiline string."));
+            return errorToken(.unterminated_backtick_string, "Unterminated multiline string.");
         }
 
         if (c == '\n') {
@@ -974,8 +1008,9 @@ pub fn processMultilineString() Token {
 
 // Main tokenization function with optimized dispatch
 pub fn scanToken() Token {
-    skip_whitespace();
+    if (skip_whitespace()) |token| return token;
     scanner.start = scanner.current;
+    scanner.token_line = scanner.line;
 
     if (is_at_end_internal()) return make_token(.TOKEN_EOF);
 

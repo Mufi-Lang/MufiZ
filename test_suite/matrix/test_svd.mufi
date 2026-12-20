@@ -1,3 +1,5 @@
+from matrix import eye, svd;
+
 // Singular Value Decomposition Tests
 print "=== SVD Tests ===\n";
 

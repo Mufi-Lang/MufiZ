@@ -1,3 +1,5 @@
+from collections import hash_table, linked_list;
+
 // Test Suite: Pairs with Assertions
 // Tests the pairs functionality using assert statements
 
@@ -8,7 +10,7 @@ fun test1_basic_creation() {
     var p1 = "key" => "value";
     assert(p1[0], "key");
     assert(p1[1], "value");
-    assert(len(p1), 2);
+    assert(p1.len(), 2);
     print("✓ Basic pair creation passed");
 }
 
@@ -39,19 +41,19 @@ fun test3_nested_pairs() {
 fun test4_pairs_from_hash() {
     print("\n[Test 4] Pairs from hash tables");
     var ht = hash_table();
-    put(ht, "a", 1);
-    put(ht, "b", 2);
-    put(ht, "c", 3);
+    ht.put("a", 1);
+    ht.put("b", 2);
+    ht.put("c", 3);
 
-    var ht_pairs = pairs(ht);
-    assert(len(ht_pairs), 3);
-    assert(len(ht), 3);
+    var ht_pairs = ht.pairs();
+    assert(ht_pairs.len(), 3);
+    assert(ht.len(), 3);
 
     // Verify each pair has correct structure
     var i = 0;
-    while (i < len(ht_pairs)) {
-        var pair = nth(ht_pairs, i);
-        assert(len(pair), 2);
+    while (i < ht_pairs.len()) {
+        var pair = ht_pairs.nth(i);
+        assert(pair.len(), 2);
         i = i + 1;
     }
     print("✓ Hash table pairs passed");
@@ -60,8 +62,8 @@ fun test4_pairs_from_hash() {
 fun test5_empty_hash() {
     print("\n[Test 5] Empty hash table pairs");
     var empty_ht = hash_table();
-    var empty_pairs = pairs(empty_ht);
-    assert(len(empty_pairs), 0);
+    var empty_pairs = empty_ht.pairs();
+    assert(empty_pairs.len(), 0);
     assert(empty_pairs, linked_list());
     print("✓ Empty hash table pairs passed");
 }
@@ -69,14 +71,14 @@ fun test5_empty_hash() {
 fun test6_pairs_in_collections() {
     print("\n[Test 6] Pairs in collections");
     var ll = linked_list();
-    push(ll, "first" => 1);
-    push(ll, "second" => 2);
-    push(ll, "third" => 3);
+    ll.push("first" => 1);
+    ll.push("second" => 2);
+    ll.push("third" => 3);
 
-    assert(len(ll), 3);
-    assert(nth(ll, 0)[0], "first");
-    assert(nth(ll, 1)[1], 2);
-    assert(nth(ll, 2)[0], "third");
+    assert(ll.len(), 3);
+    assert(ll.nth(0)[0], "first");
+    assert(ll.nth(1)[1], 2);
+    assert(ll.nth(2)[0], "third");
     print("✓ Pairs in collections passed");
 }
 
@@ -97,12 +99,12 @@ fun test7_complex_expressions() {
 fun test8_pair_element_types() {
     print("\n[Test 8] Pair element types");
     var ll_pair = linked_list() => hash_table();
-    assert(len(ll_pair[0]), 0);
-    assert(len(ll_pair[1]), 0);
+    assert(ll_pair[0].len(), 0);
+    assert(ll_pair[1].len(), 0);
 
     var vec_pair = {1, 2, 3} => {4, 5, 6};
-    assert(len(vec_pair[0]), 3);
-    assert(len(vec_pair[1]), 3);
+    assert(vec_pair[0].len(), 3);
+    assert(vec_pair[1].len(), 3);
     assert(vec_pair[0][0], 1.0);
     assert(vec_pair[1][2], 6.0);
     print("✓ Pair element types passed");
@@ -111,21 +113,21 @@ fun test8_pair_element_types() {
 fun test9_building_hash_from_pairs() {
     print("\n[Test 9] Building hash table from pairs");
     var pair_list = linked_list();
-    push(pair_list, "name" => "Alice");
-    push(pair_list, "age" => 30);
-    push(pair_list, "city" => "NYC");
+    pair_list.push("name" => "Alice");
+    pair_list.push("age" => 30);
+    pair_list.push("city" => "NYC");
 
     var result_ht = hash_table();
     var i = 0;
-    while (i < len(pair_list)) {
-        var p = nth(pair_list, i);
-        put(result_ht, p[0], p[1]);
+    while (i < pair_list.len()) {
+        var p = pair_list.nth(i);
+        result_ht.put(p[0], p[1]);
         i = i + 1;
     }
 
-    assert(get(result_ht, "name"), "Alice");
-    assert(get(result_ht, "age"), 30);
-    assert(get(result_ht, "city"), "NYC");
+    assert(result_ht.get("name"), "Alice");
+    assert(result_ht.get("age"), 30);
+    assert(result_ht.get("city"), "NYC");
     print("✓ Building hash from pairs passed");
 }
 
@@ -145,16 +147,16 @@ fun test10_pair_consistency() {
 fun test11_multiple_same_keys() {
     print("\n[Test 11] Multiple pairs with same keys in list");
     var multi_list = linked_list();
-    push(multi_list, "key" => 1);
-    push(multi_list, "key" => 2);
-    push(multi_list, "key" => 3);
-    push(multi_list, "other" => 4);
+    multi_list.push("key" => 1);
+    multi_list.push("key" => 2);
+    multi_list.push("key" => 3);
+    multi_list.push("other" => 4);
 
-    assert(len(multi_list), 4);
-    assert(nth(multi_list, 0)[0], "key");
-    assert(nth(multi_list, 1)[0], "key");
-    assert(nth(multi_list, 2)[0], "key");
-    assert(nth(multi_list, 3)[0], "other");
+    assert(multi_list.len(), 4);
+    assert(multi_list.nth(0)[0], "key");
+    assert(multi_list.nth(1)[0], "key");
+    assert(multi_list.nth(2)[0], "key");
+    assert(multi_list.nth(3)[0], "other");
     print("✓ Multiple same keys passed");
 }
 
@@ -173,36 +175,36 @@ fun test12_special_values() {
 fun test13_hash_table_roundtrip() {
     print("\n[Test 13] Hash table round-trip");
     var original_ht = hash_table();
-    put(original_ht, "x", 10);
-    put(original_ht, "y", 20);
-    put(original_ht, "z", 30);
+    original_ht.put("x", 10);
+    original_ht.put("y", 20);
+    original_ht.put("z", 30);
 
-    var pair_list = pairs(original_ht);
+    var pair_list = original_ht.pairs();
     var new_ht = hash_table();
 
     var i = 0;
-    while (i < len(pair_list)) {
-        var p = nth(pair_list, i);
-        put(new_ht, p[0], p[1]);
+    while (i < pair_list.len()) {
+        var p = pair_list.nth(i);
+        new_ht.put(p[0], p[1]);
         i = i + 1;
     }
 
-    assert(get(new_ht, "x"), 10);
-    assert(get(new_ht, "y"), 20);
-    assert(get(new_ht, "z"), 30);
-    assert(len(new_ht), 3);
+    assert(new_ht.get("x"), 10);
+    assert(new_ht.get("y"), 20);
+    assert(new_ht.get("z"), 30);
+    assert(new_ht.len(), 3);
     print("✓ Hash table round-trip passed");
 }
 
 fun test14_nth_access() {
     print("\n[Test 14] Nth access on pairs");
     var nth_list = linked_list();
-    push(nth_list, "a" => 1);
-    push(nth_list, "b" => 2);
+    nth_list.push("a" => 1);
+    nth_list.push("b" => 2);
 
-    var p_nth = nth(nth_list, 0);
-    assert(nth(p_nth, 0), "a");
-    assert(nth(p_nth, 1), 1);
+    var p_nth = nth_list.nth(0);
+    assert(p_nth.nth(0), "a");
+    assert(p_nth.nth(1), 1);
     print("✓ Nth access on pairs passed");
 }
 

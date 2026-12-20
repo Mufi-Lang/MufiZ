@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import argparse
+import json
 import logging
 import os
+from pathlib import Path
 import subprocess
 import sys
 import shutil
@@ -28,7 +30,6 @@ logger = logging.getLogger(__name__)
 # Path to mufiz binary and flag to enable full stdlib (compat mode)
 MUFIZ_BIN = "./zig-out/bin/mufiz"
 MUFIZ_WASM = "./zig-out/wasm/mufiz.wasm"
-FULL_STDLIB_FLAG = "--full-stdlib"
 
 
 def run_test(num, test_file_path, interpreter):
@@ -56,7 +57,7 @@ def run_test(num, test_file_path, interpreter):
 
         # Run the test file with timeout to prevent hangs
         # Build command using constants so it's easy to change globally
-        cmd = [*interpreter, FULL_STDLIB_FLAG, "-r", test_file_path]
+        cmd = [*interpreter, test_file_path]
         logger.debug(f"Running command: {cmd}")
         result = subprocess.run(
             cmd,
@@ -93,7 +94,7 @@ def run_test(num, test_file_path, interpreter):
                 return True, False
         else:
             if is_expected_failure and result.returncode == 1 and (
-                "error: CompileError" in result.stderr or "error: RuntimeError" in result.stderr
+                any(f"error: {name}" in result.stderr for name in ("CompileError", "RuntimeError", "SyntaxError", "PrivateExport")) or "error [PRIVATE_EXPORT]" in result.stderr
             ):
                 logger.info(f"Test [{num}]: {test_file_path} failed as expected")
                 if result.stderr.strip():
@@ -155,6 +156,506 @@ def run_tests_in_directory(directory, skipped_tests, interpreter):
     return successful_tests, failed_tests
 
 
+def check_json_diagnostics(interpreter, directory):
+    def run(path, *options, input_text="", stdin_fd=None):
+        result = subprocess.run(
+            [*interpreter, "--diagnostics=json", path, *options],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            input=input_text if stdin_fd is None else None,
+            stdin=stdin_fd,
+        )
+        envelope = json.loads(result.stderr)
+        if envelope["schemaVersion"] != 1:
+            raise ValueError(f"Unexpected diagnostics schema: {envelope}")
+        return result, envelope
+
+    script_path = os.path.join(directory, "diagnostics.mufi")
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write('print("json run");')
+    result, envelope = run(script_path)
+    if result.returncode or result.stdout.strip() != "json run" or envelope["error"] is not None or envelope["diagnostics"]:
+        raise ValueError(f"Unexpected success result: {result}, {envelope}")
+
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write("var answer = 42")
+    result, envelope = run(script_path)
+    diagnostic, = envelope["diagnostics"]
+    suggestion, = diagnostic["suggestions"]
+    span = diagnostic["primarySpan"]
+    if result.returncode != 1 or diagnostic["code"] != "UNEXPECTED_TOKEN" or suggestion["fix"] != ";" or span["startByte"] != 15 or span["endByte"] != 15:
+        raise ValueError(f"Unexpected missing-semicolon diagnostic: {diagnostic}")
+
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write('print("before error");\nvar values = [2, 4];\nvalues[2];')
+    log_path = os.path.join(directory, "diagnostics.log")
+    result, envelope = run(script_path, "--output-file", log_path)
+    if result.returncode != 1 or result.stdout or envelope["error"] != "IndexOutOfBounds":
+        raise ValueError(f"Unexpected runtime result: {result}, {envelope}")
+    diagnostic, = envelope["diagnostics"]
+    if diagnostic["code"] != "INDEX_OUT_OF_BOUNDS" or diagnostic["primarySpan"]["line"] != 3 or not diagnostic["stack"]:
+        raise ValueError(f"Unexpected bounds diagnostic: {diagnostic}")
+    with open(log_path, encoding="utf-8") as log:
+        if log.read().strip() != "before error":
+            raise ValueError("Diagnostics and program output were not separated")
+
+    child_path = os.path.join(directory, "child.mufi")
+    with open(child_path, "w", encoding="utf-8") as child:
+        child.write("var broken = ;")
+    with open(os.path.join(directory, "middle.mufi"), "w", encoding="utf-8") as middle:
+        middle.write('// nested import\nimport "child.mufi";')
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write('import "middle.mufi";')
+    result, envelope = run(script_path)
+    if result.returncode != 1 or envelope["error"] != "SyntaxError":
+        raise ValueError(f"Unexpected import result: {result}, {envelope}")
+    diagnostic, = envelope["diagnostics"]
+    span = diagnostic["primarySpan"]
+    if not span["path"].endswith("child.mufi") or span["startByte"] != 13 or span["endByte"] != 14:
+        raise ValueError(f"Unexpected imported source span: {span}")
+
+    sites = [(os.path.basename(site["path"]), site["line"]) for site in diagnostic["importSites"]]
+    if sites != [("middle.mufi", 2), ("diagnostics.mufi", 1)]:
+        raise ValueError(f"Unexpected import sites: {sites}")
+
+    with open(os.path.join(directory, "exports.mufi"), "w", encoding="utf-8") as exports:
+        exports.write("pub fun greet() { return 1; }\nfun greets() { return 2; }")
+
+    cases = [
+        ('from "exports.mufi" import greett;', "ModuleMemberNotFound", "greet"),
+        ('from "exports.mufi" import greets;', "PrivateExport", None),
+        ("from math import sqqrt;", "ModuleMemberNotFound", "sqrt"),
+        ("var counter = 7; print(countr);", "UndefinedVariable", "counter"),
+        ("var counter = 7; var countex = 3; print(countet);", "UndefinedVariable", None),
+        ("import math as numbers; numbers.sqqrt(4);", "ModuleMemberNotFound", "sqrt"),
+    ]
+    for source, error, candidate in cases:
+        with open(script_path, "w", encoding="utf-8") as script:
+            script.write(source)
+        result, envelope = run(script_path)
+        diagnostic, = envelope["diagnostics"]
+        fixes = [suggestion["fix"] for suggestion in diagnostic["suggestions"] if suggestion["fix"]]
+        if result.returncode != 1 or envelope["error"] != error or fixes != ([candidate] if candidate else []):
+            raise ValueError(f"Unexpected name diagnostic: {diagnostic}")
+
+    captured_source = (
+        "// café 😀\r\nfun outer(counter) { fun inner() { return countr; } return inner; }"
+        "\r\nvar callback = outer(42); print(callback());"
+    )
+    with open(script_path, "w", encoding="utf-8", newline="") as script:
+        script.write(captured_source)
+    result, envelope = run(script_path)
+    diagnostic, = envelope["diagnostics"]
+    suggestion, = diagnostic["suggestions"]
+    edit = suggestion["edit"]
+    encoded = captured_source.encode("utf-8")
+    if result.returncode != 1 or envelope["error"] != "UndefinedVariable" or suggestion["fix"] != "counter" or encoded[edit["start"]:edit["end"]] != b"countr":
+        raise ValueError(f"Unexpected captured-local diagnostic: {diagnostic}")
+    with open(script_path, "wb") as script:
+        script.write(encoded[:edit["start"]] + suggestion["fix"].encode() + encoded[edit["end"]:])
+    result, envelope = run(script_path)
+    if result.returncode or envelope["error"] is not None or result.stdout.strip() != "42":
+        raise ValueError(f"The local-name replacement must make the captured read work: {result}, {envelope}")
+
+    scoped_cases = [
+        ("fun run() { var total = 7; print(totl); } run();", "total"),
+        ("fun run() { { var secret = 7; } print(secrt); } run();", None),
+        ("fun run() { var counter = 7; var countex = 3; print(countet); } run();", None),
+        ("fun run() { var counter = 7; { var counter = countr; } } run();", None),
+    ]
+    for source, candidate in scoped_cases:
+        with open(script_path, "w", encoding="utf-8") as script:
+            script.write(source)
+        result, envelope = run(script_path)
+        diagnostic, = envelope["diagnostics"]
+        suggestion, = diagnostic["suggestions"]
+        if result.returncode != 1 or envelope["error"] != "UndefinedVariable" or suggestion["fix"] != candidate:
+            raise ValueError(f"Unexpected scoped diagnostic: {diagnostic}")
+
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write("fun readLater() { var updates = 2; return update; } var update = 9; print(readLater());")
+    result, envelope = run(script_path)
+    if result.returncode or envelope["error"] is not None or result.stdout.strip() != "9":
+        raise ValueError(f"Local suggestions must preserve late-bound globals: {result}, {envelope}")
+
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write("var absent = nil; print(absent == nil);")
+    result, envelope = run(script_path)
+    if result.returncode or envelope["error"] is not None or result.stdout.strip() != "true":
+        raise ValueError(f"A declared nil value must remain readable: {result}, {envelope}")
+
+    stdlib_cases = [
+        ('int("abc");', "InvalidConversion", "INVALID_CONVERSION"),
+        ('double("abc");', "InvalidConversion", "INVALID_CONVERSION"),
+        ('double("1e5000");', "NumberOutOfRange", "NUMBER_OUT_OF_RANGE"),
+        ('int("2147483648");', "NumberOutOfRange", "NUMBER_OUT_OF_RANGE"),
+        ("int(2147483647.5);", "NumberOutOfRange", "NUMBER_OUT_OF_RANGE"),
+        ("input(42);", "TypeMismatch", "TYPE_MISMATCH"),
+        ("int();", "WrongArgumentCount", "WRONG_ARGUMENT_COUNT"),
+        ('import collections as c; c.get(c.fvec(8), 0);', "IndexOutOfBounds", "INDEX_OUT_OF_BOUNDS"),
+        ('import collections as c; c.fvec(2147483648.0);', "NumberOutOfRange", "NUMBER_OUT_OF_RANGE"),
+        ('import collections as c; c.dot(c.fvec(8), [1]);', "DimensionMismatch", "DIMENSION_MISMATCH"),
+        ('import collections as c; c.median(c.fvec(8));', "EmptyCollection", "EMPTY_COLLECTION"),
+        ('import collections as c; c.histogram([1], -1);', "InvalidArgument", "INVALID_ARGUMENT"),
+        ("var vector = {}; vector.pop();", "EmptyCollection", "EMPTY_COLLECTION"),
+        ("var vector = {}; vector.pop_front();", "EmptyCollection", "EMPTY_COLLECTION"),
+        ("var vector = {1}; vector.get(1);", "IndexOutOfBounds", "INDEX_OUT_OF_BOUNDS"),
+        ("var pair = \"key\" => 1; pair.nth(2);", "IndexOutOfBounds", "INDEX_OUT_OF_BOUNDS"),
+    ]
+    stdlib_cases += [
+        ('import network; network.url_decode("%XZ");', "InvalidArgument", "INVALID_URL_ESCAPE"),
+        ('import network; network.url_decode("%");', "InvalidArgument", "INVALID_URL_ESCAPE"),
+        ('import network; network.url_encode(1);', "TypeMismatch", "TYPE_MISMATCH"),
+        ('import network; network.url_with_query("https://example.com", #{"page": 1});', "TypeMismatch", "TYPE_MISMATCH"),
+        ('import network; network.url_resolve("/relative", "next");', "InvalidArgument", "INVALID_URL"),
+        ('import network; network.url_resolve("https://example.com", "/bad%ZZ");', "InvalidArgument", "INVALID_URL"),
+    ]
+    if len(interpreter) != 1:
+        stdlib_cases.append(
+            ('import network; network.http_get("http://127.0.0.1/");', "NetworkUnavailable", "NETWORK_UNAVAILABLE"),
+        )
+        stdlib_cases.append(
+            ('import network; network.http_listen(0);', "NetworkUnavailable", "NETWORK_UNAVAILABLE"),
+        )
+        stdlib_cases.append(
+            ('import network; network.http_render(1, 200, "page.html", #{});', "NetworkUnavailable", "NETWORK_UNAVAILABLE"),
+        )
+    for source, error, code in stdlib_cases:
+        with open(script_path, "w", encoding="utf-8") as script:
+            script.write(source)
+        result, envelope = run(script_path)
+        diagnostic, = envelope["diagnostics"]
+        if result.returncode != 1 or envelope["error"] != error or diagnostic["code"] != code or not diagnostic["stack"]:
+            raise ValueError(f"Unexpected standard library diagnostic for {source}: {diagnostic}")
+
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write("""
+            import math as m;
+            import collections;
+            import matrix;
+            import tensor;
+            import io;
+            import types;
+            import utils;
+            import json;
+            import serde;
+            import symbolic;
+            from collections import linked_list;
+            from symbolic import sym_to_string;
+
+            assert(m.PI > 3, true);
+            assert(collections.linked_list().len(), 0);
+            assert(linked_list().len(), 0);
+            assert(matrix.det(matrix.eye(2)), 1);
+            assert(tensor.tensor_rank(tensor.tensor_eye(2)), 2);
+            assert(types.str(7), "7");
+            assert(utils.equals(7, 7), true);
+            assert(json.json_parse("7"), 7);
+            assert(serde.serde_to_json(true), "true");
+            assert(sym_to_string(symbolic.sym_var("x")), "x");
+            io.print("module exports verified");
+        """)
+    result, envelope = run(script_path)
+    if result.returncode or result.stdout.strip() != "module exports verified" or envelope["diagnostics"]:
+        raise ValueError(f"Built-in modules failed in a default build: {result}, {envelope}")
+
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write('import matrix; matrix.pi();')
+    result, envelope = run(script_path)
+    if result.returncode != 1 or envelope["error"] != "ModuleMemberNotFound":
+        raise ValueError(f"Full stdlib leaked a math export into matrix: {result}, {envelope}")
+
+    workspace = os.path.join(directory, "filesystem", "nested").replace(os.sep, "/")
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write(f"""
+            import filesystem as fs;
+            import time;
+            var dir = {json.dumps(workspace)};
+            var file = dir + "/example.txt";
+            print(fs.exists(file) == false);
+            print(fs.make_dir(dir) == nil);
+            print(fs.is_dir(dir));
+            print(fs.write_text(file, "first") == nil);
+            print(fs.is_file(file));
+            print(fs.read_text(file) == "first");
+            print(fs.write_text(file, "café") == nil);
+            print(fs.read_text(file) == "café");
+            print(fs.list_dir(dir).get(0) == "example.txt");
+            var start = time.monotonic_ms();
+            print(time.sleep_ms(2) == nil);
+            print(time.monotonic_ms() - start >= 1);
+            print(time.unix_ms() > 1700000000000.0);
+        """)
+    result, envelope = run(script_path)
+    if result.returncode or result.stdout.split() != ["true"] * 12 or envelope["diagnostics"]:
+        raise ValueError(f"Unexpected filesystem or time result: {result}, {envelope}")
+
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write(f"""
+            import filesystem as fs;
+            import path;
+            import time;
+            var root = {json.dumps(workspace)};
+            var temp = fs.temp_dir(root);
+            var nested = path.join(temp, "nested");
+            fs.make_dir(nested);
+            var file = path.join(nested, "sample.txt");
+            print(fs.append_text(file, "a") == nil);
+            fs.append_text(file, "é");
+            var info = fs.stat(file);
+            print(info.get("kind") == "file");
+            print(info.get("size") == 3.0);
+            print(info.get("mtime_ms") > 0);
+            print(path.parent(file) == nested);
+            print(path.basename(file) == "sample.txt");
+            print(path.extension(file) == ".txt");
+            print(path.extension(".env") == "");
+            print(path.parent("file") == nil);
+            print(fs.walk_dir(temp).contains(path.join("nested", "sample.txt")));
+            var copy = path.join(temp, "copy.txt");
+            fs.copy_file(file, copy);
+            print(fs.read_text(copy) == "aé");
+            fs.write_text(copy, "old");
+            fs.copy_file(file, copy, true);
+            var moved = path.join(temp, "moved.txt");
+            fs.rename(copy, moved);
+            print(fs.exists(copy) == false);
+            print(fs.read_text(moved) == "aé");
+            fs.remove_file(moved);
+            fs.remove_file(file);
+            fs.remove_dir(nested);
+            fs.remove_dir(temp);
+            print(fs.exists(temp) == false);
+            print(time.format_iso8601(-1) == "1969-12-31T23:59:59.999Z");
+            print(time.parse_iso8601("1970-01-01T01:30:00+01:30") == 0.0);
+            print(time.parse_iso8601("1970-01-01T00:00:00.12Z") == 120.0);
+            print(time.format_iso8601(time.from_utc_parts(#{{"year": 2000, "month": 2, "day": 29}})) == "2000-02-29T00:00:00.000Z");
+            var fields = time.utc_parts(time.parse_iso8601("2024-03-01T01:02:03.004-03:30"));
+            print(fields.get("hour") == 4);
+            print(fields.get("minute") == 32);
+            print(fields.get("millisecond") == 4);
+        """)
+    result, envelope = run(script_path)
+    if result.returncode or result.stdout.split() != ["true"] * 21 or envelope["diagnostics"]:
+        raise ValueError(f"Unexpected expanded filesystem, path, or time result: {result}, {envelope}")
+
+    for source, code in [
+        ('import filesystem; filesystem.read_text("");', "INVALID_PATH"),
+        ('import filesystem; filesystem.read_text("missing-fs-test-file.txt");', "FILESYSTEM_ERROR"),
+        ('import time; time.sleep_ms(-1);', "INVALID_DURATION"),
+        ('import time; time.sleep_ms("2");', "TYPE_MISMATCH"),
+        ('import time; time.parse_iso8601("1900-02-29T00:00:00Z");', "INVALID_DATE"),
+        ('import time; time.parse_iso8601("2024-02-29T00:00:00");', "INVALID_DATE"),
+        ('import time; time.format_iso8601(0.5);', "INVALID_DATE"),
+        ('import path; path.join("src", 1);', "TYPE_MISMATCH"),
+    ]:
+        with open(script_path, "w", encoding="utf-8") as script:
+            script.write(source)
+        result, envelope = run(script_path)
+        diagnostic, = envelope["diagnostics"]
+        if result.returncode != 1 or diagnostic["code"] != code:
+            raise ValueError(f"Unexpected filesystem or time diagnostic for {source}: {diagnostic}")
+
+    network_import_cases = [
+        ('import network; url_encode("a+b");', "UndefinedVariable", None),
+        ('import network as net; net.assert(true, true);', "ModuleMemberNotFound", None),
+        ('from network import encodeComponent;', "ModuleMemberNotFound", None),
+        ('from network import url_encod;', "ModuleMemberNotFound", "url_encode"),
+    ]
+    for source, expected_error, expected_fix in network_import_cases:
+        with open(script_path, "w", encoding="utf-8") as script:
+            script.write(source)
+        result, envelope = run(script_path)
+        diagnostic, = envelope["diagnostics"]
+        if result.returncode != 1 or envelope["error"] != expected_error:
+            raise ValueError(f"Unexpected network import result for {source}: {result}, {envelope}")
+        if expected_fix and expected_fix not in [item["fix"] for item in diagnostic["suggestions"]]:
+            raise ValueError(f"Missing network export suggestion for {source}: {diagnostic}")
+
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write('print(input() == ""); print(int("0") == 0);')
+    result, envelope = run(script_path)
+    if result.returncode or result.stdout.split() != ["true", "true"] or envelope["diagnostics"]:
+        raise ValueError(f"Unexpected successful standard library result: {result}, {envelope}")
+
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write('import collections as c; var v = c.fvec(8); c.push(v, 2); c.push(v, 4); print(c.mean(v)); print(c.get(c.hash_table(), "missing") == nil); print(input());')
+    result, envelope = run(script_path, input_text="hello\n")
+    if result.returncode or result.stdout.split() != ["3", "true", "hello"] or envelope["diagnostics"]:
+        raise ValueError(f"Unexpected collection or stdin result: {result}, {envelope}")
+
+    if len(interpreter) == 1 and os.name == "posix":
+        with open(script_path, "w", encoding="utf-8") as script:
+            script.write("input();")
+        stdin_fd = os.open(directory, os.O_RDONLY)
+        try:
+            result, envelope = run(script_path, stdin_fd=stdin_fd)
+        finally:
+            os.close(stdin_fd)
+        if result.returncode != 1 or envelope["error"] != "InputReadFailed" or envelope["diagnostics"][0]["code"] != "INPUT_READ_FAILED":
+            raise ValueError(f"Unexpected failed stdin read: {result}, {envelope}")
+
+    serde_cases = [
+        ('json_parse("null trailing");', "InvalidJson", "INVALID_JSON"),
+        ('json_parse("01");', "InvalidJson", "INVALID_JSON"),
+        ('serde_from_json("null trailing");', "InvalidJson", "INVALID_JSON"),
+        ('serde_deserialize("null trailing", "json");', "InvalidJson", "INVALID_JSON"),
+        ('json_parse("1e900");', "NumberOutOfRange", "NUMBER_OUT_OF_RANGE"),
+        ('json_stringify(double("inf"));', "UnsupportedSerializationValue", "UNSUPPORTED_SERIALIZATION_VALUE"),
+        ('serde_to_json(double("inf"));', "UnsupportedSerializationValue", "UNSUPPORTED_SERIALIZATION_VALUE"),
+        ('fun example() { return nil; } serde_to_json(example);', "UnsupportedSerializationValue", "UNSUPPORTED_SERIALIZATION_VALUE"),
+        ('serde_serialize(nil, "unknown-format");', "UnsupportedSerializationFormat", "UNSUPPORTED_SERIALIZATION_FORMAT"),
+        ('serde_serialize(nil, "toml");', "UnsupportedSerializationValue", "UNSUPPORTED_SERIALIZATION_VALUE"),
+        ('serde_from_toml("[");', "InvalidSerializedData", "INVALID_SERIALIZED_DATA"),
+        ('serde_serialize(nil, "json", json_parse(""" {"pretty":true,"indent":"!"} """));', "InvalidArgument", "INVALID_ARGUMENT"),
+        ('var obj = json_parse("{}"); json_set(obj, "self", obj); json_stringify(obj);', "SerializationLimitExceeded", "SERIALIZATION_LIMIT_EXCEEDED"),
+    ]
+    for source, error, code in serde_cases:
+        with open(script_path, "w", encoding="utf-8") as script:
+            script.write("from json import json_parse, json_stringify, json_set, json_is_valid, json_get;\nfrom serde import serde_from_json, serde_deserialize, serde_serialize, serde_to_json, serde_from_toml, serde_validate;\n" + source)
+        result, envelope = run(script_path)
+        diagnostic, = envelope["diagnostics"]
+        if result.returncode != 1 or envelope["error"] != error or diagnostic["code"] != code or not diagnostic["stack"]:
+            raise ValueError(f"Unexpected JSON or Serde diagnostic for {source}: {diagnostic}")
+
+    escaped_json = '""" ' + json.dumps("café 😀") + ' """'
+    examples = [
+        'print(json_parse("null") == nil);',
+        'print(serde_from_json("null") == nil);',
+        'print(serde_deserialize("null", "json") == nil);',
+        'print(serde_serialize(nil, "json") == "null");',
+        'print(json_stringify(json_parse("null")) == "null");',
+        'print(json_parse("null") != 0);',
+        f'print(json_parse({escaped_json}) == "café 😀");',
+        f'print(serde_from_json({escaped_json}) == "café 😀");',
+        'print(json_is_valid("null trailing") == false);',
+        'print(serde_validate("null trailing", "json") == false);',
+        'print(json_get(json_parse("{}"), "missing") == nil);',
+        'print(json_parse("[7,8]")[1] == 8.0);',
+        'print(json_parse("[7,null]")["1"] == nil);',
+        'print(serde_from_toml("value = 7")["value"] == 7);',
+    ]
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write("from json import json_parse, json_stringify, json_set, json_is_valid, json_get;\nfrom serde import serde_from_json, serde_deserialize, serde_serialize, serde_to_json, serde_from_toml, serde_validate;\n" + "\n".join(examples))
+    result, envelope = run(script_path)
+    if result.returncode or result.stdout.split() != ["true"] * len(examples) or envelope["diagnostics"]:
+        raise ValueError(f"Unexpected successful JSON or Serde result: {result}, {envelope}")
+
+    matrix_tensor_cases = [
+        ("zeros(0);", "InvalidArgument", "INVALID_ARGUMENT"),
+        ("zeros(2147483647, 2147483647);", "NumberOutOfRange", "NUMBER_OUT_OF_RANGE"),
+        ('matrix_create("bad", 1, 1);', "TypeMismatch", "TYPE_MISMATCH"),
+        ("matrix_get(eye(1), -1, 0);", "IndexOutOfBounds", "INDEX_OUT_OF_BOUNDS"),
+        ("matrix_set(eye(1), 0, 1, 3);", "IndexOutOfBounds", "INDEX_OUT_OF_BOUNDS"),
+        ("det(zeros(2, 3));", "DimensionMismatch", "DIMENSION_MISMATCH"),
+        ("inv(zeros(2));", "SingularMatrix", "SINGULAR_MATRIX"),
+        ("qr(zeros(2));", "RankDeficient", "RANK_DEFICIENT"),
+        ("cholesky(zeros(1));", "MatrixNotPositiveDefinite", "MATRIX_NOT_POSITIVE_DEFINITE"),
+        ("eig(matrix_create([1, 2, 3, 4], 2, 2));", "InvalidArgument", "INVALID_ARGUMENT"),
+        ('det(matrix_set(eye(1), 0, 0, double("inf")));', "NumericalFailure", "NUMERICAL_FAILURE"),
+        ("tensor_rank(eye(2));", "TypeMismatch", "TYPE_MISMATCH"),
+        ("tensor_eye(-1);", "InvalidArgument", "INVALID_ARGUMENT"),
+        ("tensor_get_1d(tensor_eye(2), 0);", "DimensionMismatch", "DIMENSION_MISMATCH"),
+        ("tensor_get_2d(tensor_eye(2), 0, -1);", "IndexOutOfBounds", "INDEX_OUT_OF_BOUNDS"),
+        ("tensor_set_2d(tensor_eye(2), 2, 0, 3.0);", "IndexOutOfBounds", "INDEX_OUT_OF_BOUNDS"),
+        ("tensor_elem_divide(tensor_eye(1), tensor_eye(2));", "DimensionMismatch", "DIMENSION_MISMATCH"),
+        ("tensor_elem_divide(tensor_eye(2), tensor_eye(2));", "DivisionByZero", "DIVISION_BY_ZERO"),
+        ("var a = tensor_eye(1); tensor_set_2d(a, 0, 0, -0.0); tensor_elem_divide(tensor_eye(1), a);", "DivisionByZero", "DIVISION_BY_ZERO"),
+        ("var result = zeros(2, 3) * zeros(2, 3);", "DimensionMismatch", "DIMENSION_MISMATCH"),
+        ("var result = eye(2)[2][0];", "IndexOutOfBounds", "INDEX_OUT_OF_BOUNDS"),
+        ("var result = eye(1) ./ zeros(1);", "DivisionByZero", "DIVISION_BY_ZERO"),
+    ]
+    for source, error, code in matrix_tensor_cases:
+        with open(script_path, "w", encoding="utf-8") as script:
+            script.write("from matrix import zeros, eye, matrix_create, matrix_get, matrix_set, det, inv, qr, cholesky, eig, condNumber;\nfrom tensor import tensor_rank, tensor_eye, tensor_get_1d, tensor_get_2d, tensor_set_2d, tensor_elem_divide;\n" + source)
+        result, envelope = run(script_path)
+        diagnostic, = envelope["diagnostics"]
+        if result.returncode != 1 or envelope["error"] != error or diagnostic["code"] != code or not diagnostic["stack"]:
+            raise ValueError(f"Unexpected matrix or tensor diagnostic for {source}: {diagnostic}")
+
+    examples = [
+        "print(det(zeros(1)) == 0.0);",
+        "print(matrix_get(matrix_set(eye(2), 0, 1, 3), 0, 1) == 3.0);",
+        "print(tensor_get_2d(tensor_elem_divide(tensor_eye(1), tensor_eye(1)), 0, 0) == 1.0);",
+        'print(condNumber(matrix_set(zeros(2), 0, 0, 1)) == double("inf"));',
+    ]
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write("from matrix import zeros, eye, matrix_create, matrix_get, matrix_set, det, inv, qr, cholesky, eig, condNumber;\nfrom tensor import tensor_rank, tensor_eye, tensor_get_1d, tensor_get_2d, tensor_set_2d, tensor_elem_divide;\n" + "\n".join(examples))
+    result, envelope = run(script_path)
+    if result.returncode or result.stdout.split() != ["true"] * len(examples) or envelope["diagnostics"]:
+        raise ValueError(f"Unexpected successful matrix or tensor result: {result}, {envelope}")
+
+    scan_cases = [
+        ("// café\r\nvar value = §;", "INVALID_CHARACTER", "§", 2, None),
+        ('// café\r\nvar value = "open', "UNTERMINATED_STRING", '"open', 2, '"'),
+        ('var value = """open\ntext', "UNTERMINATED_STRING", '"""open\ntext', 1, '"""'),
+        ('var value = `open\ntext', "UNTERMINATED_STRING", '`open\ntext', 1, '`'),
+        ('var value = "open' + chr(92), "UNTERMINATED_STRING", '"open' + chr(92), 1, None),
+        ('print(7); /# outer\n/# inner', "UNTERMINATED_COMMENT", '/# outer\n/# inner', 1, None),
+    ]
+    for source, code, token, line, closing in scan_cases:
+        encoded = source.encode("utf-8")
+        with open(script_path, "wb") as script:
+            script.write(encoded)
+        result, envelope = run(script_path)
+        diagnostic = envelope["diagnostics"][0]
+        span = diagnostic["primarySpan"]
+        if result.returncode != 1 or envelope["error"] != "SyntaxError" or diagnostic["code"] != code or span["line"] != line or not span["path"].endswith("diagnostics.mufi"):
+            raise ValueError(f"Unexpected scanner diagnostic: {diagnostic}")
+        if encoded[span["startByte"]:span["endByte"]] != token.encode("utf-8"):
+            raise ValueError(f"Unexpected scanner span: {span}")
+        for suggestion in diagnostic["suggestions"]:
+            if suggestion["fix"] != closing or (closing and suggestion["edit"] != {"start": len(encoded), "end": len(encoded)}):
+                raise ValueError(f"Unexpected scanner suggestion: {suggestion}")
+
+    with open(script_path, "w", encoding="utf-8") as script:
+        script.write("var a = §;\nvar b = £;")
+    result, envelope = run(script_path)
+    recovered_codes = [diagnostic["code"] for diagnostic in envelope["diagnostics"]]
+    if result.returncode != 1 or recovered_codes != ["INVALID_CHARACTER", "INVALID_CHARACTER"]:
+        raise ValueError(f"Scanner recovery lost a diagnostic: {envelope}")
+
+    literal_cases = [
+        ("var matrix = [[]];", "EXPECTED_EXPRESSION"),
+        ("var matrix = [[1],[2,3]];", "INVALID_MATRIX_SHAPE"),
+        ("var v = [" + ",".join(["nil"] * 256) + "];", "TOO_MANY_ARGUMENTS"),
+        ("var m = [[" + ",".join(["nil"] * 256) + "]];", "TOO_MANY_ARGUMENTS"),
+        ("var m = [" + ",".join(["[nil]"] * 256) + "];", "TOO_MANY_ARGUMENTS"),
+    ]
+    for source, code in literal_cases:
+        with open(script_path, "w", encoding="utf-8") as script:
+            script.write(source)
+        result, envelope = run(script_path)
+        if result.returncode != 1 or envelope["diagnostics"][0]["code"] != code:
+            raise ValueError(f"Unexpected literal diagnostic: {envelope}")
+
+    vm_cases = [
+        ("fun unary(value) { return value; } unary();", "WrongArgumentCount", "WRONG_ARGUMENT_COUNT"),
+        ("var number = 42; number();", "NotCallable", "NOT_CALLABLE"),
+        ("class Example {} var object = Example(); object.missing;", "UndefinedProperty", "UNDEFINED_PROPERTY"),
+        ("class Example {} var object = Example(); object.missing();", "UndefinedMethod", "UNDEFINED_METHOD"),
+        ("true & 1;", "TypeMismatch", "TYPE_MISMATCH"),
+        ("1 shl 33;", "InvalidArgument", "INVALID_ARGUMENT"),
+        ("3 % 0;", "DivisionByZero", "DIVISION_BY_ZERO"),
+        ("3 % 0.0;", "DivisionByZero", "DIVISION_BY_ZERO"),
+        ("fun descend(n) { return 1 + descend(n + 1); } descend(0);", "StackOverflow", "STACK_OVERFLOW"),
+    ]
+    for source, error, code in vm_cases:
+        with open(script_path, "w", encoding="utf-8") as script:
+            script.write(source)
+        result, envelope = run(script_path)
+        diagnostic, = envelope["diagnostics"]
+        if result.returncode != 1 or envelope["error"] != error or diagnostic["code"] != code or not diagnostic["stack"]:
+            raise ValueError(f"Unexpected VM diagnostic for {source}: {diagnostic}")
+        if error == "StackOverflow" and not diagnostic["stackTruncated"]:
+            raise ValueError("A deep failure should report that its stack trace was truncated")
+
+    result, envelope = run(os.path.join(directory, "missing.mufi"))
+    if result.returncode != 1 or envelope["error"] != "FileNotFound":
+        raise ValueError(f"Unexpected missing file result: {result}, {envelope}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run the MufiZ integration suite")
     parser.add_argument("--wasm", action="store_true", help="build and run the WASI interpreter with Wasmtime")
@@ -188,11 +689,32 @@ def main():
     try:
         with tempfile.TemporaryDirectory(dir=".") as temporary_directory:
             directory = os.path.relpath(temporary_directory)
+            if not args.wasm:
+                executable = os.path.abspath(MUFIZ_BIN)
+                result = subprocess.run(
+                    [executable, "pm", "new", "test_mufi"],
+                    cwd=directory, capture_output=True, text=True, timeout=10,
+                )
+                project = os.path.join(directory, "test_mufi")
+                if result.returncode or not all(
+                    os.path.isfile(os.path.join(project, path))
+                    for path in ("mufi.zon", "src/main.mufi")
+                ):
+                    logger.error("Project scaffolding failed: %s%s", result.stdout, result.stderr)
+                    return 1
+                result = subprocess.run(
+                    [executable, "pm", "run"],
+                    cwd=project, capture_output=True, text=True, timeout=10,
+                )
+                if result.returncode or "Hello from MufiZ!" not in result.stdout + result.stderr:
+                    logger.error("Generated project failed to run: %s%s", result.stdout, result.stderr)
+                    return 1
+
             basic_test_file = os.path.join(directory, "basic.mufi")
             with open(basic_test_file, "w", encoding="utf-8") as script:
                 script.write('print("Basic test");')
             result = subprocess.run(
-                [*interpreter, FULL_STDLIB_FLAG, "-r", basic_test_file],
+                [*interpreter, basic_test_file],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -202,7 +724,7 @@ def main():
                 return 1
             log_file = os.path.join(directory, "log.txt")
             result = subprocess.run(
-                [*interpreter, FULL_STDLIB_FLAG, "-r", basic_test_file, "--output-file", log_file],
+                [*interpreter, basic_test_file, "--output-file", log_file],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -214,7 +736,96 @@ def main():
                 if log.read().strip() != "Basic test":
                     logger.error("Expected script output in %s", log_file)
                     return 1
-    except (OSError, subprocess.TimeoutExpired) as error:
+            with open(basic_test_file, "w", encoding="utf-8") as script:
+                script.write("var total=1+2; // keep this")
+            result = subprocess.run(
+                [*interpreter, "fmt", basic_test_file], capture_output=True, text=True, timeout=10,
+            )
+            with open(basic_test_file, encoding="utf-8") as script:
+                if result.returncode or script.read() != "var total = 1 + 2; // keep this\n":
+                    raise ValueError(f"Format subcommand failed: {result}")
+            format_root = Path(directory) / "format tree"
+            nested = format_root / "nested"
+            nested.mkdir(parents=True)
+            formats = {format_root / "one.mufi": "var one = 1;\n", nested / "two.mufi": "var two = 2;\n"}
+            for path, contents in formats.items():
+                path.write_text(contents.replace(" = ", "=").rstrip(), encoding="utf-8")
+            text_file = nested / "keep.txt"
+            text_file.write_text("var ignored=3;", encoding="utf-8")
+            outside = Path(directory) / "outside.mufi"
+            if not args.wasm and os.name != "nt":
+                outside.write_text("var outside=4;", encoding="utf-8")
+                (format_root / "link.mufi").symlink_to(outside.resolve())
+            result = subprocess.run(
+                [*interpreter, "fmt", str(format_root)], capture_output=True, text=True, timeout=10,
+            )
+            if result.returncode or any(p.read_text(encoding="utf-8") != text for p, text in formats.items()):
+                raise ValueError(f"Recursive formatting failed: {result}")
+            if text_file.read_text(encoding="utf-8") != "var ignored=3;" or (
+                outside.exists() and outside.read_text(encoding="utf-8") != "var outside=4;"
+            ):
+                raise ValueError("Recursive formatting changed a non-Mufi file or followed a symbolic link")
+            for legacy in ("-r", "--run", "--fmt", "--repl", "--docs", "--test-gen"):
+                result = subprocess.run(
+                    [*interpreter, legacy], capture_output=True, text=True, timeout=10,
+                )
+                if not result.returncode or f"Unknown option: {legacy}" not in result.stderr:
+                    raise ValueError(f"Removed option is still accepted: {result}")
+
+            with open(basic_test_file, "w", encoding="utf-8") as script:
+                script.write('print(nil != 0); int("bad");')
+            result = subprocess.run([*interpreter, basic_test_file], capture_output=True, text=True, timeout=10)
+            if result.returncode != 1 or result.stdout.strip() != "true" or "error [INVALID_CONVERSION]" not in result.stderr:
+                raise ValueError(f"Default script diagnostics failed: {result}")
+            result = subprocess.run(
+                [*interpreter, "repl"],
+                input='var saved = 7;\nvar text = "open\nprint(saved);\nquit\n',
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if result.returncode or result.stdout.strip() != "7" or "error [UNTERMINATED_STRING]" not in result.stderr:
+                raise ValueError(f"Default REPL diagnostics and recovery failed: {result}")
+            if '1 | var text = "open' not in result.stderr or '1 + var text = "open"' not in result.stderr:
+                raise ValueError(f"REPL diagnostic lacks the source excerpt or fix preview: {result}")
+
+            result = subprocess.run(
+                [*interpreter, "repl"],
+                input="var a =\nquit\n",
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if result.returncode or "1 | var a =" not in result.stderr or "  |        ^" not in result.stderr:
+                raise ValueError(f"REPL diagnostic failed to mark the missing expression: {result}")
+            imported_file = os.path.join(directory, "excerpt_import.mufi")
+            with open(imported_file, "w", encoding="utf-8") as script:
+                script.write("var imported = 9")
+            with open(basic_test_file, "w", encoding="utf-8") as script:
+                script.write('import "excerpt_import.mufi";')
+            result = subprocess.run([*interpreter, basic_test_file], capture_output=True, text=True, timeout=10)
+            if result.returncode != 1 or "1 | var imported = 9" not in result.stderr or "1 + var imported = 9;" not in result.stderr or "imported here:" not in result.stderr:
+                raise ValueError(f"Imported diagnostic lacks its excerpt, fix preview, or caller: {result}")
+
+            with open(basic_test_file, "w", encoding="utf-8") as script:
+                script.write(
+                    'var map = #{"key": 7}; var lookup = map.get; '
+                    'map.put("key", 42); print(map.get("key")); print(map.len()); '
+                    'map = #{"key": 3}; print(lookup("key")); print(map.get("missing") == nil); '
+                    'var values = [1, 2]; values.push(3); print(values.nth(2));'
+                )
+            result = subprocess.run([*interpreter, basic_test_file], capture_output=True, text=True, timeout=10)
+            if result.returncode or result.stdout.split() != ["42", "1", "42", "true", "3"]:
+                raise ValueError(f"Collection methods failed without stdlib initialization: {result}")
+
+            with open(basic_test_file, "w", encoding="utf-8") as script:
+                script.write('from collections import linked_list; var items = linked_list(); var append = items.push; append("first"); print(items.pop());')
+            result = subprocess.run([*interpreter, basic_test_file], capture_output=True, text=True, timeout=10)
+            if result.returncode or result.stdout.strip() != "first":
+                raise ValueError(f"Bound list method failed: {result}")
+
+            check_json_diagnostics(interpreter, directory)
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError) as error:
         logger.error("Basic test failed: %s", error)
         return 1
 

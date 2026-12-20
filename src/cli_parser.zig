@@ -1,85 +1,80 @@
 const std = @import("std");
 const mem = std.mem;
+const builtin = @import("builtin");
 
 pub const Args = struct {
     help: bool = false,
     version: bool = false,
     run: ?[]const u8 = null,
-    link: ?[]const u8 = null,
     repl: bool = false,
-    docs: bool = false,
     fmt: ?[]const u8 = null,
-    test_gen: bool = false,
     analyze_bytecode: ?[]const u8 = null,
     trace_sequences: ?[]const u8 = null,
-    full_stdlib: bool = false,
+    diagnostics_json: bool = false,
     output_file: ?[]const u8 = null,
-    positional: std.ArrayList([]const u8),
-    allocator: std.mem.Allocator,
-
-    pub fn deinit(self: *Args) void {
-        self.positional.deinit(self.allocator);
-    }
 };
 
-pub fn parseArgs(allocator: std.mem.Allocator, argv: []const []const u8) !Args {
-    var args = Args{
-        .positional = try std.ArrayList([]const u8).initCapacity(allocator, argv.len),
-        .allocator = allocator,
-    };
-
-    var i: usize = 1; // Skip program name
+pub fn parseArgs(argv: []const []const u8) !Args {
+    var args: Args = .{};
+    var operands: [2][]const u8 = undefined;
+    var operand_count: usize = 0;
+    var options = true;
+    var first_is_literal = false;
+    var i: usize = 1;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
-
-        if (mem.eql(u8, arg, "-h") or mem.eql(u8, arg, "--help")) {
+        if (options and mem.eql(u8, arg, "--")) {
+            options = false;
+        } else if (options and (mem.eql(u8, arg, "-h") or mem.eql(u8, arg, "--help"))) {
             args.help = true;
-        } else if (mem.eql(u8, arg, "-v") or mem.eql(u8, arg, "--version")) {
+        } else if (options and (mem.eql(u8, arg, "-v") or mem.eql(u8, arg, "--version"))) {
             args.version = true;
-        } else if (mem.eql(u8, arg, "-r") or mem.eql(u8, arg, "--run")) {
-            if (i + 1 < argv.len) {
-                i += 1;
-                args.run = argv[i];
-            }
-        } else if (mem.eql(u8, arg, "-l") or mem.eql(u8, arg, "--link")) {
-            if (i + 1 < argv.len) {
-                i += 1;
-                args.link = argv[i];
-            }
-        } else if (mem.eql(u8, arg, "--repl")) {
-            args.repl = true;
-        } else if (mem.eql(u8, arg, "--docs")) {
-            args.docs = true;
-        } else if (mem.eql(u8, arg, "--fmt")) {
-            if (i + 1 < argv.len) {
-                i += 1;
-                args.fmt = argv[i];
-            }
-        } else if (mem.eql(u8, arg, "--test-gen")) {
-            args.test_gen = true;
-        } else if (mem.eql(u8, arg, "--analyze-bytecode")) {
-            if (i + 1 < argv.len) {
-                i += 1;
-                args.analyze_bytecode = argv[i];
-            }
-        } else if (mem.eql(u8, arg, "--trace-sequences")) {
-            if (i + 1 < argv.len) {
-                i += 1;
-                args.trace_sequences = argv[i];
-            }
-        } else if (mem.eql(u8, arg, "--output-file")) {
-            if (i + 1 == argv.len) return error.MissingOutputPath;
+        } else if (options and mem.eql(u8, arg, "--analyze-bytecode")) {
             i += 1;
+            if (i == argv.len) return error.MissingScriptPath;
+            args.analyze_bytecode = argv[i];
+        } else if (options and mem.eql(u8, arg, "--trace-sequences")) {
+            i += 1;
+            if (i == argv.len) return error.MissingScriptPath;
+            args.trace_sequences = argv[i];
+        } else if (options and mem.eql(u8, arg, "--output-file")) {
+            i += 1;
+            if (i == argv.len) return error.MissingOutputPath;
             args.output_file = argv[i];
-        } else if (mem.eql(u8, arg, "--full-stdlib")) {
-            args.full_stdlib = true;
-        } else if (mem.startsWith(u8, arg, "-")) {
+        } else if (options and mem.eql(u8, arg, "--diagnostics=json")) {
+            args.diagnostics_json = true;
+        } else if (options and mem.startsWith(u8, arg, "-")) {
             std.debug.print("Unknown option: {s}\n", .{arg});
+            return error.UnknownOption;
         } else {
-            try args.positional.append(allocator, arg);
+            if (operand_count == operands.len) return error.UnexpectedArgument;
+            if (operand_count == 0) first_is_literal = !options;
+            operands[operand_count] = arg;
+            operand_count += 1;
         }
     }
 
+    if (args.help or args.version) return args;
+    if (operand_count != 0) {
+        const first = operands[0];
+        if (!first_is_literal and mem.eql(u8, first, "fmt")) {
+            if (operand_count != 2) return error.MissingScriptPath;
+            args.fmt = operands[1];
+        } else {
+            if (operand_count != 1) return error.UnexpectedArgument;
+            if (!first_is_literal and mem.eql(u8, first, "repl")) {
+                args.repl = true;
+            } else {
+                args.run = first;
+            }
+        }
+    }
+
+    const action_count = @as(usize, @intFromBool(operand_count != 0)) +
+        @intFromBool(args.analyze_bytecode != null) +
+        @intFromBool(args.trace_sequences != null);
+    if (action_count > 1) return error.ConflictingCommands;
+    if (args.diagnostics_json and args.run == null) return error.ExpectedScriptRun;
     return args;
 }
 
@@ -88,21 +83,37 @@ pub fn printHelp() void {
         \\Mufi Interpreter
         \\
         \\USAGE:
-        \\    mufiz [OPTIONS] [FILE]
+        \\    mufiz [OPTIONS] <file.mufi>
+        \\    mufiz fmt <file.mufi|dir>     Format a file or walk a directory recursively
+        \\    mufiz repl                    Start the interactive REPL
         \\
         \\OPTIONS:
-        \\    -h, --help                   Displays this help and exit.
-        \\    -v, --version                Prints the version and codename.
-        \\    -r, --run <str>              Runs a Mufi Script
-        \\    -l, --link <str>             Link another Mufi Script when interpreting
-        \\    --repl                       Runs Mufi Repl system
-        \\    --docs                       Standard Library Documentation
-        \\    --fmt <str>                  Formats a Mufi Script
-        \\    --test-gen                   Generates synthetic Mufi tests
+        \\    -h, --help                    Show this help
+        \\    -v, --version                 Show the version and codename
         \\    --analyze-bytecode <str>     Report bytecode size and instruction frequencies
         \\    --trace-sequences <str>      Trace instruction sequences for optimization analysis
+        \\    --diagnostics=json          Write structured script diagnostics to stderr
         \\    --output-file <path>         Write script output and opcode traces to a file
-        \\    --full-stdlib                Initialize all standard library modules (compat mode)
     ;
     std.debug.print("{s}\n", .{help_text});
+    if (builtin.os.tag == .wasi) {
+        std.debug.print(
+            \\
+            \\PROJECT COMMANDS:
+            \\    mufiz lsp                    Start the language server over stdio
+            \\    mufiz pm docs                Generate project documentation
+            \\
+        , .{});
+    } else {
+        std.debug.print(
+            \\
+            \\PROJECT COMMANDS:
+            \\    mufiz lsp                    Start the language server over stdio
+            \\    mufiz pm new <name>          Create a project in a new directory
+            \\    mufiz pm init <name>         Initialize a project in the current directory
+            \\    mufiz pm run                 Run the current project
+            \\    mufiz pm --help              Show all package manager commands
+            \\
+        , .{});
+    }
 }

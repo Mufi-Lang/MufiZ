@@ -334,6 +334,7 @@ pub fn markRootsForGeneration(gen: __obj.Generation) void {
 
     // Mark global roots
     markTableForGeneration(&vm_h.vm.globals, gen);
+    markTableForGeneration(&vm_h.vm.globalNames, gen);
     markTableForGeneration(&vm_h.vm.publicGlobals, gen);
     markObjectForGeneration(@ptrCast(@alignCast(vm_h.vm.initString)), gen);
 }
@@ -813,7 +814,7 @@ pub fn blackenObject(object: *Obj) void {
         .OBJ_BOUND_METHOD => {
             const bound: *object_h.ObjBoundMethod = @ptrCast(@alignCast(object));
             markValue(bound.*.receiver);
-            markObject(@ptrCast(@alignCast(bound.*.method)));
+            if (bound.method == .closure) markObject(@ptrCast(@alignCast(bound.method.closure)));
         },
         .OBJ_RANGE => {
             // ObjRange has no GC-managed fields to mark
@@ -933,6 +934,7 @@ pub fn incrementalGC() void {
                         markObject(@ptrCast(@alignCast(vm_h.vm.frames[i].closure)));
                     }
                     markTable(&vm_h.vm.globals);
+                    markTable(&vm_h.vm.globalNames);
                     markTable(&vm_h.vm.publicGlobals);
                     markTable(&vm_h.vm.strings);
                     markObject(@ptrCast(@alignCast(vm_h.vm.initString)));

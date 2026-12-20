@@ -1,3 +1,8 @@
+from matrix import horzcat, inv, size, vertcat;
+
+import matrix as linear;
+from matrix import det, eye, ones, trace, transpose, zeros;
+
 // Test Suite: Matrix Properties
 // Tests determinant, trace, norm, transpose, and other matrix properties
 
@@ -75,14 +80,14 @@ fun test_norm_properties() {
     print "\n[Test 3] Norm properties";
 
     // Zero matrices have norm = 0
-    assert(norm(zeros(2, 2)), 0.0);
-    assert(norm(zeros(5, 5)), 0.0);
+    assert(linear.norm(zeros(2, 2)), 0.0);
+    assert(linear.norm(zeros(5, 5)), 0.0);
 
-    // Identity matrices: norm(I_n) = sqrt(n)
-    var norm_I1 = norm(eye(1));
-    var norm_I2 = norm(eye(2));
-    var norm_I3 = norm(eye(3));
-    var norm_I4 = norm(eye(4));
+    // Identity matrices: linear.norm(I_n) = sqrt(n)
+    var norm_I1 = linear.norm(eye(1));
+    var norm_I2 = linear.norm(eye(2));
+    var norm_I3 = linear.norm(eye(3));
+    var norm_I4 = linear.norm(eye(4));
 
     assert(norm_I1, 1.0);
     assert(norm_I2 > 1.41 and norm_I2 < 1.42, true);  // sqrt(2) ≈ 1.414
@@ -90,20 +95,20 @@ fun test_norm_properties() {
     assert(norm_I4, 2.0);                              // sqrt(4) = 2
 
     // Ones matrices: norm = sqrt(rows * cols)
-    assert(norm(ones(2, 2)), 2.0);                     // sqrt(4) = 2
-    assert(norm(ones(3, 3)), 3.0);                     // sqrt(9) = 3
-    assert(norm(ones(1, 5)) > 2.23 and norm(ones(1, 5)) < 2.24, true); // sqrt(5) ≈ 2.236
+    assert(linear.norm(ones(2, 2)), 2.0);                     // sqrt(4) = 2
+    assert(linear.norm(ones(3, 3)), 3.0);                     // sqrt(9) = 3
+    assert(linear.norm(ones(1, 5)) > 2.23 and linear.norm(ones(1, 5)) < 2.24, true); // sqrt(5) ≈ 2.236
 
-    // Scaling property: norm(kA) = |k| * norm(A)
+    // Scaling property: linear.norm(kA) = |k| * linear.norm(A)
     var A = ones(2, 2);
-    var norm_A = norm(A);
-    assert(norm(2 * A), 2 * norm_A);
-    assert(norm(-3 * A), 3 * norm_A);  // Absolute value
-    assert(norm(0 * A), 0.0);
+    var norm_A = linear.norm(A);
+    assert(linear.norm(2 * A), 2 * norm_A);
+    assert(linear.norm(-3 * A), 3 * norm_A);  // Absolute value
+    assert(linear.norm(0 * A), 0.0);
 
-    // Non-negativity: norm(A) >= 0
-    var R = rand(3, 3);
-    assert(norm(R) >= 0.0, true);
+    // Non-negativity: linear.norm(A) >= 0
+    var R = linear.rand(3, 3);
+    assert(linear.norm(R) >= 0.0, true);
 
     print "✓ Norm properties passed";
 }
@@ -119,11 +124,11 @@ fun test_transpose_properties() {
 
     assert(det(I2_t), det(I2));
     assert(trace(I2_t), trace(I2));
-    assert(norm(I2_t), norm(I2));
+    assert(linear.norm(I2_t), linear.norm(I2));
 
     assert(det(I3_t), det(I3));
     assert(trace(I3_t), trace(I3));
-    assert(norm(I3_t), norm(I3));
+    assert(linear.norm(I3_t), linear.norm(I3));
 
     // Transpose of rectangular matrix switches dimensions
     var R23 = ones(2, 3);
@@ -139,11 +144,11 @@ fun test_transpose_properties() {
     var A_tt = transpose(A_t);
 
     assert(trace(A_tt), trace(A));
-    assert(norm(A_tt), norm(A));
+    assert(linear.norm(A_tt), linear.norm(A));
 
     // Transpose preserves norm
     var test_matrix = eye(3) + ones(3, 3);
-    assert(norm(transpose(test_matrix)), norm(test_matrix));
+    assert(linear.norm(transpose(test_matrix)), linear.norm(test_matrix));
 
     print "✓ Transpose properties passed";
 }
@@ -181,11 +186,11 @@ fun test_inverse_properties() {
 
     assert(det(I2_inv), det(I2));
     assert(trace(I2_inv), trace(I2));
-    assert(norm(I2_inv), norm(I2));
+    assert(linear.norm(I2_inv), linear.norm(I2));
 
     assert(det(I3_inv), det(I3));
     assert(trace(I3_inv), trace(I3));
-    assert(norm(I3_inv), norm(I3));
+    assert(linear.norm(I3_inv), linear.norm(I3));
 
     // A * A^(-1) = I
     var test_matrix = eye(2) + ones(2, 2);  // [2,1; 1,2]
@@ -211,20 +216,20 @@ fun test_inverse_properties() {
 fun test_random_matrix_properties() {
     print "\n[Test 7] Random matrix properties";
 
-    var R22 = rand(2, 2);
-    var R33 = rand(3, 3);
-    var N22 = randn(2, 2);
-    var N33 = randn(3, 3);
+    var R22 = linear.rand(2, 2);
+    var R33 = linear.rand(3, 3);
+    var N22 = linear.randn(2, 2);
+    var N33 = linear.randn(3, 3);
 
     // Random matrices should have positive norms
-    assert(norm(R22) > 0.0, true);
-    assert(norm(R33) > 0.0, true);
-    assert(norm(N22) > 0.0, true);
-    assert(norm(N33) > 0.0, true);
+    assert(linear.norm(R22) > 0.0, true);
+    assert(linear.norm(R33) > 0.0, true);
+    assert(linear.norm(N22) > 0.0, true);
+    assert(linear.norm(N33) > 0.0, true);
 
     // Transpose preserves norm for random matrices
-    assert(norm(transpose(R22)) > norm(R22) - 0.001 and norm(transpose(R22)) < norm(R22) + 0.001, true);
-    assert(norm(transpose(N33)) > norm(N33) - 0.001 and norm(transpose(N33)) < norm(N33) + 0.001, true);
+    assert(linear.norm(transpose(R22)) > linear.norm(R22) - 0.001 and linear.norm(transpose(R22)) < linear.norm(R22) + 0.001, true);
+    assert(linear.norm(transpose(N33)) > linear.norm(N33) - 0.001 and linear.norm(transpose(N33)) < linear.norm(N33) + 0.001, true);
 
     // Random matrices typically have non-zero determinants (very high probability)
     var det_R22 = det(R22);
@@ -248,7 +253,7 @@ fun test_special_matrix_properties() {
     var D_t = transpose(D);
     assert(det(D_t), det(D));
     assert(trace(D_t), trace(D));
-    assert(norm(D_t), norm(D));
+    assert(linear.norm(D_t), linear.norm(D));
 
     // Symmetric matrix properties (A + A^T is always symmetric)
     var A = ones(2, 2);
@@ -259,7 +264,7 @@ fun test_special_matrix_properties() {
     var sym_transpose = transpose(symmetric);
     assert(trace(sym_transpose), trace(symmetric));
     assert(det(sym_transpose), det(symmetric));
-    assert(norm(sym_transpose), norm(symmetric));
+    assert(linear.norm(sym_transpose), linear.norm(symmetric));
 
     print "✓ Special matrix properties passed";
 }

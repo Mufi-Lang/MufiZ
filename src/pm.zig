@@ -65,7 +65,7 @@ pub fn initProject(allocator: std.mem.Allocator, project_name: []const u8) !void
     std.debug.print("  src/main.mufi   - Entry point\n", .{});
     std.debug.print("\nNext steps:\n", .{});
     std.debug.print("  1. Edit src/main.mufi to write your code\n", .{});
-    std.debug.print("  2. Run your project with: mufiz -r src/main.mufi\n", .{});
+    std.debug.print("  2. Run your project with: mufiz src/main.mufi\n", .{});
 }
 
 /// Create a new MufiZ project in a new directory
@@ -103,7 +103,7 @@ pub fn newProject(allocator: std.mem.Allocator, project_name: []const u8) !void 
     std.debug.print("\nNext steps:\n", .{});
     std.debug.print("  1. cd {s}\n", .{project_name});
     std.debug.print("  2. Edit src/main.mufi to write your code\n", .{});
-    std.debug.print("  3. Run your project with: mufiz -r src/main.mufi\n", .{});
+    std.debug.print("  3. Run your project with: mufiz src/main.mufi\n", .{});
 }
 
 /// Create the project structure (mufi.zon and src/main.mufi)
@@ -112,7 +112,7 @@ fn createProjectStructure(allocator: std.mem.Allocator, dir: std.Io.Dir, project
     const zon_content = try generateZonContent(allocator, project_name);
     defer allocator.free(zon_content);
 
-    try writeFile(dir, "mufi.zon", zon_content);
+    try writeFile(dir, "mufi.zon", zon_content, .{ .exclusive = true });
 
     // Create src directory
     dir.createDir(system.global_io, "src", @enumFromInt(0o755)) catch |err| {
@@ -126,7 +126,9 @@ fn createProjectStructure(allocator: std.mem.Allocator, dir: std.Io.Dir, project
     const main_content = generateMainMufiContent(project_name);
     var src_dir = try dir.openDir(system.global_io, "src", .{});
     defer src_dir.close(system.global_io);
-    try writeFile(src_dir, "main.mufi", main_content);
+    writeFile(src_dir, "main.mufi", main_content, .{ .exclusive = true }) catch |err| {
+        if (err != error.PathAlreadyExists) return err;
+    };
 }
 
 /// Generate the content for mufi.zon
@@ -181,8 +183,8 @@ fn generateMainMufiContent(project_name: []const u8) []const u8 {
 }
 
 /// Write content to a file
-fn writeFile(dir: std.Io.Dir, filename: []const u8, content: []const u8) !void {
-    const file = try dir.createFile(system.global_io, filename, .{});
+fn writeFile(dir: std.Io.Dir, filename: []const u8, content: []const u8, flags: std.Io.Dir.CreateFileOptions) !void {
+    const file = try dir.createFile(system.global_io, filename, flags);
     defer file.close(system.global_io);
     var buf: [4096]u8 = undefined;
     var writer = file.writer(system.global_io, &buf);
@@ -296,7 +298,17 @@ pub fn run(allocator: std.mem.Allocator) !void {
     defer runner.deinit();
 
     try runner.setMain(@constCast(entry_point));
-    try runner.runFile();
+    const execution = @import("execution.zig");
+    var context = execution.ExecutionContext.init(allocator);
+    defer context.deinit();
+    runner.runFileWithContext(&context) catch |err| {
+        var stderr = std.Io.File.stderr().writerStreaming(system.global_io, &.{});
+        try execution.writeText(&stderr.interface, &context, err, .{
+            .path = entry_point,
+            .bytes = runner.main orelse "",
+        }, system.global_io);
+        return err;
+    };
 }
 
 /// Read the entry point from mufi.zon
@@ -503,7 +515,7 @@ fn writeLockfile(allocator: std.mem.Allocator, root_dir: std.Io.Dir, resolved: s
     try content.appendSlice(allocator, "    },\n");
     try content.appendSlice(allocator, "}\n");
 
-    try writeFile(root_dir, "mufi.lock", content.items);
+    try writeFile(root_dir, "mufi.lock", content.items, .{});
     std.debug.print("📝 Generated mufi.lock\n", .{});
 }
 
@@ -939,14 +951,8 @@ pub fn docs(allocator: std.mem.Allocator) !void {
     };
     defer allocator.free(zon_content);
 
-    // Extract project name (simple parsing)
-    var project_name: []const u8 = "project";
-    if (std.mem.indexOf(u8, zon_content, ".name = .")) |start| {
-        const after_name = zon_content[start + 9 ..];
-        if (std.mem.indexOf(u8, after_name, ",")) |end| {
-            project_name = std.mem.trim(u8, after_name[0..end], " \t\r\n");
-        }
-    }
+    const project_name = extractQuotedField(zon_content, ".name") orelse
+        extractEnumField(zon_content, ".name") orelse "project";
 
     // Generate documentation
     try docgen.generateDocs(allocator, project_name);

@@ -62,14 +62,31 @@ pub fn build(b: *std.Build) !void {
     setupRunStep(b, exe);
     setupTests(b, target, optimize, features, debug);
 
-    const wasm = createExecutable(b, b.resolveTargetQuery(.{
+    const wasi_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,
         .os_tag = .wasi,
-    }), optimize, features, debug);
+    });
+    const wasm = createExecutable(b, wasi_target, optimize, features, debug);
     const install_wasm = b.addInstallArtifact(wasm, .{
         .dest_dir = .{ .override = .{ .custom = "wasm" } },
     });
-    b.step("wasm", "Build the WebAssembly WASI interpreter").dependOn(&install_wasm.step);
+    const repl = b.addExecutable(.{
+        .name = "repl",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wasm_repl.zig"),
+            .target = wasi_target,
+            .optimize = optimize,
+        }),
+    });
+    configureModule(repl.root_module, features, debug);
+    repl.entry = .disabled;
+    repl.rdynamic = true;
+    const install_repl = b.addInstallArtifact(repl, .{
+        .dest_dir = .{ .override = .{ .custom = "wasm" } },
+    });
+    const wasm_step = b.step("wasm", "Build the WASI interpreter and REPL");
+    wasm_step.dependOn(&install_wasm.step);
+    wasm_step.dependOn(&install_repl.step);
 
     if (multi) {
         for (release_targets) |query| {
@@ -84,7 +101,7 @@ pub fn build(b: *std.Build) !void {
 
 fn createFeatureOptions(b: *std.Build) *std.Build.Step.Options {
     const options = b.addOptions();
-    options.addOption(bool, "enable_net", b.option(bool, "enable_net", "Enable Network features") orelse true);
+    options.addOption(bool, "enable_net", b.option(bool, "enable_net", "Enable native HTTP requests") orelse true);
     options.addOption(bool, "enable_fs", b.option(bool, "enable_fs", "Enable File System features") orelse true);
     options.addOption(bool, "sandbox", b.option(bool, "sandbox", "Enable Sandbox Mode (REPL only)") orelse false);
     options.addOption(bool, "constant_folding", b.option(bool, "constant-folding", "Fold constant expressions during bytecode emission") orelse true);

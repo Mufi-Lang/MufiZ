@@ -1,3 +1,5 @@
+from matrix import eye, flatten, ones, zeros;
+
 // Matrix Foreach Test - Final Version
 // Demonstrates matrix iteration using flatten() while preserving A[row][col] syntax
 

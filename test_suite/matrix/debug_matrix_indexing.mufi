@@ -1,3 +1,5 @@
+from matrix import matrix_get, zeros;
+
 // Debug Matrix Indexing Test
 // Simple test to verify 0-based indexing is working correctly
 

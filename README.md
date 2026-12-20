@@ -1,8 +1,8 @@
 # MufiZ
 
-> This project uses the Zig `v0.15.2`
+> This project uses the Zig `v0.17.1`
 
-🌐 [mufi-lang.mokareads.org](https://mufi-lang.mokareads.org)
+🌐 [mufi-lang.org](https://mufi-lang.org)
 
 This project aims to integrate the Mufi-Lang compiler with the Zig language by using the
 Zig Build system. We hope to integrate more features with this language and see how nicely
@@ -15,6 +15,17 @@ MufiZ is structured as both a **library** and an **executable**:
 
 - **Library (`libmufiz`)**: Core compiler and interpreter functionality that can be imported by other Zig projects
 - **Executable (`mufiz`)**: Command-line interface for running MufiZ scripts and the REPL
+
+### Language server
+
+Run `mufiz lsp` to start the native language server over stdio. It publishes
+compiler diagnostics for open buffers without running scripts. Go to definition
+supports top-level declarations, relative file imports using `as` or
+`from ... import`, and import paths. Open buffers take precedence over files
+on disk when resolving definitions.
+
+Build with `zig build` and run the protocol smoke test with
+`python3 scripts/test_lsp.py`.
 
 ### Using MufiZ as a Library
 
@@ -91,7 +102,7 @@ The WebAssembly suite requires Wasmtime on your PATH.
 ```sh
 zig build wasm
 python3 test_suite.py --wasm
-wasmtime run --dir . zig-out/wasm/mufiz.wasm -r test_suite/test_simple.mufi
+wasmtime run --dir . zig-out/wasm/mufiz.wasm test_suite/test_simple.mufi
 ```
 
 Script output goes to stdout. Use `--output-file log.txt` to write it to a fresh
@@ -100,8 +111,8 @@ file instead. Compiler and runtime diagnostics go to stderr. Builds with
 destination as script output.
 
 ```sh
-./zig-out/bin/mufiz --output-file log.txt -r test_suite/test_simple.mufi
-wasmtime run --dir . zig-out/wasm/mufiz.wasm --output-file log.txt -r test_suite/test_simple.mufi
+./zig-out/bin/mufiz --output-file log.txt test_suite/test_simple.mufi
+wasmtime run --dir . zig-out/wasm/mufiz.wasm --output-file log.txt test_suite/test_simple.mufi
 ```
 
 On Zig 0.17, `zig build run` accepts one `-Dargs` option per interpreter
@@ -110,7 +121,7 @@ directory available to the interpreter.
 
 ```sh
 zig build run -Dtarget=wasm32-wasi \
-  -Dargs=-r -Dargs=test_suite/frame_stack_growth_test.mufi \
+  -Dargs=test_suite/frame_stack_growth_test.mufi \
   -Dargs=--output-file -Dargs=log.txt
 ```
 
@@ -119,6 +130,23 @@ contents to the host's virtual filesystem, pass `-r main.mufi` as arguments, and
 display writes to stdout (file descriptor 1) in the output panel. Capture stderr
 (file descriptor 2) for diagnostics. If you pass `--output-file log.txt`, read that
 file from the virtual filesystem after the run. Start a fresh instance for each run.
+
+### JSON diagnostics
+
+Script runs and the terminal REPL use typed execution and print human-readable
+diagnostics by default. Import the standard-library modules your script uses.
+
+Use `--diagnostics=json` with `-r` to get the same structured result on
+native MufiZ and WASI:
+
+```sh
+mufiz --diagnostics=json main.mufi
+wasmtime run --dir . zig-out/wasm/mufiz.wasm --diagnostics=json main.mufi
+```
+
+The JSON result is written to stderr. Script output stays on stdout or in
+the file selected by `--output-file`. The command returns exit status 0 on
+success and 1 on failure. See the [schema and source coordinates](docs/LIBRARY_API.md#cli-json-diagnostics).
 
 ## Performance benchmark
 
@@ -148,7 +176,7 @@ On macOS and Linux, separate runs report the median per-process peak RSS in MiB.
 Run an individual workload directly:
 
 ```sh
-./zig-out/bin/mufiz --full-stdlib -r benchmark/workloads/deep_recursion.mufi
+./zig-out/bin/mufiz benchmark/workloads/deep_recursion.mufi
 ```
 
 Regular builds enable constant folding during bytecode emission. Use
@@ -165,25 +193,73 @@ Regular builds enable constant folding during bytecode emission. Use
 - **Float Vectors**: Use curly braces `{}` - Example: `var vector = {1, 2, 3, 4, 5}`
 - **Hash Tables**: Use hash-prefixed curly braces `#{}` - Example: `var dict = #{"key": "value", "name": "John"}`
 
+### Collection methods
+
+Call operations directly on collection values. Hash-map and vector literals
+can use their methods without loading stdlib functions.
+
+```mufi
+var map = #{"name": "Mufi"};
+print(map.get("name"));
+map.put("version", 12);
+
+var lookup = map.get;
+print(lookup("version"));
+
+var values = [1, 2];
+values.push(3);
+print(values.nth(2));
+```
+
+Taking a method as a value keeps its original receiver. Existing collection
+functions remain available.
+
+| Value | Methods |
+| --- | --- |
+| Hash map | `get`, `put`, `set`, `remove`, `contains`, `len`, `is_empty`, `clear`, `pairs` |
+| Linked list | `get`, `set`, `remove`, `contains`, `len`, `is_empty`, `clear`, `push`, `pop`, `push_front`, `pop_front`, `nth`, `insert`, `search`, `sort`, `reverse` |
+| Float vector | `get`, `set`, `remove`, `len`, `is_empty`, `clear`, `push`, `pop`, `push_front`, `pop_front`, `nth`, `insert`, `search`, `sort`, `reverse`, `slice`, `splice`, `merge`, `sum`, `mean`, `vari`, `stddev`, `std`, `minl`, `maxl`, `dot`, `cross`, `magnitude`, `normalize`, `distance`, `angle_between`, `project`, `reject`, `lerp`, `median`, `mode`, `percentile`, `quantile`, `covariance`, `correlation`, `cumsum`, `cumprod`, `diff`, `histogram`, `moving_average` |
+| Pair | `len`, `nth` |
+| String | `len`, `contains`, `is_empty` |
+| Range | `to_array`, `range_to_array` |
+
+#### Return contracts
+
+| Methods | Successful result |
+| --- | --- |
+| `put`, `set`, `clear`, `push`, `push_front`, `insert`, `sort`, `reverse` | Mutate the receiver and return `nil`. |
+| Hash map `get(key)` | Returns the stored value, or `nil` when absent. Use `contains(key)` to distinguish an absent key from a stored `nil`. |
+| Hash map `remove(key)` | Returns `true` if it removed a key, otherwise `false`. A key whose value is `nil` still counts as present. |
+| `contains`, `is_empty` | Return a boolean. |
+| `len` | Returns an integer count. String length counts bytes. A pair has length two. |
+| Linked list or float vector `get(index)`, `nth(index)`, `remove(index)` | Return the value at the zero-based index. `remove` also deletes it. Float vector elements are returned as doubles. |
+| Pair `nth(index)` | Returns the key at index 0 or the value at index 1. |
+| `pop`, `pop_front` | Remove and return the last or first element, respectively. An empty linked list returns `nil`. An empty float vector raises `EmptyCollection`. |
+| `search` | Returns the a matching zero-based index, or `-1` when absent. |
+| `pairs` | Returns a new linked list of key-value pairs. An empty map returns an empty list. |
+| `slice(start, end)`, `splice(start, end)` | Return new vectors. `slice` keeps the inclusive interval and `splice` excludes it. The original vector is unchanged. |
+| `merge`, `cross`, `normalize`, `project`, `reject`, vector `lerp`, `cumsum`, `cumprod`, `diff`, `histogram`, `moving_average` | Return a new float vector. |
+| `sum`, `mean`, `vari`, `stddev`, `std`, `minl`, `maxl`, `dot`, `magnitude`, `distance`, `angle_between`, `median`, `mode`, `percentile`, `quantile`, `covariance`, `correlation` | Return a double on success. |
+| `to_array`, `range_to_array` | Return a new float vector, or `nil` for an empty range. |
+
+In the default interpreter, an out-of-range index for `get`, `set`, `nth`,
+or `remove` on an indexed collection raises `IndexOutOfBounds`.
+
 ## Usage:
 
 ```shell
-$ mufiz --help
-    -h, --help
-            Displays this help and exit.
-
-    -v, --version
-            Prints the version and codename.
-
-    -r, --run <str>
-            Runs a Mufi Script
-
-    -l, --link <str>
-            Link another Mufi Script when interpreting
-
-        --repl
-            Runs Mufi Repl system
+mufiz main.mufi
+mufiz main.mufi --output-file log.txt
+mufiz fmt main.mufi
+mufiz fmt src
+mufiz repl
+mufiz --help
 ```
+
+Pass a directory to `mufiz fmt` to format regular `.mufi` files recursively.
+Use `mufiz fmt .` for the current directory. The directory walk skips symbolic links.
+
+Use `import "other.mufi";` in the entry script to load another Mufi file.
 
 ## Package Manager
 
@@ -267,15 +343,8 @@ For detailed information about the package manager and ZON format migration, see
 | 0.8.0   | [Ruby](https://github.com/Mustafif/MufiZ/releases/tag/v0.8.0)            | Released    |
 | 0.9.0   | [Kova](https://github.com/Mustafif/MufiZ/releases/tag/v0.9.0) | Released |
 | 0.10.0  | [Echo](https://github.com/Mustafif/MufiZ/releases/tag/v0.10.0) | Released |
-| 0.11.0 | [Dusk](https://github.com/Mustafif/MufiZ/releases/tag/v0.11.0) | Latest |
-### Release Artifacts
-
-Each release includes:
-- **macOS Packages**: `.zip` archives for macOS ARM systems
-  - 🍎 Optimized for Apple Silicon (M1/M2/M3/M4)
-  - ⚠️ Intel Mac/Linux/Windows users: Build from source with `zig build`
-- **WebAssembly** (`mufiz-wasm-*.zip`): Platform-independent WASM binary
-- **Documentation**: `ARTIFACTS.md` with checksums and installation instructions
+| 0.11.0 | [Dusk](https://github.com/Mustafif/MufiZ/releases/tag/v0.11.0) | Released |
+| 0.12.0 | [Rose](https://github.com/Mustafif/MufiZ/releases/tag/v0.12.0) | Latest |
 
 ---
 
@@ -364,8 +433,3 @@ let shifted = 4 shl 2           // 16 (4 << 2)
 ```
 
 For comprehensive documentation, see [Mathematical Operations Guide](./docs/math_guide.md)
-
-## Related Repositories
-
-- [homebrew-mufi](https://github.com/Mustafif/homebrew-mufi): The official Homebrew Tap for MufiZ.
-- [mufi-bucket](https://github.com/Mustafif/mufi-bucket): The official Scoop bucket for MufiZ.

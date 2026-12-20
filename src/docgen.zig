@@ -138,12 +138,12 @@ pub const DocGenerator = struct {
 
     /// Parse a single .mufi file and extract documentation
     fn parseFile(self: *DocGenerator, file_path: []const u8, relative_path: []const u8) !void {
-        const file = try std.Io.Dir.cwd().openFile(system.global_io, file_path, .{});
-        defer file.close(system.global_io);
-
-        var buf: [4096]u8 = undefined;
-        var reader = file.reader(system.global_io, &buf);
-        const content = try reader.interface.readAlloc(self.allocator, 10 * 1024 * 1024);
+        const content = try std.Io.Dir.cwd().readFileAlloc(
+            system.global_io,
+            file_path,
+            self.allocator,
+            .limited(10 * 1024 * 1024),
+        );
         defer self.allocator.free(content);
 
         var module = ModuleDoc{
@@ -1133,7 +1133,6 @@ pub fn generateDocs(allocator: std.mem.Allocator, project_name: []const u8) !voi
     doc_gen.scanDirectory("src") catch |err| {
         if (err == error.FileNotFound) {
             std.debug.print("❌ Error: src/ directory not found\n", .{});
-            return;
         }
         return err;
     };

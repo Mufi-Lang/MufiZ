@@ -1,3 +1,5 @@
+from collections import range_to_array;
+
 // Minimal range test - only testing foreach with range syntax
 
 // Test foreach with ranges

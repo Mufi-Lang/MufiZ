@@ -1,3 +1,5 @@
+from collections import hash_table, linked_list;
+
 // Test Suite: Pairs and Foreach Integration
 // Tests the interaction between pairs and foreach functionality
 
@@ -6,28 +8,28 @@ print("=== PAIRS-FOREACH INTEGRATION TEST SUITE ===");
 fun test1_creating_pairs() {
     print("\n[Test 1] Creating pairs for iteration");
     var data_pairs = linked_list();
-    push(data_pairs, "apple" => 5);
-    push(data_pairs, "banana" => 3);
-    push(data_pairs, "orange" => 7);
-    push(data_pairs, "grape" => 2);
+    data_pairs.push("apple" => 5);
+    data_pairs.push("banana" => 3);
+    data_pairs.push("orange" => 7);
+    data_pairs.push("grape" => 2);
 
     print("List of fruit pairs created");
     print("Length: ");
-    print(len(data_pairs));
+    print(data_pairs.len());
 }
 
 fun test2_manual_iteration() {
     print("\n[Test 2] Manual iteration over pairs");
     var data_pairs = linked_list();
-    push(data_pairs, "apple" => 5);
-    push(data_pairs, "banana" => 3);
-    push(data_pairs, "orange" => 7);
-    push(data_pairs, "grape" => 2);
+    data_pairs.push("apple" => 5);
+    data_pairs.push("banana" => 3);
+    data_pairs.push("orange" => 7);
+    data_pairs.push("grape" => 2);
 
     var i = 0;
     var total_fruits = 0;
-    while (i < len(data_pairs)) {
-        var fruit_pair = nth(data_pairs, i);
+    while (i < data_pairs.len()) {
+        var fruit_pair = data_pairs.nth(i);
         print("Fruit: ");
         print(fruit_pair[0]);
         print(", Count: ");
@@ -42,23 +44,23 @@ fun test2_manual_iteration() {
 fun test3_hash_to_pairs() {
     print("\n[Test 3] Hash table to pairs iteration");
     var inventory = hash_table();
-    put(inventory, "pencils", 50);
-    put(inventory, "erasers", 30);
-    put(inventory, "notebooks", 15);
-    put(inventory, "pens", 25);
+    inventory.put("pencils", 50);
+    inventory.put("erasers", 30);
+    inventory.put("notebooks", 15);
+    inventory.put("pens", 25);
 
-    var inv_pairs = pairs(inventory);
+    var inv_pairs = inventory.pairs();
     print("Inventory pairs: ");
     print(inv_pairs);
 
     // Manual iteration since foreach has issues with linked lists
     print("Inventory details:");
     var i = 0;
-    while (i < len(inv_pairs)) {
+    while (i < inv_pairs.len()) {
         print("  ");
-        print(nth(inv_pairs, i)[0]);
+        print(inv_pairs.nth(i)[0]);
         print(": ");
-        print(nth(inv_pairs, i)[1]);
+        print(inv_pairs.nth(i)[1]);
         print(" units");
         i = i + 1;
     }
@@ -67,21 +69,21 @@ fun test3_hash_to_pairs() {
 fun test4_filtering_pairs() {
     print("\n[Test 4] Filtering pairs during iteration");
     var scores = hash_table();
-    put(scores, "Math", 95);
-    put(scores, "Science", 88);
-    put(scores, "English", 92);
-    put(scores, "History", 79);
-    put(scores, "Art", 96);
+    scores.put("Math", 95);
+    scores.put("Science", 88);
+    scores.put("English", 92);
+    scores.put("History", 79);
+    scores.put("Art", 96);
 
-    var score_pairs = pairs(scores);
+    var score_pairs = scores.pairs();
     print("Subjects with score >= 90:");
     var i = 0;
-    while (i < len(score_pairs)) {
-        if (nth(score_pairs, i)[1] >= 90) {
+    while (i < score_pairs.len()) {
+        if (score_pairs.nth(i)[1] >= 90) {
             print("  ");
-            print(nth(score_pairs, i)[0]);
+            print(score_pairs.nth(i)[0]);
             print(": ");
-            print(nth(score_pairs, i)[1]);
+            print(score_pairs.nth(i)[1]);
         }
         i = i + 1;
     }
@@ -90,22 +92,22 @@ fun test4_filtering_pairs() {
 fun test5_transforming_pairs() {
     print("\n[Test 5] Transforming pairs during iteration");
     var prices = hash_table();
-    put(prices, "apple", 1.50);
-    put(prices, "banana", 0.75);
-    put(prices, "orange", 2.00);
-    put(prices, "grape", 3.50);
+    prices.put("apple", 1.50);
+    prices.put("banana", 0.75);
+    prices.put("orange", 2.00);
+    prices.put("grape", 3.50);
 
-    var price_pairs = pairs(prices);
+    var price_pairs = prices.pairs();
     var discount = 0.20;  // 20% discount
     print("Applying 20% discount:");
     var i = 0;
-    while (i < len(price_pairs)) {
+    while (i < price_pairs.len()) {
         print("  ");
-        print(nth(price_pairs, i)[0]);
+        print(price_pairs.nth(i)[0]);
         print(": $");
-        print(nth(price_pairs, i)[1]);
+        print(price_pairs.nth(i)[1]);
         print(" -> $");
-        print(nth(price_pairs, i)[1] * (1 - discount));
+        print(price_pairs.nth(i)[1] * (1 - discount));
         i = i + 1;
     }
 }
@@ -113,22 +115,22 @@ fun test5_transforming_pairs() {
 fun test6_nested_iteration() {
     print("\n[Test 6] Nested iteration with pairs");
     var categories = linked_list();
-    push(categories, "fruits" => 3);
-    push(categories, "vegetables" => 4);
-    push(categories, "dairy" => 2);
+    categories.push("fruits" => 3);
+    categories.push("vegetables" => 4);
+    categories.push("dairy" => 2);
 
     print("Category counts:");
     var i = 0;
-    while (i < len(categories)) {
+    while (i < categories.len()) {
         print("\n");
-        print(nth(categories, i)[0]);
+        print(categories.nth(i)[0]);
         print(" (");
-        print(nth(categories, i)[1]);
+        print(categories.nth(i)[1]);
         print(" items)");
 
         // Simulate nested iteration
         var j = 1;
-        while (j <= nth(categories, i)[1]) {
+        while (j <= categories.nth(i)[1]) {
             print("    Item ");
             print(j);
             j = j + 1;
@@ -140,16 +142,16 @@ fun test6_nested_iteration() {
 fun test7_pairs_reconstruction() {
     print("\n[Test 7] Reconstructing pairs");
     var user_data = hash_table();
-    put(user_data, "name", "Alice");
-    put(user_data, "age", 30);
-    put(user_data, "city", "NYC");
+    user_data.put("name", "Alice");
+    user_data.put("age", 30);
+    user_data.put("city", "NYC");
 
-    var user_pairs = pairs(user_data);
+    var user_pairs = user_data.pairs();
     var formatted_list = linked_list();
 
     var i = 0;
-    while (i < len(user_pairs)) {
-        push(formatted_list, nth(user_pairs, i)[0] => nth(user_pairs, i)[1]);
+    while (i < user_pairs.len()) {
+        formatted_list.push(user_pairs.nth(i)[0] => user_pairs.nth(i)[1]);
         i = i + 1;
     }
 
@@ -162,17 +164,17 @@ fun test8_pairs_with_calc() {
     var squared_pairs = linked_list();
     var i = 1;
     while (i <= 5) {
-        push(squared_pairs, i => (i * i));
+        squared_pairs.push(i => (i * i));
         i = i + 1;
     }
 
     print("Number => Square pairs:");
     i = 0;
-    while (i < len(squared_pairs)) {
+    while (i < squared_pairs.len()) {
         print("  ");
-        print(nth(squared_pairs, i)[0]);
+        print(squared_pairs.nth(i)[0]);
         print(" => ");
-        print(nth(squared_pairs, i)[1]);
+        print(squared_pairs.nth(i)[1]);
         i = i + 1;
     }
 }
@@ -183,15 +185,15 @@ fun test9_range_pairs() {
     var r = 10..15;
     var i = 10;
     while (i < 15) {
-        push(range_pairs, "item" + i => i);
+        range_pairs.push("item" + i => i);
         i = i + 1;
     }
 
     print("Range-generated pairs:");
     i = 0;
-    while (i < len(range_pairs)) {
+    while (i < range_pairs.len()) {
         print("  ");
-        print(nth(range_pairs, i));
+        print(range_pairs.nth(i));
         i = i + 1;
     }
 }
@@ -199,23 +201,23 @@ fun test9_range_pairs() {
 fun test10_pair_aggregation() {
     print("\n[Test 10] Aggregating data from pairs");
     var sales = hash_table();
-    put(sales, "Q1", 15000);
-    put(sales, "Q2", 18000);
-    put(sales, "Q3", 22000);
-    put(sales, "Q4", 25000);
+    sales.put("Q1", 15000);
+    sales.put("Q2", 18000);
+    sales.put("Q3", 22000);
+    sales.put("Q4", 25000);
 
-    var sales_pairs = pairs(sales);
+    var sales_pairs = sales.pairs();
     var total_sales = 0;
     var best_quarter = "";
     var best_sales = 0;
 
     var i = 0;
-    while (i < len(sales_pairs)) {
-        total_sales = total_sales + nth(sales_pairs, i)[1];
+    while (i < sales_pairs.len()) {
+        total_sales = total_sales + sales_pairs.nth(i)[1];
 
-        if (nth(sales_pairs, i)[1] > best_sales) {
-            best_sales = nth(sales_pairs, i)[1];
-            best_quarter = nth(sales_pairs, i)[0];
+        if (sales_pairs.nth(i)[1] > best_sales) {
+            best_sales = sales_pairs.nth(i)[1];
+            best_quarter = sales_pairs.nth(i)[0];
         }
         i = i + 1;
     }

@@ -22,15 +22,15 @@ This directory contains comprehensive tests for the matrix implementation in Muf
 ### Individual Test Files
 ```bash
 # Run specific test suite
-./zig-out/bin/mufiz -r test_suite/matrix/test_matrix_creation.mufi
-./zig-out/bin/mufiz -r test_suite/matrix/test_matrix_arithmetic.mufi
-./zig-out/bin/mufiz -r test_suite/matrix/test_matrix_properties.mufi
+./zig-out/bin/mufiz test_suite/matrix/test_matrix_creation.mufi
+./zig-out/bin/mufiz test_suite/matrix/test_matrix_arithmetic.mufi
+./zig-out/bin/mufiz test_suite/matrix/test_matrix_properties.mufi
 ```
 
 ### All Tests
 ```bash
 # Run complete matrix test suite
-./zig-out/bin/mufiz -r test_suite/matrix/run_all_matrix_tests.mufi
+./zig-out/bin/mufiz test_suite/matrix/run_all_matrix_tests.mufi
 ```
 
 ## Test Coverage

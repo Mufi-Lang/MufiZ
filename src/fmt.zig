@@ -16,7 +16,9 @@ pub const Formatter = struct {
     /// Formats the provided Mufi-Lang source code.
     /// Returns a new allocated string with the formatted code.
     pub fn format(self: *Formatter, source: []const u8) ![]u8 {
-        var output = std.ArrayList(u8).initCapacity(self.allocator, 0) catch unreachable;
+        if (std.mem.indexOfScalar(u8, source, 0) != null) return self.allocator.dupe(u8, source);
+
+        var output: std.ArrayList(u8) = .empty;
         defer output.deinit(self.allocator);
 
         // Initialize scanner
@@ -25,20 +27,32 @@ pub const Formatter = struct {
         const source_z = try self.allocator.dupeSentinel(u8, source, 0);
         defer self.allocator.free(source_z);
 
+        const report_errors = scanner_h.errorManagerInitialized;
+        scanner_h.errorManagerInitialized = false;
+        defer scanner_h.errorManagerInitialized = report_errors;
         scanner_h.init_scanner(source_z.ptr);
 
+        var previous_end: usize = 0;
         var indent_level: usize = 0;
         var last_token_type: ?TokenType = null;
         var at_start_of_line = true;
 
         while (true) {
             const token = scanner_h.scanToken();
-            if (token.type == .TOKEN_EOF) break;
-            if (token.type == .TOKEN_ERROR) {
-                return try self.allocator.dupe(u8, source);
+            if (token.type == .TOKEN_ERROR) return self.allocator.dupe(u8, source);
+            const start = @intFromPtr(token.start) - @intFromPtr(source_z.ptr);
+            const gap = source[previous_end..start];
+            // The scanner skips comments. Copy trivia containing a comment
+            // verbatim, including comments at the end of the file.
+            const comment_gap = std.mem.indexOfScalar(u8, gap, '/') != null;
+            if (comment_gap) {
+                if (at_start_of_line and output.items.len > 0) _ = output.pop();
+                try output.appendSlice(self.allocator, gap);
+                at_start_of_line = output.items[output.items.len - 1] == '\n';
             }
-
+            if (token.type == .TOKEN_EOF) break;
             const token_text = token.start[0..@intCast(token.length)];
+            previous_end = start + token_text.len;
 
             if (token.type == .TOKEN_RIGHT_BRACE) {
                 if (indent_level > 0) indent_level -= 1;
@@ -50,7 +64,8 @@ pub const Formatter = struct {
                     try output.appendSlice(self.allocator, "    ");
                 }
                 at_start_of_line = false;
-            } else if (last_token_type) |last| {
+            } else if (!comment_gap and last_token_type != null) {
+                const last = last_token_type.?;
                 // Add spacing logic
                 const is_op = switch (token.type) {
                     .TOKEN_EQUAL, .TOKEN_EQUAL_EQUAL, .TOKEN_PLUS, .TOKEN_MINUS, .TOKEN_STAR, .TOKEN_SLASH, .TOKEN_GREATER, .TOKEN_GREATER_EQUAL, .TOKEN_LESS, .TOKEN_LESS_EQUAL, .TOKEN_BANG_EQUAL, .TOKEN_PERCENT, .TOKEN_ARROW, .TOKEN_AND, .TOKEN_OR, .TOKEN_QUESTION, .TOKEN_COLON => true,
@@ -72,7 +87,9 @@ pub const Formatter = struct {
                     else => false,
                 };
 
-                const needs_space = is_op or last_was_op or is_keyword or last_was_keyword or (token.type == .TOKEN_LEFT_BRACE and last != .TOKEN_LEFT_PAREN);
+                const joins_words = output.items.len != 0 and
+                    isWordByte(output.items[output.items.len - 1]) and isWordByte(token_text[0]);
+                const needs_space = joins_words or is_op or last_was_op or is_keyword or last_was_keyword or (token.type == .TOKEN_LEFT_BRACE and last != .TOKEN_LEFT_PAREN);
 
                 if (needs_space) {
                     if (output.items.len > 0 and output.items[output.items.len - 1] != '\n' and output.items[output.items.len - 1] != ' ') {
@@ -100,9 +117,38 @@ pub const Formatter = struct {
             try output.append(self.allocator, '\n');
         }
 
+        const formatted_z = try self.allocator.dupeSentinel(u8, output.items, 0);
+        defer self.allocator.free(formatted_z);
+        if (!sameTokens(source_z, formatted_z)) return self.allocator.dupe(u8, source);
         return output.toOwnedSlice(self.allocator);
     }
 };
+
+fn isWordByte(byte: u8) bool {
+    return std.ascii.isAlphanumeric(byte) or byte == '_';
+}
+
+// Whitespace is significant to the scanner in forms such as imaginary
+// literals. Reject a formatted result if spacing changes any token.
+fn sameTokens(original: [:0]u8, formatted: [:0]u8) bool {
+    scanner_h.init_scanner(original.ptr);
+    var original_scanner = scanner_h.scanner;
+    scanner_h.init_scanner(formatted.ptr);
+    while (true) {
+        const right = scanner_h.scanToken();
+        const formatted_scanner = scanner_h.scanner;
+        scanner_h.scanner = original_scanner;
+        const left = scanner_h.scanToken();
+        original_scanner = scanner_h.scanner;
+        scanner_h.scanner = formatted_scanner;
+
+        if (left.type != right.type or left.length != right.length) return false;
+        if (left.type == .TOKEN_EOF) return true;
+        if (left.type == .TOKEN_ERROR) return false;
+        const length: usize = @intCast(left.length);
+        if (!std.mem.eql(u8, left.start[0..length], right.start[0..length])) return false;
+    }
+}
 
 test "basic formatting - indentation" {
     var fmt = Formatter.init(testing.allocator);

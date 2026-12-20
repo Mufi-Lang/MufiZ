@@ -40,12 +40,12 @@ python3 test_suite.py
 
 ### Run individual test
 ```bash
-zig build run -- -r test_suite/import_module_test.mufi
+zig build run -- test_suite/import_module_test.mufi
 ```
 
 ### Run with debugging
 ```bash
-zig build -Dprint_code=true run -- -r test_suite/import_module_test.mufi
+zig build -Dprint_code=true run -- test_suite/import_module_test.mufi
 ```
 
 ## Expected Behavior

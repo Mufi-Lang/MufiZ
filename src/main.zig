@@ -11,6 +11,7 @@ const mufiz = @import("lib.zig");
 const pm = @import("pm.zig");
 const system = @import("system.zig");
 const output = @import("output.zig");
+const execution = @import("execution.zig");
 
 // Interpreter exit codes (re-exported from library)
 pub const OK: u8 = mufiz.OK;
@@ -25,9 +26,10 @@ pub fn getGlobalAllocator() std.mem.Allocator {
 
 /// Main entry point for the MufiZ interpreter
 /// Initializes all subsystems and handles command-line arguments
-pub fn main(init: std.process.Init) !void {
+pub fn main(init: std.process.Init) !u8 {
     const gpa_allocator = init.gpa;
     mufiz.system.global_io = init.io;
+    mufiz.system.global_environ = init.environ_map;
 
     // Convert Args to slice of strings for compatibility with existing code
     var args_list = try std.ArrayList([]const u8).initCapacity(gpa_allocator, 16);
@@ -42,6 +44,18 @@ pub fn main(init: std.process.Init) !void {
         try args_list.append(gpa_allocator, try gpa_allocator.dupe(u8, arg));
     }
 
+    if (!features.sandbox and args_list.items.len >= 2 and std.mem.eql(u8, args_list.items[1], "pm")) {
+        if (builtin.os.tag == .wasi) {
+            if (args_list.items.len == 3 and std.mem.eql(u8, args_list.items[2], "docs")) {
+                try pm.docs(gpa_allocator);
+                return 0;
+            }
+            std.debug.print("This package manager command requires native MufiZ. WASI supports 'pm docs'.\n", .{});
+            return 1;
+        }
+        return handlePmCommand(args_list.items[2..], gpa_allocator);
+    }
+
     // Initialize the MufiZ library with leak detection and safety checks
     try mufiz.init(.{
         .enable_leak_detection = true,
@@ -50,8 +64,14 @@ pub fn main(init: std.process.Init) !void {
     });
     defer mufiz.deinit();
 
-    var args = try cli_parser.parseArgs(gpa_allocator, args_list.items);
-    defer args.deinit();
+    if (!features.sandbox and args_list.items.len == 2 and std.mem.eql(u8, args_list.items[1], "lsp")) {
+        return @import("lsp.zig").serve(init.io, gpa_allocator);
+    }
+
+    const args = try cli_parser.parseArgs(args_list.items);
+
+    if (!features.sandbox and !args.help and !args.version and args.run != null)
+        return runScript(args, init.io, gpa_allocator);
 
     const log = if (args.output_file) |path|
         try std.Io.Dir.cwd().createFile(init.io, path, .{})
@@ -64,54 +84,68 @@ pub fn main(init: std.process.Init) !void {
     output.write_failed = false;
     defer output.writer = null;
 
-    try run(args, gpa_allocator);
+    try run(args);
     if (output.write_failed) return error.OutputWriteFailed;
+    return 0;
 }
 
-fn run(args: cli_parser.Args, allocator: std.mem.Allocator) !void {
+fn runScript(args: cli_parser.Args, io: std.Io, allocator: std.mem.Allocator) !u8 {
+    var context = execution.ExecutionContext.init(allocator);
+    defer context.deinit();
+    var runner = system.Runner.init(allocator);
+    defer runner.deinit();
+
+    const failure: ?anyerror = if (evaluateScript(args, io, &runner, &context)) |_| null else |err| err;
+    var stderr = std.Io.File.stderr().writerStreaming(io, &.{});
+    if (args.diagnostics_json)
+        try execution.writeJson(&stderr.interface, &context, failure)
+    else if (failure) |err|
+        try execution.writeText(&stderr.interface, &context, err, if (runner.main) |bytes| .{ .path = runner.main_path, .bytes = bytes } else null, io);
+    return if (failure == null) 0 else 1;
+}
+
+fn evaluateScript(args: cli_parser.Args, io: std.Io, runner: *system.Runner, context: *execution.ExecutionContext) !void {
+    if (features.sandbox or args.help or args.version) return error.ExpectedScriptRun;
+    const path = args.run orelse return error.ExpectedScriptRun;
+    try runner.setMain(@constCast(path));
+
+    const log = if (args.output_file) |destination|
+        try std.Io.Dir.cwd().createFile(io, destination, .{})
+    else
+        null;
+    defer if (log) |file| file.close(io);
+    var destination = (log orelse std.Io.File.stdout()).writerStreaming(io, &.{});
+    output.writer = &destination.interface;
+    output.write_failed = false;
+    defer output.writer = null;
+
+    const result = runner.runFileWithContext(context);
+    if (output.write_failed) return error.OutputWriteFailed;
+    try result;
+}
+
+fn run(args: cli_parser.Args) !void {
     // Check if running in sandbox mode (REPL-only)
     if (features.sandbox) {
         try mufiz.startRepl();
     } else {
-        if (args.full_stdlib) {
-            // Compatibility helper: initialize and register all stdlib modules on demand.
-            // By default the library init registers a core-only stdlib (for faster startup
-            // and lazy-loading). This flag restores legacy behavior for test runs and
-            // consumers that expect all stdlib modules to be present immediately.
-            try mufiz.stdlib.initializeStdlib();
-            mufiz.stdlib.registerWithVM();
-        }
-
         // Handle command-line arguments
         if (args.help) {
             cli_parser.printHelp();
             return;
         } else if (args.version) {
             mufiz.printVersion();
-        } else if (args.run) |s| {
-            var runner = mufiz.system.Runner.init(allocator);
-            defer runner.deinit();
-            try runner.setMain(@constCast(s));
-            if (args.link) |l| {
-                try runner.setLink(@constCast(l));
-            }
-            try runner.runFile();
         } else if (args.fmt) |s| {
             try mufiz.system.format(s);
-        } else if (args.test_gen) {
-            try mufiz.system.generateTests();
         } else if (args.analyze_bytecode) |s| {
             try analyzeBytecode(s);
         } else if (args.trace_sequences) |s| {
             try traceSequences(s);
         } else if (args.repl) {
             try mufiz.startRepl();
-        } else if (args.docs) {
-            mufiz.stdlib.printDocs();
         } else {
             mufiz.printVersion();
-            mufiz.printUsage();
-            std.debug.print("Use --help for usage information\n", .{});
+            cli_parser.printHelp();
             return;
         }
     }
@@ -187,30 +221,29 @@ fn analyzeBytecode(path: []const u8) !void {
 }
 
 /// Handle package manager commands
-fn handlePmCommand(args: [][:0]u8) !void {
-    if (args.len < 3) {
+fn handlePmCommand(args: []const []const u8, allocator: std.mem.Allocator) !u8 {
+    if (args.len == 0) {
         pm.printHelp();
-        return;
+        return 0;
     }
 
-    const subcommand = args[2];
-    const allocator = std.heap.page_allocator;
+    const subcommand = args[0];
 
     if (std.mem.eql(u8, subcommand, "new")) {
-        if (args.len < 4) {
+        if (args.len < 2) {
             std.debug.print("Error: 'pm new' requires a project name\n", .{});
             std.debug.print("Usage: mufiz pm new <project_name>\n", .{});
-            return;
+            return 1;
         }
-        const project_name = args[3];
+        const project_name = args[1];
         try pm.newProject(allocator, project_name);
     } else if (std.mem.eql(u8, subcommand, "init")) {
-        if (args.len < 4) {
+        if (args.len < 2) {
             std.debug.print("Error: 'pm init' requires a project name\n", .{});
             std.debug.print("Usage: mufiz pm init <project_name>\n", .{});
-            return;
+            return 1;
         }
-        const project_name = args[3];
+        const project_name = args[1];
         try pm.initProject(allocator, project_name);
     } else if (std.mem.eql(u8, subcommand, "info")) {
         try pm.info(allocator);
@@ -221,22 +254,22 @@ fn handlePmCommand(args: [][:0]u8) !void {
     } else if (std.mem.eql(u8, subcommand, "update")) {
         try pm.update(allocator);
     } else if (std.mem.eql(u8, subcommand, "add")) {
-        if (args.len < 7) {
+        if (args.len < 5) {
             std.debug.print("Error: 'pm add' requires name, src, type, and version\n", .{});
             std.debug.print("Usage: mufiz pm add <name> <src> <type> <version>\n", .{});
-            return;
+            return 1;
         }
-        const name = args[3];
-        const src = args[4];
-        const dep_type = args[5];
-        const version = args[6];
+        const name = args[1];
+        const src = args[2];
+        const dep_type = args[3];
+        const version = args[4];
         try pm.addDependency(allocator, name, src, dep_type, version);
     } else if (std.mem.eql(u8, subcommand, "cache")) {
-        if (args.len < 4) {
+        if (args.len < 2) {
             std.debug.print("Error: 'pm cache' requires a subcommand (info|clear)\n", .{});
-            return;
+            return 1;
         }
-        const cache_cmd = args[3];
+        const cache_cmd = args[1];
         if (std.mem.eql(u8, cache_cmd, "info")) {
             try pm.cacheInfo(allocator);
         } else if (std.mem.eql(u8, cache_cmd, "clear")) {
@@ -244,13 +277,16 @@ fn handlePmCommand(args: [][:0]u8) !void {
         } else {
             std.debug.print("Error: Unknown cache command: {s}\n", .{cache_cmd});
             std.debug.print("Available: info, clear\n", .{});
+            return 1;
         }
     } else if (std.mem.eql(u8, subcommand, "docs")) {
         try pm.docs(allocator);
-    } else if (std.mem.eql(u8, subcommand, "help")) {
+    } else if (std.mem.eql(u8, subcommand, "help") or std.mem.eql(u8, subcommand, "--help") or std.mem.eql(u8, subcommand, "-h")) {
         pm.printHelp();
     } else {
         std.debug.print("Error: Unknown pm command: {s}\n", .{subcommand});
         pm.printHelp();
+        return 1;
     }
+    return 0;
 }

@@ -1,3 +1,6 @@
+import matrix as linear;
+from matrix import det, eye, horzcat, inv, ones, trace, transpose, vertcat, zeros;
+
 // Test Suite: Advanced Matrix Operations
 // Tests inverse, determinant algorithms, concatenation, and complex operations
 
@@ -327,7 +330,7 @@ fun test_mathematical_theorems() {
     assert(det(should_be_I) > 0.99 and det(should_be_I) < 1.01, true);
 
     // Test norm properties: ||A^T|| = ||A||
-    assert(norm(A_t) > norm(A) - 0.001 and norm(A_t) < norm(A) + 0.001, true);
+    assert(linear.norm(A_t) > linear.norm(A) - 0.001 and linear.norm(A_t) < linear.norm(A) + 0.001, true);
 
     print "✓ Mathematical theorems passed";
 }
@@ -344,7 +347,7 @@ fun test_performance_operations() {
     var final_chain = inv(chain2) * chain4;
 
     // Verify final result has reasonable properties
-    assert(norm(final_chain) > 0.0, true);
+    assert(linear.norm(final_chain) > 0.0, true);
     var final_det = det(final_chain);
     assert(final_det != 0.0 or final_det == 0.0, true);  // Should be some number
 

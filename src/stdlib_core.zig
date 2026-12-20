@@ -1,6 +1,7 @@
 const std = @import("std");
 const Value = @import("value.zig").Value;
 const vm = @import("vm.zig");
+const execution = @import("execution.zig");
 const conv = @import("conv.zig");
 
 // Improved type system for parameter validation
@@ -14,6 +15,9 @@ pub const ParamType = enum(u8) {
     complex = 6,
     number = 7, // int or double
     string = 8,
+    matrix,
+    tensor,
+    float_vector,
 
     pub fn matches(self: ParamType, value: Value) bool {
         return switch (self) {
@@ -26,6 +30,9 @@ pub const ParamType = enum(u8) {
             .complex => value.is_complex(),
             .number => value.is_prim_num(),
             .string => value.is_string(),
+            .matrix => value.is_matrix(),
+            .tensor => value.is_obj_type(.OBJ_TENSOR),
+            .float_vector => value.is_fvec(),
         };
     }
 
@@ -40,6 +47,9 @@ pub const ParamType = enum(u8) {
             .complex => "Complex",
             .number => "Number",
             .string => "String",
+            .matrix => "Matrix",
+            .tensor => "Tensor",
+            .float_vector => "FloatVector",
         };
     }
 };
@@ -49,6 +59,7 @@ pub const ParamSpec = struct {
     name: []const u8,
     type: ParamType,
     optional: bool = false,
+    variadic: bool = false,
 };
 
 // Function metadata for automatic registration and documentation
@@ -74,6 +85,13 @@ pub fn NativeWrapper(comptime meta: FunctionMeta, comptime func: anytype) type {
         pub const function_meta = meta;
 
         pub fn call(argc: i32, args: [*]Value) Value {
+            const typed_validation = comptime std.mem.eql(u8, meta.module, "io") or
+                std.mem.eql(u8, meta.module, "network") or
+                std.mem.eql(u8, meta.module, "path") or std.mem.eql(u8, meta.module, "filesystem") or std.mem.eql(u8, meta.module, "time") or
+                std.mem.eql(u8, meta.module, "types") or std.mem.eql(u8, meta.module, "collections") or
+                std.mem.eql(u8, meta.module, "json") or std.mem.eql(u8, meta.module, "serde") or
+                std.mem.eql(u8, meta.module, "matrix") or std.mem.eql(u8, meta.module, "tensor");
+
             // Validate argument count
             const min_required = blk: {
                 var count: usize = 0;
@@ -83,8 +101,11 @@ pub fn NativeWrapper(comptime meta: FunctionMeta, comptime func: anytype) type {
                 break :blk count;
             };
             const max_allowed = meta.params.len;
+            const variadic = max_allowed > 0 and meta.params[max_allowed - 1].variadic;
 
-            if (argc < 0 or @as(usize, @intCast(argc)) < min_required or @as(usize, @intCast(argc)) > max_allowed) {
+            if (argc < 0 or @as(usize, @intCast(argc)) < min_required or (!variadic and @as(usize, @intCast(argc)) > max_allowed)) {
+                if (typed_validation and variadic) return diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "{s}() expects at least {d} arguments, got {d}.", .{ meta.name, min_required, argc });
+                if (typed_validation) return diagnosticError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "{s}() expects {d} to {d} arguments, got {d}.", .{ meta.name, min_required, max_allowed, argc });
                 return stdlib_error("{}() expects {}-{} arguments, got {}", .{ meta.name, min_required, max_allowed, argc });
             }
 
@@ -98,6 +119,7 @@ pub fn NativeWrapper(comptime meta: FunctionMeta, comptime func: anytype) type {
                 }
 
                 if (!param.type.matches(args[i])) {
+                    if (typed_validation) return diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "{s}() expects {s} for '{s}', got {s}.", .{ meta.name, param.type.toString(), param.name, conv.what_is(args[i]) });
                     return stdlib_error("{}() parameter '{}' expects {}, got {}", .{ meta.name, param.name, param.type.toString(), conv.what_is(args[i]) });
                 }
             }
@@ -147,10 +169,27 @@ pub const FunctionRegistry = struct {
         });
     }
 
+    /// Register the module's declared public exports for imports and documentation.
+    pub fn registerExports(self: *FunctionRegistry, comptime module: []const u8, comptime exports: anytype) !void {
+        inline for (exports) |wrapper| {
+            if (comptime !std.mem.eql(u8, module, wrapper.function_meta.module))
+                @compileError("Export belongs to a different standard-library module");
+            if (self.findExport(module, wrapper.function_meta.name) == null)
+                try self.register(wrapper);
+        }
+    }
+
+    pub fn findExport(self: *const FunctionRegistry, module: []const u8, name: []const u8) ?RegisteredFunction {
+        for (self.functions.items) |function| {
+            if (std.mem.eql(u8, function.module, module) and std.mem.eql(u8, function.name, name))
+                return function;
+        }
+        return null;
+    }
+
     pub fn registerAll(self: *FunctionRegistry) void {
         for (self.functions.items) |func| {
-            if (std.mem.eql(u8, func.module, "core") or
-                std.mem.eql(u8, func.module, "io") or
+            if (std.mem.eql(u8, func.module, "io") or
                 std.mem.eql(u8, func.module, "types") or
                 std.mem.eql(u8, func.module, "utils") or
                 std.mem.eql(u8, func.module, "collections") or
@@ -161,16 +200,14 @@ pub const FunctionRegistry = struct {
                 std.mem.eql(u8, func.module, "tensor") or
                 std.mem.eql(u8, func.module, "symbolic"))
             {
-                vm.defineNative(@ptrCast(@constCast(func.name)), @ptrCast(func.call_fn));
+                vm.defineNative(func.name, @ptrCast(func.call_fn));
             }
         }
-    }
-
-    pub fn registerModule(self: *FunctionRegistry, module_name: []const u8) void {
-        // To enforce dot access, we no longer define module functions globally.
-        // They will be populated directly into the module object by the registry.
-        _ = self;
-        _ = module_name;
+        // Core globals such as clear take precedence over compatibility exports.
+        for (self.functions.items) |func| {
+            if (std.mem.eql(u8, func.module, "core"))
+                vm.defineNative(func.name, @ptrCast(func.call_fn));
+        }
     }
 
     pub fn printDocs(self: *FunctionRegistry) void {
@@ -234,6 +271,21 @@ pub fn stdlib_error(comptime fmt: []const u8, args: anytype) Value {
     return Value.init_nil();
 }
 
+/// Native functions signal typed failures before returning through the Value ABI.
+pub fn diagnosticError(
+    failure: execution.InterpretError,
+    code: []const u8,
+    comptime format: []const u8,
+    args: anytype,
+) Value {
+    if (execution.active != null) {
+        var buffer: [512]u8 = undefined;
+        const message = std.fmt.bufPrint(&buffer, format, args) catch "Standard library operation failed.";
+        _ = vm.captureRuntimeDiagnostic(failure, code, message);
+    }
+    return Value.init_nil();
+}
+
 // Macro for easy function definition
 pub fn DefineFunction(
     comptime name: []const u8,
@@ -263,56 +315,3 @@ pub const TwoNumbers = &[_]ParamSpec{
     .{ .name = "b", .type = .number },
 };
 pub const OneAny = &[_]ParamSpec{.{ .name = "value", .type = .any }};
-
-// Module registration helper
-pub fn registerModule(comptime module_functions: anytype) !void {
-    const registry = getGlobalRegistry();
-    const type_info = @typeInfo(@TypeOf(module_functions));
-
-    if (type_info != .Struct) {
-        @compileError("registerModule expects a struct containing function wrappers");
-    }
-
-    inline for (type_info.Struct.decls) |decl| {
-        const field = @field(module_functions, decl.name);
-        if (@hasDecl(@TypeOf(field), "function_meta")) {
-            try registry.register(field);
-        }
-    }
-}
-
-// Auto-discovery macro for modules
-pub fn AutoRegisterModule(comptime module: type) type {
-    return struct {
-        pub fn register() !void {
-            // Temporarily disabled auto-registration due to Zig 0.15 compatibility issues
-            // Individual modules will need to be registered manually
-            _ = module;
-        }
-    };
-}
-
-// Feature flag support
-pub const FeatureFlags = struct {
-    enable_fs: bool = true,
-    enable_net: bool = true,
-};
-
-var feature_flags = FeatureFlags{};
-
-pub fn setFeatureFlags(flags: FeatureFlags) void {
-    feature_flags = flags;
-}
-
-pub fn isFeatureEnabled(comptime feature: []const u8) bool {
-    return @field(feature_flags, feature);
-}
-
-// Conditional registration based on features
-pub fn registerModuleConditional(comptime module_functions: anytype, comptime feature: []const u8) !void {
-    if (isFeatureEnabled(feature)) {
-        try registerModule(module_functions);
-    } else {
-        std.log.warn("Module skipped due to disabled feature: {s}", .{feature});
-    }
-}

@@ -1,3 +1,5 @@
+from collections import range_to_array;
+
 // Comprehensive Range Test
 // This file tests all range functionality in a way known to work with the MufiZ compiler
 
