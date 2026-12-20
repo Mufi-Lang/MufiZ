@@ -12,9 +12,9 @@ pub var global_io: std.Io = undefined;
 pub var global_environ: ?*const std.process.Environ.Map = null;
 
 pub const MAJOR: u8 = 0;
-pub const MINOR: u8 = 12;
+pub const MINOR: u8 = 13;
 pub const PATCH: u8 = 0;
-const CODENAME: []const u8 = "Rose";
+const CODENAME: []const u8 = "Hawk";
 
 pub inline fn version() void {
     std.debug.print("MufiZ v{d}.{d}.{d} ({s} Release)\n", .{ MAJOR, MINOR, PATCH, CODENAME });
@@ -228,7 +228,6 @@ pub const Runner = struct {
     pub fn runFileWithContext(self: Self, context: *@import("execution.zig").ExecutionContext) !void {
         try @import("lib.zig").interpretWithContext(context, .{ .path = self.main_path, .bytes = self.main orelse "" });
     }
-
 };
 
 fn executeStatement(buffer: *std.ArrayList(u8), editor: *SimpleLineEditor, context: *execution.ExecutionContext, evaluation: *usize) !void {
