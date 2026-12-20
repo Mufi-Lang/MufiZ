@@ -72,6 +72,48 @@ fn findPerfectHashMultipliers() void {
     _ = void;
 }
 
+pub const keywords = [_]struct { str: []const u8, tok: TokenType }{
+    .{ .str = "and", .tok = .TOKEN_AND },
+    .{ .str = "as", .tok = .TOKEN_AS },
+    .{ .str = "band", .tok = .TOKEN_BAND },
+    .{ .str = "bnot", .tok = .TOKEN_BNOT },
+    .{ .str = "bor", .tok = .TOKEN_BOR },
+    .{ .str = "break", .tok = .TOKEN_BREAK },
+    .{ .str = "bxor", .tok = .TOKEN_BXOR },
+    .{ .str = "case", .tok = .TOKEN_CASE },
+    .{ .str = "class", .tok = .TOKEN_CLASS },
+    .{ .str = "const", .tok = .TOKEN_CONST },
+    .{ .str = "continue", .tok = .TOKEN_CONTINUE },
+    .{ .str = "each", .tok = .TOKEN_EACH },
+    .{ .str = "else", .tok = .TOKEN_ELSE },
+    .{ .str = "end", .tok = .TOKEN_END },
+    .{ .str = "false", .tok = .TOKEN_FALSE },
+    .{ .str = "for", .tok = .TOKEN_FOR },
+    .{ .str = "foreach", .tok = .TOKEN_FOREACH },
+    .{ .str = "from", .tok = .TOKEN_FROM },
+    .{ .str = "fun", .tok = .TOKEN_FUN },
+    .{ .str = "if", .tok = .TOKEN_IF },
+    .{ .str = "import", .tok = .TOKEN_IMPORT },
+    .{ .str = "in", .tok = .TOKEN_IN },
+    .{ .str = "item", .tok = .TOKEN_ITEM },
+    .{ .str = "let", .tok = .TOKEN_LET },
+    .{ .str = "nil", .tok = .TOKEN_NIL },
+    .{ .str = "or", .tok = .TOKEN_OR },
+    .{ .str = "print", .tok = .TOKEN_PRINT },
+    .{ .str = "pub", .tok = .TOKEN_PUB },
+    .{ .str = "return", .tok = .TOKEN_RETURN },
+    .{ .str = "self", .tok = .TOKEN_SELF },
+    .{ .str = "shl", .tok = .TOKEN_SHL },
+    .{ .str = "shr", .tok = .TOKEN_SHR },
+    .{ .str = "super", .tok = .TOKEN_SUPER },
+    .{ .str = "switch", .tok = .TOKEN_SWITCH },
+    .{ .str = "true", .tok = .TOKEN_TRUE },
+    .{ .str = "var", .tok = .TOKEN_VAR },
+    .{ .str = "sym", .tok = .TOKEN_SYM },
+    .{ .str = "while", .tok = .TOKEN_WHILE },
+};
+
+
 // Build the perfect hash lookup table at compile time
 const PERFECT_HASH_TABLE = blk: {
     // Verify no collisions
@@ -79,48 +121,6 @@ const PERFECT_HASH_TABLE = blk: {
 
     // Initialize table with null entries
     var table: [PERFECT_HASH_SIZE]?PerfectHashEntry = @splat(null);
-
-    // Insert all keywords into their perfect hash positions
-    const keywords = [_]struct { str: []const u8, tok: TokenType }{
-        .{ .str = "and", .tok = .TOKEN_AND },
-        .{ .str = "as", .tok = .TOKEN_AS },
-        .{ .str = "band", .tok = .TOKEN_BAND },
-        .{ .str = "bnot", .tok = .TOKEN_BNOT },
-        .{ .str = "bor", .tok = .TOKEN_BOR },
-        .{ .str = "break", .tok = .TOKEN_BREAK },
-        .{ .str = "bxor", .tok = .TOKEN_BXOR },
-        .{ .str = "case", .tok = .TOKEN_CASE },
-        .{ .str = "class", .tok = .TOKEN_CLASS },
-        .{ .str = "const", .tok = .TOKEN_CONST },
-        .{ .str = "continue", .tok = .TOKEN_CONTINUE },
-        .{ .str = "each", .tok = .TOKEN_EACH },
-        .{ .str = "else", .tok = .TOKEN_ELSE },
-        .{ .str = "end", .tok = .TOKEN_END },
-        .{ .str = "false", .tok = .TOKEN_FALSE },
-        .{ .str = "for", .tok = .TOKEN_FOR },
-        .{ .str = "foreach", .tok = .TOKEN_FOREACH },
-        .{ .str = "from", .tok = .TOKEN_FROM },
-        .{ .str = "fun", .tok = .TOKEN_FUN },
-        .{ .str = "if", .tok = .TOKEN_IF },
-        .{ .str = "import", .tok = .TOKEN_IMPORT },
-        .{ .str = "in", .tok = .TOKEN_IN },
-        .{ .str = "item", .tok = .TOKEN_ITEM },
-        .{ .str = "let", .tok = .TOKEN_LET },
-        .{ .str = "nil", .tok = .TOKEN_NIL },
-        .{ .str = "or", .tok = .TOKEN_OR },
-        .{ .str = "print", .tok = .TOKEN_PRINT },
-        .{ .str = "pub", .tok = .TOKEN_PUB },
-        .{ .str = "return", .tok = .TOKEN_RETURN },
-        .{ .str = "self", .tok = .TOKEN_SELF },
-        .{ .str = "shl", .tok = .TOKEN_SHL },
-        .{ .str = "shr", .tok = .TOKEN_SHR },
-        .{ .str = "super", .tok = .TOKEN_SUPER },
-        .{ .str = "switch", .tok = .TOKEN_SWITCH },
-        .{ .str = "true", .tok = .TOKEN_TRUE },
-        .{ .str = "var", .tok = .TOKEN_VAR },
-        .{ .str = "sym", .tok = .TOKEN_SYM },
-        .{ .str = "while", .tok = .TOKEN_WHILE },
-    };
 
     for (keywords) |kw| {
         const hash = perfectHash(kw.str);

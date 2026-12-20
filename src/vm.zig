@@ -2426,6 +2426,19 @@ fn opGetIndex() InterpretResult {
                 }
                 push(Value.init_double(vec.get(@intCast(idx))));
             },
+            .OBJ_LINKED_LIST => {
+                const list: *ObjLinkedList = @ptrCast(@alignCast(target.as.obj));
+                if (!index.is_int()) {
+                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Linked list index must be an integer.", .{});
+                    return .INTERPRET_RUNTIME_ERROR;
+                }
+                const idx = index.as_int();
+                if (idx < 0 or idx >= list.count) {
+                    indexBoundsError(@intCast(list.count));
+                    return .INTERPRET_RUNTIME_ERROR;
+                }
+                push(list.get(@intCast(idx)));
+            },
             .OBJ_PAIR => {
                 const pair: *object_h.ObjPair = @ptrCast(@alignCast(target.as.obj));
                 if (!index.is_int()) {
@@ -2513,7 +2526,7 @@ fn opGetIndex() InterpretResult {
                 push(Value.init_double(element));
             },
             else => {
-                typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operand must be a string, range, array, pair, or matrix (got {any}).", .{target.as.obj.?.type});
+                typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operand must be a string, range, array, linked list, pair, or matrix (got {any}).", .{target.as.obj.?.type});
                 return .INTERPRET_RUNTIME_ERROR;
             },
         }

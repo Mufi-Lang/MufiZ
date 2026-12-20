@@ -195,3 +195,261 @@ pub fn find(a: Allocator, source: []const u8, offset: usize) !?Target {
     }
     return null;
 }
+
+pub const Import = struct {
+    path: []const u8,
+    file: bool,
+    mode: enum { all, alias, selected },
+};
+
+pub const Binding = struct {
+    name: []const u8,
+    kind: enum(u8) { function = 3, variable = 6, class = 7, module = 9, keyword = 14, constant = 21 },
+    imported: ?Import = null,
+    signature: ?[]const u8 = null,
+};
+
+pub const CompletionContext = struct {
+    range: Range,
+    prefix: []const u8,
+    qualifier: ?[]const u8,
+    selecting_from: ?Import,
+    bindings: []const Binding,
+};
+
+pub const keywords = scanner.keywords;
+
+fn declarationKind(token: Token) ?@FieldType(Binding, "kind") {
+    return switch (token.kind) {
+        .TOKEN_FUN => .function,
+        .TOKEN_VAR => .variable,
+        .TOKEN_CONST, .TOKEN_SYM => .constant,
+        .TOKEN_CLASS => .class,
+        else => null,
+    };
+}
+
+fn appendDeclarations(a: Allocator, bindings: *std.ArrayList(Binding), tokens: []const Token, index: usize, limit: usize) !void {
+    const kind = declarationKind(tokens[index]) orelse return;
+    var next = index + 1;
+    while (next < tokens.len and tokens[next].kind == .TOKEN_IDENTIFIER and tokens[next].start < limit) : (next += 2) {
+        try bindings.append(a, .{
+            .name = tokens[next].text,
+            .kind = kind,
+            .signature = if (kind == .function) try functionSignature(a, tokens[next..]) else null,
+        });
+        if (tokens[index].kind != .TOKEN_SYM or next + 1 >= tokens.len or tokens[next + 1].kind != .TOKEN_COMMA) break;
+    }
+}
+
+fn functionSignature(a: Allocator, tokens: []const Token) !?[]const u8 {
+    if (tokens.len < 3 or tokens[1].kind != .TOKEN_LEFT_PAREN) return null;
+    var end: usize = 2;
+    while (end < tokens.len and tokens[end].kind != .TOKEN_RIGHT_PAREN) : (end += 1) {
+        if (tokens[end].kind != .TOKEN_IDENTIFIER and tokens[end].kind != .TOKEN_COMMA) return null;
+    }
+    if (end == tokens.len) return null;
+    var label: std.Io.Writer.Allocating = .init(a);
+    try label.writer.print("{s}(", .{tokens[0].text});
+    for (tokens[2..end]) |token| {
+        try label.writer.writeAll(if (token.kind == .TOKEN_COMMA) ", " else token.text);
+    }
+    try label.writer.writeByte(')');
+    return label.written();
+}
+
+pub fn exports(a: Allocator, source: []const u8, public_only: bool) ![]const Binding {
+    const tokens = try tokenize(a, source);
+    var bindings: std.ArrayList(Binding) = .empty;
+    var depth: usize = 0;
+    for (tokens, 0..) |token, index| {
+        switch (token.kind) {
+            .TOKEN_LEFT_BRACE => depth += 1,
+            .TOKEN_RIGHT_BRACE => depth -|= 1,
+            else => {
+                if (depth != 0 or (public_only and (index == 0 or tokens[index - 1].kind != .TOKEN_PUB))) continue;
+                try appendDeclarations(a, &bindings, tokens, index, source.len);
+            },
+        }
+    }
+    return bindings.items;
+}
+
+fn appendImports(a: Allocator, bindings: *std.ArrayList(Binding), tokens: []const Token, index: usize) !void {
+    if (index + 1 >= tokens.len) return;
+    const target = tokens[index + 1];
+    if (target.kind != .TOKEN_IDENTIFIER and target.kind != .TOKEN_STRING) return;
+    var imported = Import{
+        .path = if (target.kind == .TOKEN_STRING) target.file() else target.text,
+        .file = target.kind == .TOKEN_STRING,
+        .mode = .all,
+    };
+    const next = index + 2;
+    if (tokens[index].kind == .TOKEN_IMPORT) {
+        if (index > 1 and tokens[index - 2].kind == .TOKEN_FROM) return;
+        if (next >= tokens.len) return;
+        if (tokens[next].kind == .TOKEN_AS and next + 1 < tokens.len and tokens[next + 1].kind == .TOKEN_IDENTIFIER) {
+            imported.mode = .alias;
+            try bindings.append(a, .{ .name = tokens[next + 1].text, .kind = .module, .imported = imported });
+        } else if (tokens[next].kind == .TOKEN_SEMICOLON) {
+            try bindings.append(a, .{ .name = if (imported.file) "" else imported.path, .kind = .module, .imported = imported });
+        }
+    } else if (next < tokens.len and tokens[next].kind == .TOKEN_IMPORT) {
+        imported.mode = .selected;
+        var name = next + 1;
+        while (name < tokens.len and tokens[name].kind == .TOKEN_IDENTIFIER) : (name += 2) {
+            try bindings.append(a, .{ .name = tokens[name].text, .kind = .variable, .imported = imported });
+            if (name + 1 >= tokens.len or tokens[name + 1].kind != .TOKEN_COMMA) break;
+        }
+    }
+}
+
+fn appendParameters(a: Allocator, bindings: *std.ArrayList(Binding), tokens: []const Token, brace: usize) !void {
+    if (brace == 0 or tokens[brace - 1].kind != .TOKEN_RIGHT_PAREN) return;
+    var open = brace - 1;
+    while (open > 0) {
+        open -= 1;
+        switch (tokens[open].kind) {
+            .TOKEN_LEFT_PAREN => break,
+            .TOKEN_IDENTIFIER, .TOKEN_COMMA => {},
+            else => return,
+        }
+    }
+    if (open < 2 or tokens[open].kind != .TOKEN_LEFT_PAREN or
+        tokens[open - 1].kind != .TOKEN_IDENTIFIER or tokens[open - 2].kind != .TOKEN_FUN) return;
+    for (tokens[open + 1 .. brace - 1]) |parameter| {
+        if (parameter.kind == .TOKEN_IDENTIFIER) try bindings.append(a, .{ .name = parameter.text, .kind = .variable });
+    }
+}
+
+fn literalAt(tokens: []const Token, source: []const u8, offset: usize) bool {
+    // Comments and unterminated literals occupy gaps between scanner tokens.
+    var previous_end: usize = 0;
+    for (tokens) |token| {
+        if (offset < token.start) break;
+        const end = token.start + token.text.len;
+        if (offset < end) return switch (token.kind) {
+            .TOKEN_STRING, .TOKEN_MULTILINE_STRING, .TOKEN_BACKTICK_STRING, .TOKEN_F_STRING, .TOKEN_INT, .TOKEN_DOUBLE, .TOKEN_IMAGINARY => true,
+            else => false,
+        };
+        previous_end = end;
+    }
+    var index = previous_end;
+    var depth: usize = 0;
+    while (index <= offset and index < source.len) : (index += 1) {
+        const tail = source[index..];
+        if (std.mem.startsWith(u8, tail, "/#")) {
+            depth += 1;
+            index += 1;
+        } else if (depth != 0 and std.mem.startsWith(u8, tail, "#/") and index < offset) {
+            depth -= 1;
+            index += 1;
+        } else if (depth == 0 and std.mem.startsWith(u8, tail, "//")) {
+            const newline = std.mem.indexOfScalarPos(u8, source, index, '\n') orelse return true;
+            if (newline >= offset) return true;
+            index = newline;
+        } else if (depth == 0 and (tail[0] == '"' or tail[0] == '`')) {
+            return true;
+        }
+    }
+    return depth != 0;
+}
+
+fn selectingFrom(tokens: []const Token) ?Import {
+    if (tokens.len == 0) return null;
+    var index = tokens.len - 1;
+    while (tokens[index].kind == .TOKEN_COMMA) {
+        if (index < 2 or tokens[index - 1].kind != .TOKEN_IDENTIFIER) return null;
+        index -= 2;
+    }
+    if (index < 2 or tokens[index].kind != .TOKEN_IMPORT or tokens[index - 2].kind != .TOKEN_FROM) return null;
+    const target = tokens[index - 1];
+    return switch (target.kind) {
+        .TOKEN_STRING => .{ .path = target.file(), .file = true, .mode = .alias },
+        .TOKEN_IDENTIFIER => .{ .path = target.text, .file = false, .mode = .alias },
+        else => null,
+    };
+}
+
+pub fn completionContext(a: Allocator, source: []const u8, offset: usize) !?CompletionContext {
+    const tokens = try tokenize(a, source);
+    if (literalAt(tokens, source, offset)) return null;
+    var start = offset;
+    while (start > 0 and scanner.is_alphanum(source[start - 1])) start -= 1;
+    var end = offset;
+    while (end < source.len and scanner.is_alphanum(source[end])) end += 1;
+
+    var qualifier: ?[]const u8 = null;
+    for (tokens, 0..) |token, index| {
+        if (token.start >= start) break;
+        if (token.kind != .TOKEN_DOT or std.mem.trim(u8, source[token.start + 1 .. start], " \t").len != 0) continue;
+        if (index == 0 or tokens[index - 1].kind != .TOKEN_IDENTIFIER or (index > 1 and tokens[index - 2].kind == .TOKEN_DOT)) return null;
+        qualifier = tokens[index - 1].text;
+    }
+
+    var bindings: std.ArrayList(Binding) = .empty;
+    var scopes: std.ArrayList(usize) = .empty;
+    var before_cursor: usize = 0;
+    for (tokens, 0..) |token, index| {
+        if (token.start >= start) break;
+        before_cursor = index + 1;
+        switch (token.kind) {
+            .TOKEN_LEFT_BRACE => {
+                try scopes.append(a, bindings.items.len);
+                try appendParameters(a, &bindings, tokens, index);
+            },
+            .TOKEN_RIGHT_BRACE => if (scopes.pop()) |len| bindings.shrinkRetainingCapacity(len),
+            .TOKEN_IMPORT, .TOKEN_FROM => try appendImports(a, &bindings, tokens, index),
+            else => try appendDeclarations(a, &bindings, tokens, index, start),
+        }
+    }
+    return .{
+        .range = .{ .start = positionAt(source, start), .end = positionAt(source, end) },
+        .prefix = source[start..offset],
+        .qualifier = qualifier,
+        .selecting_from = if (qualifier == null) selectingFrom(tokens[0..before_cursor]) else null,
+        .bindings = bindings.items,
+    };
+}
+
+pub const Call = struct { callee: usize, argument: usize };
+
+pub fn callAt(a: Allocator, source: []const u8, offset: usize) !?Call {
+    const tokens = try tokenize(a, source);
+    const Group = struct { close: scanner.TokenType, call: ?Call };
+    var groups: std.ArrayList(Group) = .empty;
+    for (tokens, 0..) |token, index| {
+        if (token.start >= offset) break;
+        switch (token.kind) {
+            .TOKEN_LEFT_PAREN, .TOKEN_LEFT_BRACE, .TOKEN_LEFT_SQPAREN => {
+                const call: ?Call = if (token.kind == .TOKEN_LEFT_PAREN and index > 0 and
+                    tokens[index - 1].kind == .TOKEN_IDENTIFIER and
+                    (index < 2 or tokens[index - 2].kind != .TOKEN_FUN))
+                    .{ .callee = tokens[index - 1].start, .argument = 0 }
+                else
+                    null;
+                try groups.append(a, .{ .close = switch (token.kind) {
+                    .TOKEN_LEFT_PAREN => .TOKEN_RIGHT_PAREN,
+                    .TOKEN_LEFT_BRACE => .TOKEN_RIGHT_BRACE,
+                    .TOKEN_LEFT_SQPAREN => .TOKEN_RIGHT_SQPAREN,
+                    else => unreachable,
+                }, .call = call });
+            },
+            .TOKEN_RIGHT_PAREN, .TOKEN_RIGHT_BRACE, .TOKEN_RIGHT_SQPAREN => {
+                if (groups.getLastOrNull()) |group| {
+                    if (group.close == token.kind) _ = groups.pop();
+                }
+            },
+            .TOKEN_COMMA => if (groups.items.len > 0) {
+                if (groups.items[groups.items.len - 1].call) |*call| call.argument += 1;
+            },
+            else => {},
+        }
+    }
+    var index = groups.items.len;
+    while (index > 0) {
+        index -= 1;
+        if (groups.items[index].call) |call| return call;
+    }
+    return null;
+}

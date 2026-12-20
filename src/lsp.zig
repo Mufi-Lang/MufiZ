@@ -39,6 +39,53 @@ const DocumentEdit = struct {
     edits: []const TextEdit,
 };
 
+const Hover = struct {
+    contents: struct { kind: []const u8 = "plaintext", value: []const u8 },
+    range: Range,
+};
+
+const SignatureHelp = struct {
+    signatures: []const Signature,
+    activeParameter: ?usize,
+
+    const Signature = struct {
+        label: []const u8,
+        documentation: []const u8,
+        parameters: []const Parameter,
+    };
+
+    const Parameter = struct { label: []const u8 };
+};
+
+const CompletionItem = struct {
+    label: []const u8,
+    kind: u8,
+    detail: []const u8,
+    documentation: []const u8 = "",
+    sortText: []const u8,
+    textEdit: TextEdit,
+};
+
+const CompletionList = struct {
+    arena: Allocator,
+    context: symbols.CompletionContext,
+    seen: std.StringHashMapUnmanaged(void) = .empty,
+    items: std.ArrayList(CompletionItem) = .empty,
+
+    fn add(self: *CompletionList, binding: symbols.Binding, detail: []const u8, documentation: []const u8, rank: []const u8) !void {
+        if (!std.mem.startsWith(u8, binding.name, self.context.prefix)) return;
+        if ((try self.seen.getOrPut(self.arena, binding.name)).found_existing) return;
+        try self.items.append(self.arena, .{
+            .label = binding.name,
+            .kind = @backingInt(binding.kind),
+            .detail = binding.signature orelse detail,
+            .documentation = documentation,
+            .sortText = try std.fmt.allocPrint(self.arena, "{s}{s}", .{ rank, binding.name }),
+            .textEdit = .{ .range = self.context.range, .newText = binding.name },
+        });
+    }
+};
+
 const StdlibCompletion = struct {
     name: []const u8,
     module: []const u8,
@@ -53,6 +100,7 @@ const Server = struct {
     documents: std.StringHashMap(Document),
     root: ?[]const u8 = null,
     shutdown: bool = false,
+    publish_diagnostics: bool = true,
     stdlib_initialized: bool = false,
 
     fn deinit(self: *Server) void {
@@ -202,6 +250,141 @@ const Server = struct {
         return std.Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(1_048_576)) catch null;
     }
 
+    const ImportedSource = struct { uri: []const u8, text: []const u8 };
+
+    fn readImport(self: *Server, a: Allocator, uri: []const u8, path: []const u8) !?ImportedSource {
+        const current = symbols.pathFromUri(a, uri) catch return null;
+        const base = std.fs.path.dirname(current) orelse return null;
+        for ([_][]const u8{ base, self.root orelse base }, 0..) |directory, index| {
+            if (index == 1 and eql(base, directory)) break;
+            const resolved = try std.fs.path.resolve(a, &.{ directory, path });
+            const target_uri = try symbols.uriFromPath(a, resolved);
+            const source = self.readSource(a, resolved, target_uri) orelse continue;
+            return .{ .uri = target_uri, .text = source };
+        }
+        return null;
+    }
+
+    fn complete(self: *Server, a: Allocator, uri: []const u8, position: Position) ![]const CompletionItem {
+        const doc = self.documents.get(uri) orelse return &.{};
+        const offset = symbols.offsetAt(doc.text, position) orelse return &.{};
+        const context = (try symbols.completionContext(a, doc.text, offset)) orelse return &.{};
+        var results: CompletionList = .{ .arena = a, .context = context };
+        var functions: ?[]const StdlibCompletion = null;
+        if (context.selecting_from) |imported| {
+            try self.completeImport(a, uri, .{ .name = "", .kind = .module }, imported, &functions, &results);
+            return results.items.items;
+        }
+        var index = context.bindings.len;
+        while (index > 0) {
+            index -= 1;
+            const binding = context.bindings[index];
+            if (context.qualifier) |qualifier| {
+                if (!eql(binding.name, qualifier)) continue;
+                const imported = binding.imported orelse break;
+                if (imported.mode == .selected) break;
+                try self.completeImport(a, uri, binding, imported, &functions, &results);
+                break;
+            }
+            if (binding.imported) |imported| {
+                if (binding.kind == .module and binding.name.len != 0) {
+                    try results.add(binding, imported.path, "", "0");
+                }
+                if (imported.mode != .alias) try self.completeImport(a, uri, binding, imported, &functions, &results);
+            } else {
+                try results.add(binding, @tagName(binding.kind), "", "0");
+            }
+        }
+        if (context.qualifier == null) {
+            for (functions orelse try self.stdlibCompletions(a)) |function| {
+                if (eql(function.module, "core")) try addStdlib(&results, function, "2");
+            }
+            for (symbols.keywords) |keyword| {
+                try results.add(.{ .name = keyword.str, .kind = .keyword }, "keyword", "", "3");
+            }
+        }
+        return results.items.items;
+    }
+
+    fn completeImport(
+        self: *Server,
+        a: Allocator,
+        uri: []const u8,
+        binding: symbols.Binding,
+        imported: symbols.Import,
+        functions: *?[]const StdlibCompletion,
+        results: *CompletionList,
+    ) !void {
+        if (imported.mode == .selected and !std.mem.startsWith(u8, binding.name, results.context.prefix)) return;
+        if (imported.file) {
+            const source = (try self.readImport(a, uri, imported.path)) orelse return;
+            for (try symbols.exports(a, source.text, imported.mode != .all)) |exported| {
+                if (imported.mode == .selected and !eql(exported.name, binding.name)) continue;
+                try results.add(exported, imported.path, "", "1");
+            }
+        } else {
+            if (functions.* == null) functions.* = try self.stdlibCompletions(a);
+            for (functions.*.?) |function| {
+                if (!eql(function.module, imported.path)) continue;
+                if (imported.mode == .selected and !eql(function.name, binding.name)) continue;
+                try addStdlib(results, function, "1");
+            }
+        }
+    }
+
+    fn addStdlib(results: *CompletionList, function: StdlibCompletion, rank: []const u8) !void {
+        try results.add(.{ .name = function.name, .kind = .function }, function.signature, function.description, rank);
+    }
+
+    fn symbolAt(self: *Server, a: Allocator, uri: []const u8, position: Position) !?CompletionItem {
+        const doc = self.documents.get(uri) orelse return null;
+        const offset = symbols.offsetAt(doc.text, position) orelse return null;
+        for (try self.complete(a, uri, position)) |item| {
+            const start = symbols.offsetAt(doc.text, item.textEdit.range.start) orelse continue;
+            const end = symbols.offsetAt(doc.text, item.textEdit.range.end) orelse continue;
+            if (offset < end and eql(doc.text[start..end], item.label)) return item;
+        }
+        return null;
+    }
+
+    fn hover(self: *Server, a: Allocator, uri: []const u8, position: Position) !?Hover {
+        const item = (try self.symbolAt(a, uri, position)) orelse return null;
+        if (item.kind == 14) return null;
+        const header = if (std.mem.startsWith(u8, item.detail, item.label) and
+            std.mem.indexOfScalar(u8, item.detail, '(') != null)
+            item.detail
+        else
+            try std.fmt.allocPrint(a, "{s} ({s})", .{ item.label, item.detail });
+        const value = if (item.documentation.len != 0)
+            try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ header, item.documentation })
+        else
+            header;
+        return .{ .contents = .{ .value = value }, .range = item.textEdit.range };
+    }
+
+    fn signatureHelp(self: *Server, a: Allocator, uri: []const u8, position: Position) !?SignatureHelp {
+        const doc = self.documents.get(uri) orelse return null;
+        const offset = symbols.offsetAt(doc.text, position) orelse return null;
+        const call = (try symbols.callAt(a, doc.text, offset)) orelse return null;
+        const item = (try self.symbolAt(a, uri, symbols.positionAt(doc.text, call.callee))) orelse return null;
+        if (item.kind != 3 or !std.mem.startsWith(u8, item.detail, item.label)) return null;
+        const start = item.label.len;
+        if (item.detail.len <= start or item.detail[start] != '(') return null;
+        const end = std.mem.indexOfScalarPos(u8, item.detail, start + 1, ')') orelse return null;
+        var parameters: std.ArrayList(SignatureHelp.Parameter) = .empty;
+        var parts = std.mem.splitScalar(u8, item.detail[start + 1 .. end], ',');
+        while (parts.next()) |part| {
+            const label = std.mem.trim(u8, part, " ");
+            if (label.len != 0) try parameters.append(a, .{ .label = label });
+        }
+        const signatures = try a.alloc(SignatureHelp.Signature, 1);
+        signatures[0] = .{ .label = item.detail, .documentation = item.documentation, .parameters = parameters.items };
+        return .{
+            .signatures = signatures,
+            .activeParameter = if (call.argument < parameters.items.len) call.argument else null,
+        };
+    }
+
     const Location = struct { uri: []const u8, range: Range };
 
     fn definition(self: *Server, a: Allocator, uri: []const u8, position: Position) !?Location {
@@ -211,19 +394,12 @@ const Server = struct {
         switch (target) {
             .local => |range| return .{ .uri = uri, .range = range },
             .imported => |import| {
-                const current = symbols.pathFromUri(a, uri) catch return null;
-                const base = std.fs.path.dirname(current) orelse return null;
-                for ([_][]const u8{ base, self.root orelse base }) |directory| {
-                    const path = try std.fs.path.resolve(a, &.{ directory, import.path });
-                    const target_uri = try symbols.uriFromPath(a, path);
-                    const source = self.readSource(a, path, target_uri) orelse continue;
-                    const range = if (import.name) |name|
-                        (try symbols.declaration(a, source, name, import.public_only)) orelse return null
-                    else
-                        Range{ .start = .{}, .end = .{} };
-                    return .{ .uri = target_uri, .range = range };
-                }
-                return null;
+                const source = (try self.readImport(a, uri, import.path)) orelse return null;
+                const range = if (import.name) |name|
+                    (try symbols.declaration(a, source.text, name, import.public_only)) orelse return null
+                else
+                    Range{ .start = .{}, .end = .{} };
+                return .{ .uri = source.uri, .range = range };
             },
         }
     }
@@ -241,6 +417,8 @@ const Server = struct {
             return true;
         }
         if (eql(method, "initialize")) {
+            const diagnostics = field(field(params, "initializationOptions"), "publishDiagnostics");
+            self.publish_diagnostics = diagnostics != .bool or diagnostics.bool;
             if (self.root) |root| self.allocator.free(root);
             self.root = if (string(field(params, "rootUri"))) |uri| symbols.pathFromUri(self.allocator, uri) catch null else null;
             try self.reply(id, .{
@@ -248,6 +426,12 @@ const Server = struct {
                     .positionEncoding = "utf-16",
                     .textDocumentSync = .{ .openClose = true, .change = 1 },
                     .definitionProvider = true,
+                    .hoverProvider = true,
+                    .signatureHelpProvider = .{
+                        .triggerCharacters = &[_][]const u8{ "(", "," },
+                        .retriggerCharacters = &[_][]const u8{")"},
+                    },
+                    .completionProvider = .{ .triggerCharacters = &[_][]const u8{"."} },
                     .documentFormattingProvider = true,
                     .codeActionProvider = .{ .codeActionKinds = &[_][]const u8{"quickfix"} },
                 },
@@ -275,7 +459,7 @@ const Server = struct {
                 const value = field(document, "version");
                 const version = if (value == .integer) value.integer else null;
                 try self.replace(key, contents, version);
-                try self.diagnose(a, key, self.documents.get(key).?);
+                if (self.publish_diagnostics) try self.diagnose(a, key, self.documents.get(key).?);
             }
         } else if (eql(method, "textDocument/didClose")) {
             if (uri) |key| {
@@ -283,10 +467,29 @@ const Server = struct {
                     self.allocator.free(entry.key);
                     self.allocator.free(entry.value.text);
                 }
-                try self.publish(key, null, &.{});
+                if (self.publish_diagnostics) try self.publish(key, null, &.{});
             }
         } else if (eql(method, "mufiz/stdlib")) {
             try self.reply(id, try self.stdlibCompletions(a));
+        } else if (eql(method, "textDocument/completion")) {
+            const position = parsePosition(field(params, "position"));
+            const items = if (uri != null and position != null)
+                try self.complete(a, uri.?, position.?)
+            else
+                &.{};
+            try self.reply(id, items);
+        } else if (eql(method, "textDocument/hover")) {
+            const position = parsePosition(field(params, "position"));
+            try self.reply(id, if (uri != null and position != null)
+                try self.hover(a, uri.?, position.?)
+            else
+                null);
+        } else if (eql(method, "textDocument/signatureHelp")) {
+            const position = parsePosition(field(params, "position"));
+            try self.reply(id, if (uri != null and position != null)
+                try self.signatureHelp(a, uri.?, position.?)
+            else
+                null);
         } else if (eql(method, "textDocument/formatting")) {
             const edits = if (uri) |key| self.formatDocument(a, key) catch |err| {
                 try self.fail(id, -32603, @errorName(err));

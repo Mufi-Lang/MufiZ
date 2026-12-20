@@ -1,4 +1,4 @@
-from collections import fvec, push;
+from collections import fvec, push, linked_list;
 
 // Test Suite: Foreach Loops
 // Tests foreach functionality with various collection types
@@ -221,15 +221,52 @@ foreach (n in complex_vec) {
     }
 }
 
-// Note: Foreach with linked lists appears to have issues in current implementation
-// Test 16: Foreach with linked lists (commented out due to known issues)
-print("\n[Test 16] Foreach with linked lists");
-print("Note: Foreach with linked lists has known issues");
-print("Manual iteration is recommended for linked lists");
+fun test_linked_list_foreach() {
+    print("\n[Test 16] Foreach with linked lists");
+    var list = linked_list();
+    var visits = 0;
+    foreach (value in list) {
+        visits = visits + 1;
+    }
+    assert(visits, 0);
 
-// Note about pairs iteration
-print("\n[Test 17] Note about pairs iteration");
-print("Foreach over pairs(hash_table) has issues with linked lists");
-print("Use manual while loops for iterating over pairs");
+    list.push(1);
+    list.push(nil);
+    list.push("last");
+    foreach (value in list) {
+        assert(value, list.nth(visits));
+        visits = visits + 1;
+    }
+    assert(visits, 3);
+
+    var seen = 0;
+    foreach (outer_value in list) {
+        foreach (inner_value in list) {
+            if (inner_value == nil) continue;
+            if (inner_value == "last") break;
+            assert(inner_value, 1);
+            seen = seen + 1;
+        }
+    }
+    assert(seen, 3);
+
+    print("\n[Test 17] Linked list changes during foreach");
+    var changing = linked_list();
+    changing.push(1);
+    changing.push(2);
+    changing.push(3);
+    changing.push(4);
+    changing.push(5);
+    changing.push(6);
+    var total = 0;
+    foreach (value in changing) {
+        total = total + value;
+        if (value == 1) changing.push(7);
+        if (value == 2) assert(changing.pop_front(), 1);
+    }
+    assert(total, 25);
+}
+
+test_linked_list_foreach();
 
 print("\n=== ALL FOREACH TESTS COMPLETED ===");

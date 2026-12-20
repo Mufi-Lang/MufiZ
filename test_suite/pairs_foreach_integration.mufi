@@ -53,17 +53,17 @@ fun test3_hash_to_pairs() {
     print("Inventory pairs: ");
     print(inv_pairs);
 
-    // Manual iteration since foreach has issues with linked lists
     print("Inventory details:");
-    var i = 0;
-    while (i < inv_pairs.len()) {
+    var inventory_total = 0;
+    foreach (entry in inv_pairs) {
         print("  ");
-        print(inv_pairs.nth(i)[0]);
+        print(entry[0]);
         print(": ");
-        print(inv_pairs.nth(i)[1]);
+        print(entry[1]);
         print(" units");
-        i = i + 1;
+        inventory_total = inventory_total + entry[1];
     }
+    assert(inventory_total, 120);
 }
 
 fun test4_filtering_pairs() {

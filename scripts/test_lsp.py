@@ -1,4 +1,4 @@
-"""Exercise the native MufiZ language server over stdio."""
+"""Exercise the native or WASI MufiZ language server over stdio."""
 
 import json
 from pathlib import Path
@@ -17,8 +17,11 @@ class LanguageServerTest(unittest.TestCase):
                 'pub fun twice(x) { return x * 2; }\nfun private() {}\n',
                 encoding="utf-8",
             )
+            command = [BINARY]
+            if BINARY.endswith(".wasm"):
+                command = ["wasmtime", "run", "--dir", str(root), BINARY]
             process = subprocess.Popen(
-                [BINARY, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+                [*command, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
             )
             timeout = Timer(15, process.kill)
             timeout.start()
@@ -74,11 +77,39 @@ class LanguageServerTest(unittest.TestCase):
             self.assertEqual(reply["id"], "definition")
             return reply["result"]
 
+        def completion(line, character):
+            send("textDocument/completion", {
+                "textDocument": document,
+                "position": {"line": line, "character": character},
+            }, id="completion")
+            reply = receive()
+            self.assertEqual(reply["id"], "completion")
+            items = reply["result"]
+            self.assertEqual(len(items), len({item["label"] for item in items}))
+            return {item["label"]: item for item in items}
+
+        def inspect(method, line, character):
+            send(f"textDocument/{method}", {
+                "textDocument": document,
+                "position": {"line": line, "character": character},
+            }, id=method)
+            reply = receive()
+            self.assertEqual(reply["id"], method)
+            return reply["result"]
+
         send("initialize", {"rootUri": root.as_uri()}, id=1)
         capabilities = receive()["result"]["capabilities"]
         self.assertTrue(capabilities["definitionProvider"])
+        self.assertTrue(capabilities["hoverProvider"])
+        self.assertIn("(", capabilities["signatureHelpProvider"]["triggerCharacters"])
+        self.assertIn(".", capabilities["completionProvider"]["triggerCharacters"])
         self.assertTrue(capabilities["documentFormattingProvider"])
         send("initialized", {})
+        # Studio sends project files as open buffers to its WASI server.
+        if BINARY.endswith(".wasm"):
+            path = root / "helper.mufi"
+            open_document(path, path.read_text(encoding="utf-8"))
+            self.assertEqual(diagnostics(1), [])
         source = (
             'import "helper.mufi" as helper;\n'
             'from "helper.mufi" import twice;\n'
@@ -102,8 +133,33 @@ class LanguageServerTest(unittest.TestCase):
             self.assertEqual(result["range"]["start"], {"line": 0, "character": 8})
         self.assertIsNone(definition(4, 14))
 
-        open_document(root / "helper.mufi", "\n\npub fun twice(x) { return x; }")
-        self.assertEqual(diagnostics(1), [])
+        members = completion(2, 25)
+        self.assertEqual(set(members), {"twice"})
+        self.assertEqual(members["twice"]["textEdit"], {
+            "range": {"start": {"line": 2, "character": 25},
+                      "end": {"line": 2, "character": 30}},
+            "newText": "twice",
+        })
+        self.assertEqual(completion(3, 8)["twice"]["detail"], "twice(x)")
+        self.assertEqual(set(completion(1, 27)), {"twice"})
+        self.assertEqual(inspect("hover", 2, 27)["contents"]["value"], "twice(x)")
+        hints = inspect("signatureHelp", 2, 31)
+        self.assertEqual(hints["signatures"][0]["label"], "twice(x)")
+        self.assertEqual(hints["activeParameter"], 0)
+        self.assertIsNone(inspect("signatureHelp", 2, 33))
+        self.assertIsNone(inspect("hover", 4, 17))
+
+        helper = {"uri": (root / "helper.mufi").as_uri()}
+        updated_helper = "\n\npub fun twice(x) { return x; }"
+        if BINARY.endswith(".wasm"):
+            send("textDocument/didChange", {
+                "textDocument": {**helper, "version": 2},
+                "contentChanges": [{"text": updated_helper}],
+            })
+            self.assertEqual(diagnostics(2), [])
+        else:
+            open_document(root / "helper.mufi", updated_helper)
+            self.assertEqual(diagnostics(1), [])
         self.assertEqual(definition(3, 7)["range"]["start"]["line"], 2)
 
         send("textDocument/didChange", {
@@ -154,6 +210,43 @@ class LanguageServerTest(unittest.TestCase):
                 }])
             else:
                 self.assertEqual(reply["result"], [])
+        send("textDocument/didChange", {
+            "textDocument": {**helper, "version": 3},
+            "contentChanges": [{"text": "pub fun triple(x, y) { return x * y; }"}],
+        })
+        self.assertEqual(diagnostics(3), [])
+        send("textDocument/didChange", {
+            "textDocument": {**document, "version": 6},
+            "contentChanges": [{"text": (
+                'import "helper.mufi" as helper;\n'
+                'import math as maths;\n'
+                'fun outer(parameter) {\n'
+                '    var local = 1;\n'
+                '    { var hidden = 0; }\n'
+                '    print ;\n'
+                '    print helper.triple([1, 2], 3);\n'
+                '    print maths.si;\n'
+                '    // helper.\n'
+                '    print "helper.";\n'
+                '}\n'
+                'print ;'
+            )}],
+        })
+        diagnostics(6)
+        visible = completion(5, 10)
+        self.assertTrue({"parameter", "local", "helper", "return"} <= visible.keys())
+        self.assertNotIn("hidden", visible)
+        self.assertEqual(set(completion(6, 19)), {"triple"})
+        hints = inspect("signatureHelp", 6, 31)
+        self.assertEqual(hints["activeParameter"], 1)
+        self.assertEqual(hints["signatures"][0]["parameters"], [{"label": "x"}, {"label": "y"}])
+        self.assertEqual(inspect("signatureHelp", 6, 28)["activeParameter"], 0)
+        sin = completion(7, 18)["sin"]
+        self.assertTrue(sin["detail"].startswith("sin("))
+        self.assertTrue(sin["documentation"])
+        self.assertEqual(completion(8, 14), {})
+        self.assertEqual(completion(9, 18), {})
+        self.assertNotIn("local", completion(11, 6))
         send("textDocument/didClose", {"textDocument": document})
         self.assertEqual(diagnostics(), [])
         send("shutdown", id=2)

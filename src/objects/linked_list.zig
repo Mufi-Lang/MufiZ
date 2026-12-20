@@ -22,9 +22,11 @@ pub const LinkedList = struct {
     head: ?*Node,
     tail: ?*Node,
     count: i32,
-    pos: usize, // Iterator position
+    // Cache a node's position so consecutive indexed reads follow the links.
+    cached_node: ?Cursor = null,
 
     const Self = *@This();
+    const Cursor = struct { node: *Node, index: i32 };
 
     /// Creates a new empty linked list
     pub fn init() Self {
@@ -32,7 +34,7 @@ pub const LinkedList = struct {
         list.head = null;
         list.tail = null;
         list.count = 0;
-        list.pos = 0;
+        list.cached_node = null;
         return list;
     }
 
@@ -79,6 +81,7 @@ pub const LinkedList = struct {
         node.data = value;
         node.prev = null;
         node.next = self.head;
+        self.cached_node = null;
 
         if (self.head) |head| {
             head.prev = node;
@@ -125,6 +128,7 @@ pub const LinkedList = struct {
         const node = self.head orelse return Value.init_nil();
         const data: Value = node.data;
 
+        self.cached_node = null;
         self.head = node.next;
         if (self.head) |head| {
             head.prev = null;
@@ -144,6 +148,7 @@ pub const LinkedList = struct {
         const node = self.tail orelse return Value.init_nil();
         const data: Value = node.data;
 
+        self.cached_node = null;
         self.tail = node.prev;
         if (self.tail) |tail| {
             tail.next = null;
@@ -158,32 +163,35 @@ pub const LinkedList = struct {
         return data;
     }
 
+    fn nodeAt(self: Self, index: i32) ?*Node {
+        if (index < 0 or index >= self.count) return null;
+
+        const last = self.count - 1;
+        var cursor: Cursor = if (index <= last - index)
+            .{ .node = self.head.?, .index = 0 }
+        else
+            .{ .node = self.tail.?, .index = last };
+        if (self.cached_node) |cached| {
+            if (@abs(index - cached.index) < @abs(index - cursor.index)) {
+                cursor = cached;
+            }
+        }
+        while (cursor.index < index) : (cursor.index += 1) cursor.node = cursor.node.next.?;
+        while (cursor.index > index) : (cursor.index -= 1) cursor.node = cursor.node.prev.?;
+        self.cached_node = cursor;
+        return cursor.node;
+    }
+
     /// Gets the value at the specified index
     pub fn get(self: Self, index: i32) Value {
-        if (index < 0 or index >= self.count) {
-            return Value.init_nil();
-        }
-
-        var current = self.head;
-        var i: i32 = 0;
-        while (i < index) : (i += 1) {
-            current = current.?.next;
-        }
-        return current.?.data;
+        const node = self.nodeAt(index) orelse return Value.init_nil();
+        return node.data;
     }
 
     /// Sets the value at the specified index
     pub fn set(self: Self, index: i32, value: Value) void {
-        if (index < 0 or index >= self.count) {
-            return;
-        }
-
-        var current = self.head;
-        var i: i32 = 0;
-        while (i < index) : (i += 1) {
-            current = current.?.next;
-        }
-        current.?.data = value;
+        const node = self.nodeAt(index) orelse return;
+        node.data = value;
     }
 
     /// Inserts a value at the specified index
@@ -220,6 +228,7 @@ pub const LinkedList = struct {
         if (current.?.next) |next| {
             next.prev = node;
         }
+        self.cached_node = null;
         current.?.next = node;
 
         self.count += 1;
@@ -246,6 +255,7 @@ pub const LinkedList = struct {
         }
 
         const node = current.?;
+        self.cached_node = null;
         const data = node.data;
 
         if (node.prev) |prev| {
@@ -264,6 +274,7 @@ pub const LinkedList = struct {
 
     /// Clears all elements from the list
     pub fn clear(self: Self) void {
+        self.cached_node = null;
         var current: ?*Node = self.head;
         while (current) |node| {
             const next: ?*Node = node.next;
@@ -275,7 +286,6 @@ pub const LinkedList = struct {
         self.head = null;
         self.tail = null;
         self.count = 0;
-        self.pos = 0;
     }
 
     /// Creates a copy of the list
@@ -324,6 +334,7 @@ pub const LinkedList = struct {
             current = temp;
         }
 
+        self.cached_node = null;
         // Swap head and tail
         const temp = self.head;
         self.head = self.tail;
@@ -336,20 +347,19 @@ pub const LinkedList = struct {
             return;
         }
 
+        self.cached_node = null;
         // Create temporary list structures for splitting
         var left = LinkedList{
             .obj = self.obj,
             .head = null,
             .tail = null,
             .count = 0,
-            .pos = 0,
         };
         var right = LinkedList{
             .obj = self.obj,
             .head = null,
             .tail = null,
             .count = 0,
-            .pos = 0,
         };
 
         // Split the list into two halves
@@ -473,6 +483,7 @@ pub const LinkedList = struct {
                 // Add to spliced list
                 spliced.push(node.data);
 
+                self.cached_node = null;
                 // Remove from original list
                 if (node.prev) |prev| {
                     prev.next = node.next;
