@@ -51,8 +51,6 @@ jobs:
       - name: Install fpm
         run: |
           gem install fpm
-          gem install package_cloud
-
       - name: Validate test suite setup
         run: |
           echo "🔍 Validating test suite configuration..."
@@ -144,7 +142,3 @@ jobs:
             pkg/ARTIFACTS.md
             mufiz_keywords.json
             mufiz_stdlib.json
-
-      - name: Upload deb and rpm to packagecloud
-        if: github.event_name == 'push'
-        run: ./upload.sh -u ${{ steps.get_version.outputs.VERSION }}
