@@ -1,6 +1,6 @@
 # MufiZ Standard Library
 
-Use `mufiz --docs` for signatures and examples. Scripts can call core
+The standard-library reference lists signatures and examples. Scripts can call core
 functions such as `print`, `assert`, and `str` directly. Other functions are
 available through their module exports.
 

@@ -187,7 +187,7 @@ fn registerCoreExports() !void {
 pub fn initializeStdlib() !void {
     try registerCoreExports();
 
-    // Register module metadata for CLI docs and library clients.
+    // Register module metadata for tools and library clients.
     try MathModule.register();
     try IoModule.register();
     try TypesModule.register();

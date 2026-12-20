@@ -66,7 +66,7 @@ print("Element-wise multiply {n}x{n} complete");
         try:
             start = time.time()
             result = subprocess.run(
-                [self.mufiz_bin, "-r", temp_file],
+                [self.mufiz_bin, temp_file],
                 capture_output=True,
                 timeout=30,
                 text=True

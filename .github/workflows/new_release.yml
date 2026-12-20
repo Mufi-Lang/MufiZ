@@ -8,10 +8,6 @@ on:
     branches:
       - main
 
-env:
-  codename: "Echo"
-  version: "0.10.0"
-
 jobs:
   build-ubuntu:
     name: Build Main Artifacts (Ubuntu)
@@ -97,17 +93,17 @@ jobs:
         run: zig build -Dmulti=true -Doptimize=ReleaseFast
 
       - name: Build WASM
-        run: zig build wasm
+        run: zig build wasm -Doptimize=ReleaseSafe
+
+      - name: Verify release version
+        id: get_version
+        run: |
+          VERSION=$(python3 scripts/release_version.py)
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+          echo "Version: $VERSION"
 
       - name: Run Package Man
         run: python3 pkgman.py
-
-      - name: Get version
-        id: get_version
-        run: |
-          VERSION=$(python3 -c "import re; data = open('build.zig.zon').read(); match = re.search(r'\.version\s*=\s*\"([\d.]+)\"', data); print(match.group(1) if match else 'unknown')")
-          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-          echo "Version: $VERSION"
 
       - name: Prepare release artifacts
         run: |
@@ -115,14 +111,15 @@ jobs:
           ./scripts/prepare_release_artifacts.sh ${{ steps.get_version.outputs.VERSION }}
 
       - name: Create release (only if tests passed)
+        if: github.event_name == 'push'
         id: create_release
         uses: softprops/action-gh-release@v1
         with:
           token: ${{secrets.SECRET}}
-          tag_name: v${{env.version}}
-          name: v${{env.version}} ${{env.codename}} Release
+          tag_name: v${{ steps.get_version.outputs.VERSION }}
+          name: v${{ steps.get_version.outputs.VERSION }} Release
           body: |
-            🚀 **MufiZ ${{env.version}} "${{env.codename}}" Release**
+            🚀 **MufiZ ${{ steps.get_version.outputs.VERSION }} Release**
 
             ✅ All test suite tests passed
             🔧 Built with Zig 0.17.1
@@ -132,12 +129,15 @@ jobs:
 
             - **Multi-platform Packages**: `.zip`, `.deb`, `.rpm`
             - **Metadata**: `mufiz_keywords.json`, `mufiz_stdlib.json`
-            - **WebAssembly** (`mufiz-wasm-*.zip`): Platform-independent WASM binary
+            - **WebAssembly** (`mufiz-wasm-*.zip`): WASI CLI and Studio REPL
 
           generate_release_notes: true
           draft: true
           prerelease: false
           files: |
+            pkg/artifacts/wasm/mufiz.wasm
+            pkg/artifacts/wasm/repl.wasm
+            pkg/artifacts/wasm/wasm-manifest.json
             pkg/*.zip
             pkg/*.deb
             pkg/*.rpm
@@ -146,4 +146,5 @@ jobs:
             mufiz_stdlib.json
 
       - name: Upload deb and rpm to packagecloud
-        run: ./upload.sh -u ${{env.version}}
+        if: github.event_name == 'push'
+        run: ./upload.sh -u ${{ steps.get_version.outputs.VERSION }}

@@ -62,14 +62,31 @@ pub fn build(b: *std.Build) !void {
     setupRunStep(b, exe);
     setupTests(b, target, optimize, features, debug);
 
-    const wasm = createExecutable(b, b.resolveTargetQuery(.{
+    const wasi_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,
         .os_tag = .wasi,
-    }), optimize, features, debug);
+    });
+    const wasm = createExecutable(b, wasi_target, optimize, features, debug);
     const install_wasm = b.addInstallArtifact(wasm, .{
         .dest_dir = .{ .override = .{ .custom = "wasm" } },
     });
-    b.step("wasm", "Build the WebAssembly WASI interpreter").dependOn(&install_wasm.step);
+    const repl = b.addExecutable(.{
+        .name = "repl",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wasm_repl.zig"),
+            .target = wasi_target,
+            .optimize = optimize,
+        }),
+    });
+    configureModule(repl.root_module, features, debug);
+    repl.entry = .disabled;
+    repl.rdynamic = true;
+    const install_repl = b.addInstallArtifact(repl, .{
+        .dest_dir = .{ .override = .{ .custom = "wasm" } },
+    });
+    const wasm_step = b.step("wasm", "Build the WASI interpreter and REPL");
+    wasm_step.dependOn(&install_wasm.step);
+    wasm_step.dependOn(&install_repl.step);
 
     if (multi) {
         for (release_targets) |query| {

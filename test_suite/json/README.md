@@ -93,10 +93,10 @@ The tests verify the following JSON functions available in MufiZ:
 ### Individual Test Execution
 ```bash
 # Run basic JSON tests
-./zig-out/bin/mufiz -r test_suite/json/json_basic_test.mufi
+./zig-out/bin/mufiz test_suite/json/json_basic_test.mufi
 
 # Run simple JSON tests
-./zig-out/bin/mufiz -r test_suite/json/json_simple_test.mufi
+./zig-out/bin/mufiz test_suite/json/json_simple_test.mufi
 ```
 
 ### Full Test Suite

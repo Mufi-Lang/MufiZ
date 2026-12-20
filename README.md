@@ -1,8 +1,8 @@
 # MufiZ
 
-> This project uses the Zig `v0.15.2`
+> This project uses the Zig `v0.17.1`
 
-🌐 [mufi-lang.mokareads.org](https://mufi-lang.mokareads.org)
+🌐 [mufi-lang.org](https://mufi-lang.org)
 
 This project aims to integrate the Mufi-Lang compiler with the Zig language by using the
 Zig Build system. We hope to integrate more features with this language and see how nicely
@@ -15,6 +15,17 @@ MufiZ is structured as both a **library** and an **executable**:
 
 - **Library (`libmufiz`)**: Core compiler and interpreter functionality that can be imported by other Zig projects
 - **Executable (`mufiz`)**: Command-line interface for running MufiZ scripts and the REPL
+
+### Language server
+
+Run `mufiz lsp` to start the native language server over stdio. It publishes
+compiler diagnostics for open buffers without running scripts. Go to definition
+supports top-level declarations, relative file imports using `as` or
+`from ... import`, and import paths. Open buffers take precedence over files
+on disk when resolving definitions.
+
+Build with `zig build` and run the protocol smoke test with
+`python3 scripts/test_lsp.py`.
 
 ### Using MufiZ as a Library
 
@@ -91,7 +102,7 @@ The WebAssembly suite requires Wasmtime on your PATH.
 ```sh
 zig build wasm
 python3 test_suite.py --wasm
-wasmtime run --dir . zig-out/wasm/mufiz.wasm -r test_suite/test_simple.mufi
+wasmtime run --dir . zig-out/wasm/mufiz.wasm test_suite/test_simple.mufi
 ```
 
 Script output goes to stdout. Use `--output-file log.txt` to write it to a fresh
@@ -100,8 +111,8 @@ file instead. Compiler and runtime diagnostics go to stderr. Builds with
 destination as script output.
 
 ```sh
-./zig-out/bin/mufiz --output-file log.txt -r test_suite/test_simple.mufi
-wasmtime run --dir . zig-out/wasm/mufiz.wasm --output-file log.txt -r test_suite/test_simple.mufi
+./zig-out/bin/mufiz --output-file log.txt test_suite/test_simple.mufi
+wasmtime run --dir . zig-out/wasm/mufiz.wasm --output-file log.txt test_suite/test_simple.mufi
 ```
 
 On Zig 0.17, `zig build run` accepts one `-Dargs` option per interpreter
@@ -110,7 +121,7 @@ directory available to the interpreter.
 
 ```sh
 zig build run -Dtarget=wasm32-wasi \
-  -Dargs=-r -Dargs=test_suite/frame_stack_growth_test.mufi \
+  -Dargs=test_suite/frame_stack_growth_test.mufi \
   -Dargs=--output-file -Dargs=log.txt
 ```
 
@@ -129,8 +140,8 @@ Use `--diagnostics=json` with `-r` to get the same structured result on
 native MufiZ and WASI:
 
 ```sh
-mufiz --diagnostics=json -r main.mufi
-wasmtime run --dir . zig-out/wasm/mufiz.wasm --diagnostics=json -r main.mufi
+mufiz --diagnostics=json main.mufi
+wasmtime run --dir . zig-out/wasm/mufiz.wasm --diagnostics=json main.mufi
 ```
 
 The JSON result is written to stderr. Script output stays on stdout or in
@@ -165,7 +176,7 @@ On macOS and Linux, separate runs report the median per-process peak RSS in MiB.
 Run an individual workload directly:
 
 ```sh
-./zig-out/bin/mufiz -r benchmark/workloads/deep_recursion.mufi
+./zig-out/bin/mufiz benchmark/workloads/deep_recursion.mufi
 ```
 
 Regular builds enable constant folding during bytecode emission. Use
@@ -237,19 +248,16 @@ or `remove` on an indexed collection raises `IndexOutOfBounds`.
 ## Usage:
 
 ```shell
-$ mufiz --help
-    -h, --help
-            Displays this help and exit.
-
-    -v, --version
-            Prints the version and codename.
-
-    -r, --run <str>
-            Runs a Mufi Script
-
-        --repl
-            Runs Mufi Repl system
+mufiz main.mufi
+mufiz main.mufi --output-file log.txt
+mufiz fmt main.mufi
+mufiz fmt src
+mufiz repl
+mufiz --help
 ```
+
+Pass a directory to `mufiz fmt` to format regular `.mufi` files recursively.
+Use `mufiz fmt .` for the current directory. The directory walk skips symbolic links.
 
 Use `import "other.mufi";` in the entry script to load another Mufi file.
 
@@ -335,15 +343,8 @@ For detailed information about the package manager and ZON format migration, see
 | 0.8.0   | [Ruby](https://github.com/Mustafif/MufiZ/releases/tag/v0.8.0)            | Released    |
 | 0.9.0   | [Kova](https://github.com/Mustafif/MufiZ/releases/tag/v0.9.0) | Released |
 | 0.10.0  | [Echo](https://github.com/Mustafif/MufiZ/releases/tag/v0.10.0) | Released |
-| 0.11.0 | [Dusk](https://github.com/Mustafif/MufiZ/releases/tag/v0.11.0) | Latest |
-### Release Artifacts
-
-Each release includes:
-- **macOS Packages**: `.zip` archives for macOS ARM systems
-  - 🍎 Optimized for Apple Silicon (M1/M2/M3/M4)
-  - ⚠️ Intel Mac/Linux/Windows users: Build from source with `zig build`
-- **WebAssembly** (`mufiz-wasm-*.zip`): Platform-independent WASM binary
-- **Documentation**: `ARTIFACTS.md` with checksums and installation instructions
+| 0.11.0 | [Dusk](https://github.com/Mustafif/MufiZ/releases/tag/v0.11.0) | Released |
+| 0.12.0 | [Rose](https://github.com/Mustafif/MufiZ/releases/tag/v0.12.0) | Latest |
 
 ---
 
@@ -432,8 +433,3 @@ let shifted = 4 shl 2           // 16 (4 << 2)
 ```
 
 For comprehensive documentation, see [Mathematical Operations Guide](./docs/math_guide.md)
-
-## Related Repositories
-
-- [homebrew-mufi](https://github.com/Mustafif/homebrew-mufi): The official Homebrew Tap for MufiZ.
-- [mufi-bucket](https://github.com/Mustafif/mufi-bucket): The official Scoop bucket for MufiZ.

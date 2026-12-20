@@ -92,17 +92,17 @@ jobs:
         run: zig build -Dmulti=true -Doptimize=ReleaseFast
 
       - name: Build WASM
-        run: zig build wasm
+        run: zig build wasm -Doptimize=ReleaseSafe
+
+      - name: Verify release version
+        id: get_version
+        run: |
+          VERSION=$(python3 scripts/release_version.py)
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+          echo "Version: $VERSION"
 
       - name: Run Package Man
         run: python3 pkgman.py
-
-      - name: Get version
-        id: get_version
-        run: |
-          VERSION=$(python3 -c "import re; data = open('build.zig.zon').read(); match = re.search(r'\.version\s*=\s*\"([\d.]+)\"', data); print(match.group(1) if match else 'unknown')")
-          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-          echo "Version: $VERSION"
 
       - name: Prepare release artifacts
         run: |
@@ -110,6 +110,7 @@ jobs:
           ./scripts/prepare_release_artifacts.sh ${{ steps.get_version.outputs.VERSION }}
 
       - name: Delete previous experimental releases
+        if: github.event_name == 'push'
         run: |
           echo "🗑️ Cleaning up previous experimental releases..."
           # Get all releases and filter for experimental ones
@@ -148,6 +149,7 @@ jobs:
           fi
 
       - name: Create release (only if tests passed)
+        if: github.event_name == 'push'
         id: create_release
         uses: softprops/action-gh-release@v1
         with:
@@ -167,13 +169,16 @@ jobs:
 
             - **Multi-platform Packages**: `.zip`, `.deb`, `.rpm`
             - **Metadata**: `mufiz_keywords.json`, `mufiz_stdlib.json`
-            - **WebAssembly** (`mufiz-wasm-*.zip`): Platform-independent WASM binary
+            - **WebAssembly** (`mufiz-wasm-*.zip`): WASI CLI and Studio REPL
 
             🗑️ Previous experimental releases have been automatically cleaned up
           generate_release_notes: true
           draft: false
           prerelease: true
           files: |
+            pkg/artifacts/wasm/mufiz.wasm
+            pkg/artifacts/wasm/repl.wasm
+            pkg/artifacts/wasm/wasm-manifest.json
             pkg/*.zip
             pkg/*.deb
             pkg/*.rpm

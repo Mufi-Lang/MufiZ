@@ -65,7 +65,7 @@ pub fn initProject(allocator: std.mem.Allocator, project_name: []const u8) !void
     std.debug.print("  src/main.mufi   - Entry point\n", .{});
     std.debug.print("\nNext steps:\n", .{});
     std.debug.print("  1. Edit src/main.mufi to write your code\n", .{});
-    std.debug.print("  2. Run your project with: mufiz -r src/main.mufi\n", .{});
+    std.debug.print("  2. Run your project with: mufiz src/main.mufi\n", .{});
 }
 
 /// Create a new MufiZ project in a new directory
@@ -103,7 +103,7 @@ pub fn newProject(allocator: std.mem.Allocator, project_name: []const u8) !void 
     std.debug.print("\nNext steps:\n", .{});
     std.debug.print("  1. cd {s}\n", .{project_name});
     std.debug.print("  2. Edit src/main.mufi to write your code\n", .{});
-    std.debug.print("  3. Run your project with: mufiz -r src/main.mufi\n", .{});
+    std.debug.print("  3. Run your project with: mufiz src/main.mufi\n", .{});
 }
 
 /// Create the project structure (mufi.zon and src/main.mufi)

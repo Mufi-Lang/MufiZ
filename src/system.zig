@@ -20,7 +20,7 @@ pub inline fn version() void {
 }
 
 pub inline fn usage() void {
-    std.debug.print("Usage: mufiz [OPTIONS] [ARGS]\n", .{});
+    std.debug.print("Usage: mufiz [OPTIONS] <file.mufi> | mufiz fmt <file.mufi|directory> | mufiz repl\n", .{});
     std.debug.print("Options:\n", .{});
     std.debug.print("  --help         Show this help message\n", .{});
     std.debug.print("  --version      Show version information\n", .{});
@@ -243,42 +243,55 @@ fn executeStatement(buffer: *std.ArrayList(u8), editor: *SimpleLineEditor, conte
     buffer.clearRetainingCapacity();
 }
 
-pub fn format(file_path: []const u8) !void {
-    const allocator = mem_utils.getAllocator();
+pub fn format(path: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    const stat = try cwd.statFile(global_io, path, .{ .follow_symlinks = false });
+    switch (stat.kind) {
+        .file => if (try formatFile(cwd, path)) std.debug.print("Formatted {s}\n", .{path}),
+        .directory => {
+            const allocator = mem_utils.getAllocator();
+            var dir = try cwd.openDir(global_io, path, .{ .iterate = true, .follow_symlinks = false });
+            defer dir.close(global_io);
+            var walker = try dir.walk(allocator);
+            defer walker.deinit();
 
-    // Read the file
-    const source = try std.Io.Dir.cwd().readFileAlloc(global_io, file_path, allocator, std.Io.Limit.limited(std.math.maxInt(u16)));
-
-    defer allocator.free(source);
-
-    // Initialize formatter
-    const fmt = @import("fmt.zig");
-    var formatter = fmt.Formatter.init(allocator);
-
-    // Format the source
-    const formatted = try formatter.format(source);
-    defer allocator.free(formatted);
-
-    // Write back to the file
-    const output_file = try std.Io.Dir.cwd().createFile(global_io, file_path, .{});
-    defer output_file.close(global_io);
-    var buf: [4096]u8 = undefined;
-    var writer = output_file.writer(global_io, &buf);
-    try writer.interface.print("{s}", .{formatted});
-    try writer.flush();
-
-    std.debug.print("Formatted {s}\n", .{file_path});
+            var failed = false;
+            while (try walker.next(global_io)) |entry| {
+                if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".mufi")) continue;
+                const changed = formatFile(entry.dir, entry.basename) catch |err| {
+                    std.debug.print("Could not format {s}/{s}: {s}\n", .{ path, entry.path, @errorName(err) });
+                    failed = true;
+                    continue;
+                };
+                if (changed) std.debug.print("Formatted {s}/{s}\n", .{ path, entry.path });
+            }
+            if (failed) return error.DirectoryFormatFailed;
+            return;
+        },
+        else => return error.ExpectedFileOrDirectory,
+    }
 }
 
-pub fn generateTests() !void {
+fn formatFile(dir: std.Io.Dir, path: []const u8) !bool {
     const allocator = mem_utils.getAllocator();
+    const stat = try dir.statFile(global_io, path, .{ .follow_symlinks = false });
+    if (stat.kind != .file) return error.ExpectedRegularFile;
+    const source = try dir.readFileAlloc(global_io, path, allocator, .unlimited);
+    defer allocator.free(source);
 
-    var prng = std.Random.DefaultPrng.init(12345);
-    const test_gen = @import("test_gen.zig");
-    var gen = test_gen.TestGenerator.init(allocator, prng.random());
+    const formatted = try @import("fmt.zig").formatSource(allocator, source);
+    defer allocator.free(formatted);
+    if (std.mem.eql(u8, source, formatted)) return false;
 
-    const script = try gen.generateScript();
-    defer allocator.free(script);
-
-    std.debug.print("Generated Synthetic Test:\n\n{s}\n", .{script});
+    var output_file = try dir.createFileAtomic(global_io, path, .{
+        .replace = true,
+        .permissions = stat.permissions,
+    });
+    defer output_file.deinit(global_io);
+    var buffer: [4096]u8 = undefined;
+    var writer = output_file.file.writer(global_io, &buffer);
+    try writer.interface.writeAll(formatted);
+    try writer.flush();
+    try output_file.replace(global_io);
+    return true;
 }

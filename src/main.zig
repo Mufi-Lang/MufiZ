@@ -63,10 +63,13 @@ pub fn main(init: std.process.Init) !u8 {
     });
     defer mufiz.deinit();
 
-    var args = try cli_parser.parseArgs(gpa_allocator, args_list.items);
-    defer args.deinit();
+    if (!features.sandbox and args_list.items.len == 2 and std.mem.eql(u8, args_list.items[1], "lsp")) {
+        return @import("lsp.zig").serve(init.io, gpa_allocator);
+    }
 
-    if (args.diagnostics_json or (!features.sandbox and !args.help and !args.version and args.run != null))
+    const args = try cli_parser.parseArgs(args_list.items);
+
+    if (!features.sandbox and !args.help and !args.version and args.run != null)
         return runScript(args, init.io, gpa_allocator);
 
     const log = if (args.output_file) |path|
@@ -133,21 +136,15 @@ fn run(args: cli_parser.Args) !void {
             mufiz.printVersion();
         } else if (args.fmt) |s| {
             try mufiz.system.format(s);
-        } else if (args.test_gen) {
-            try mufiz.system.generateTests();
         } else if (args.analyze_bytecode) |s| {
             try analyzeBytecode(s);
         } else if (args.trace_sequences) |s| {
             try traceSequences(s);
         } else if (args.repl) {
             try mufiz.startRepl();
-        } else if (args.docs) {
-            try mufiz.stdlib.initializeStdlib();
-            mufiz.stdlib.printDocs();
         } else {
             mufiz.printVersion();
-            mufiz.printUsage();
-            std.debug.print("Use --help for usage information\n", .{});
+            cli_parser.printHelp();
             return;
         }
     }

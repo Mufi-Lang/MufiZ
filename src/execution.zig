@@ -179,7 +179,6 @@ pub const ExecutionContext = struct {
 // Scoped to interpretWithContext while the interpreter uses a single global VM.
 pub var active: ?*ExecutionContext = null;
 
-
 /// Emit schema v1. Byte spans are zero-based and half-open; lines and columns are one-based.
 pub fn writeJson(
     writer: *std.Io.Writer,
@@ -296,6 +295,20 @@ fn writeFixPreview(writer: *std.Io.Writer, bytes: []const u8, suggestion: Sugges
     try writer.writeByte('\n');
 }
 
+/// Render the diagnostic source excerpt, suggestions, and fix previews.
+pub fn writeDiagnosticDetails(writer: *std.Io.Writer, diagnostic: Diagnostic, bytes: ?[]const u8) !void {
+    if (bytes) |text| {
+        if (SourceLine.forDiagnostic(text, diagnostic)) |line| try writeExcerpt(writer, text, line);
+    }
+    for (diagnostic.suggestions) |suggestion| {
+        try writer.print("  help: {s}", .{suggestion.message});
+        if (suggestion.fix) |fix| try writer.print(" `{s}`", .{fix});
+        if (suggestion.example) |example| try writer.print(" (example: {s})", .{example});
+        try writer.writeByte('\n');
+        if (bytes) |text| try writeFixPreview(writer, text, suggestion);
+    }
+}
+
 /// Render typed failures for a human reader without changing the execution path.
 pub fn writeText(writer: *std.Io.Writer, context: *const ExecutionContext, failure: anyerror, source: ?SourceInput, io: std.Io) !void {
     const allocator = std.heap.page_allocator;
@@ -313,16 +326,7 @@ pub fn writeText(writer: *std.Io.Writer, context: *const ExecutionContext, failu
             loaded = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1024 * 1024)) catch null;
             break :blk loaded;
         } else null;
-        if (bytes) |text| {
-            if (SourceLine.forDiagnostic(text, diagnostic)) |line| try writeExcerpt(writer, text, line);
-        }
-        for (diagnostic.suggestions) |suggestion| {
-            try writer.print("  help: {s}", .{suggestion.message});
-            if (suggestion.fix) |fix| try writer.print(" `{s}`", .{fix});
-            if (suggestion.example) |example| try writer.print(" (example: {s})", .{example});
-            try writer.writeByte('\n');
-            if (bytes) |text| try writeFixPreview(writer, text, suggestion);
-        }
+        try writeDiagnosticDetails(writer, diagnostic, bytes);
         for (diagnostic.import_sites) |site| {
             if (site.path) |path| try writer.print("  imported here: {s}:{d}\n", .{ path, site.line orelse 1 });
         }

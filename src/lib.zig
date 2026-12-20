@@ -40,7 +40,6 @@ pub const memory = @import("memory.zig");
 pub const mem_utils = @import("mem_utils.zig");
 pub const system = @import("system.zig");
 pub const fmt = @import("fmt.zig");
-pub const test_gen = @import("test_gen.zig");
 pub const stdlib = @import("stdlib_main.zig");
 const builtin = @import("builtin");
 pub const pm = if (builtin.target.cpu.arch != .wasm32) @import("pm.zig") else struct {};
@@ -182,6 +181,22 @@ pub fn interpretWithContext(context: *ExecutionContext, source: SourceInput) Int
         .INTERPRET_COMPILE_ERROR => return error.CompileError,
         .INTERPRET_RUNTIME_ERROR => return error.RuntimeError,
     }
+}
+
+/// Compile an editor buffer and collect diagnostics without running bytecode.
+pub fn checkWithContext(context: *ExecutionContext, source: SourceInput) InterpretError!void {
+    if (execution.active != null) return error.ReentrantExecution;
+    context.reset();
+    if (!is_initialized) return error.NotInitialized;
+    if (std.mem.indexOfScalar(u8, source.bytes, 0) != null) return error.InvalidSource;
+
+    const terminated = try context.arena.allocator().dupeSentinel(u8, source.bytes, 0);
+    execution.active = context;
+    defer execution.active = null;
+    const compiled = @import("compiler.zig").compile(terminated.ptr, source.path) != null;
+    context.status = if (compiled) .success else .compile_error;
+    if (context.failure) |failure| return failure;
+    if (!compiled) return error.CompileError;
 }
 
 /// Get the global allocator used by the library

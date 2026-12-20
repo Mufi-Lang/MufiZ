@@ -57,7 +57,7 @@ python3 test_suite.py
 The runner uses the standard CLI path. Fixtures declare the imports they need.
 
 ```bash
-./zig-out/bin/mufiz -r test_suite/my_test.mufi
+./zig-out/bin/mufiz test_suite/my_test.mufi
 python3 test_suite.py --wasm
 ```
 
@@ -110,7 +110,7 @@ When tests fail in CI:
 1. **Check the workflow output** - Your script provides detailed error info
 2. **Download artifacts** - Contains test files and build output  
 3. **Run locally** - Use the same `python3 test_suite.py` command
-4. **Individual test** - Run specific failing tests: `./zig-out/bin/mufiz -r test_suite/failing_test.mufi`
+4. **Individual test** - Run specific failing tests: `./zig-out/bin/mufiz test_suite/failing_test.mufi`
 
 ## Build Configuration
 

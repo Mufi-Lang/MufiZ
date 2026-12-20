@@ -1,0 +1,166 @@
+"""Exercise the native MufiZ language server over stdio."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from threading import Timer
+import unittest
+
+
+class LanguageServerTest(unittest.TestCase):
+    def test_editor_session(self):
+        with tempfile.TemporaryDirectory(prefix="mufi lsp ") as directory:
+            root = Path(directory)
+            (root / "helper.mufi").write_text(
+                'pub fun twice(x) { return x * 2; }\nfun private() {}\n',
+                encoding="utf-8",
+            )
+            process = subprocess.Popen(
+                [BINARY, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+            )
+            timeout = Timer(15, process.kill)
+            timeout.start()
+            try:
+                self.exercise(process, root)
+                self.assertEqual(process.wait(timeout=5), 0)
+            finally:
+                timeout.cancel()
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                process.stdin.close()
+                process.stdout.close()
+
+    def exercise(self, process, root):
+        def send(method, params=None, id=None):
+            message = {"jsonrpc": "2.0", "method": method}
+            if params is not None:
+                message["params"] = params
+            if id is not None:
+                message["id"] = id
+            body = json.dumps(message).encode()
+            process.stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+            process.stdin.flush()
+
+        def receive():
+            header = process.stdout.readline()
+            self.assertTrue(header.startswith(b"Content-Length:"), header)
+            length = int(header.split(b":", 1)[1])
+            self.assertEqual(process.stdout.readline(), b"\r\n")
+            return json.loads(process.stdout.read(length))
+
+        def diagnostics(version=None):
+            notification = receive()
+            self.assertEqual(notification["method"], "textDocument/publishDiagnostics")
+            if version is not None:
+                self.assertEqual(notification["params"]["version"], version)
+            return notification["params"]["diagnostics"]
+
+        def open_document(path, text):
+            document = {"uri": path.as_uri()}
+            send("textDocument/didOpen", {"textDocument": {
+                **document, "languageId": "mufi", "text": text, "version": 1,
+            }})
+            return document
+
+        def definition(line, character):
+            send("textDocument/definition", {
+                "textDocument": document,
+                "position": {"line": line, "character": character},
+            }, id="definition")
+            reply = receive()
+            self.assertEqual(reply["id"], "definition")
+            return reply["result"]
+
+        send("initialize", {"rootUri": root.as_uri()}, id=1)
+        capabilities = receive()["result"]["capabilities"]
+        self.assertTrue(capabilities["definitionProvider"])
+        self.assertTrue(capabilities["documentFormattingProvider"])
+        send("initialized", {})
+        source = (
+            'import "helper.mufi" as helper;\n'
+            'from "helper.mufi" import twice;\n'
+            'print "😀"; print helper.twice(3);\n'
+            'print twice(4);\n'
+            'print helper.private();\n'
+            'while (true) {}\n'
+            'var incomplete =;'
+        )
+        document = open_document(root / "unsaved.mufi", source)
+        reported = diagnostics(1)
+        self.assertTrue(reported)
+        self.assertEqual(reported[0]["range"]["start"]["line"], 6)
+        self.assertNotIn("code", reported[0])
+        code = reported[0]["data"]["code"]
+        self.assertTrue(code)
+        self.assertNotIn(code, reported[0]["message"])
+        for line, character in ((1, 26), (2, 26), (3, 7)):
+            result = definition(line, character)
+            self.assertEqual(result["uri"], (root / "helper.mufi").as_uri())
+            self.assertEqual(result["range"]["start"], {"line": 0, "character": 8})
+        self.assertIsNone(definition(4, 14))
+
+        open_document(root / "helper.mufi", "\n\npub fun twice(x) { return x; }")
+        self.assertEqual(diagnostics(1), [])
+        self.assertEqual(definition(3, 7)["range"]["start"]["line"], 2)
+
+        send("textDocument/didChange", {
+            "textDocument": {**document, "version": 2},
+            "contentChanges": [{"text": "var fixed = 1; while (true) {}"}],
+        })
+        self.assertEqual(diagnostics(2), [])
+        send("textDocument/didChange", {
+            "textDocument": {**document, "version": 3},
+            "contentChanges": [{"text": "var fixed = 1\nprint fixed;"}],
+        })
+        errors = diagnostics(3)
+        self.assertTrue(errors)
+        message = errors[0]["message"]
+        self.assertIn("2 | print fixed;", message)
+        self.assertIn(" | ^", message)
+        self.assertIn("1 + var fixed = 1;", message)
+        self.assertIn("help:", message)
+        send("textDocument/codeAction", {
+            "textDocument": document, "range": errors[0]["range"],
+            "context": {"diagnostics": errors},
+        }, id="fix")
+        reply = receive()
+        self.assertEqual(reply["id"], "fix")
+        change = reply["result"][0]["edit"]["documentChanges"][0]
+        self.assertEqual(change["textDocument"], {**document, "version": 3})
+        self.assertEqual(change["edits"][0]["newText"], ";")
+        self.assertEqual(change["edits"][0]["range"]["start"], {"line": 0, "character": 13})
+        unformatted = '// emoji 😀\nvar value=1+2; // keep this\n/# nested /# comment #/ #/'
+        formatted = '// emoji 😀\nvar value = 1 + 2; // keep this\n/# nested /# comment #/ #/\n'
+        for version, text in ((4, unformatted), (5, formatted)):
+            send("textDocument/didChange", {
+                "textDocument": {**document, "version": version},
+                "contentChanges": [{"text": text}],
+            })
+            self.assertEqual(diagnostics(version), [])
+            send("textDocument/formatting", {
+                "textDocument": document,
+                "options": {"tabSize": 4, "insertSpaces": True},
+            }, id="format")
+            reply = receive()
+            self.assertEqual(reply["id"], "format")
+            if version == 4:
+                self.assertEqual(reply["result"], [{
+                    "range": {"start": {"line": 0, "character": 0},
+                              "end": {"line": 2, "character": len(unformatted.splitlines()[-1])}},
+                    "newText": formatted,
+                }])
+            else:
+                self.assertEqual(reply["result"], [])
+        send("textDocument/didClose", {"textDocument": document})
+        self.assertEqual(diagnostics(), [])
+        send("shutdown", id=2)
+        self.assertIsNone(receive()["result"])
+        send("exit")
+
+
+if __name__ == "__main__":
+    BINARY = sys.argv.pop(1) if len(sys.argv) > 1 else "zig-out/bin/mufiz"
+    unittest.main()

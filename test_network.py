@@ -74,7 +74,7 @@ def main():
             def run(source):
                 path.write_text(f'import network; var url = "{url}"; var uppercase_url = "{url.replace("http:", "HTTP:")}";\n{source}', encoding="utf-8")
                 return subprocess.run(
-                    [binary, "--diagnostics=json", "-r", path],
+                    [binary, "--diagnostics=json", path],
                     capture_output=True, text=True, timeout=10,
                 )
 
@@ -210,7 +210,7 @@ def check_server(binary):
         """, encoding="utf-8")
 
         with subprocess.Popen(
-            [binary, "--diagnostics=json", "-r", path],
+            [binary, "--diagnostics=json", path],
             cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         ) as process:
             try:
@@ -333,7 +333,7 @@ def check_template_errors(binary):
         ):
             (project / "page.html").write_text(template, encoding="utf-8")
             with subprocess.Popen(
-                [binary, "--diagnostics=json", "-r", script],
+                [binary, "--diagnostics=json", script],
                 cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             ) as process:
                 try:

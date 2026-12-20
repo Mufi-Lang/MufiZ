@@ -3,6 +3,7 @@ import argparse
 import json
 import logging
 import os
+from pathlib import Path
 import subprocess
 import sys
 import shutil
@@ -56,7 +57,7 @@ def run_test(num, test_file_path, interpreter):
 
         # Run the test file with timeout to prevent hangs
         # Build command using constants so it's easy to change globally
-        cmd = [*interpreter, "-r", test_file_path]
+        cmd = [*interpreter, test_file_path]
         logger.debug(f"Running command: {cmd}")
         result = subprocess.run(
             cmd,
@@ -158,7 +159,7 @@ def run_tests_in_directory(directory, skipped_tests, interpreter):
 def check_json_diagnostics(interpreter, directory):
     def run(path, *options, input_text="", stdin_fd=None):
         result = subprocess.run(
-            [*interpreter, "--diagnostics=json", "-r", path, *options],
+            [*interpreter, "--diagnostics=json", path, *options],
             capture_output=True,
             text=True,
             timeout=10,
@@ -713,7 +714,7 @@ def main():
             with open(basic_test_file, "w", encoding="utf-8") as script:
                 script.write('print("Basic test");')
             result = subprocess.run(
-                [*interpreter, "-r", basic_test_file],
+                [*interpreter, basic_test_file],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -723,7 +724,7 @@ def main():
                 return 1
             log_file = os.path.join(directory, "log.txt")
             result = subprocess.run(
-                [*interpreter, "-r", basic_test_file, "--output-file", log_file],
+                [*interpreter, basic_test_file, "--output-file", log_file],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -736,12 +737,48 @@ def main():
                     logger.error("Expected script output in %s", log_file)
                     return 1
             with open(basic_test_file, "w", encoding="utf-8") as script:
+                script.write("var total=1+2; // keep this")
+            result = subprocess.run(
+                [*interpreter, "fmt", basic_test_file], capture_output=True, text=True, timeout=10,
+            )
+            with open(basic_test_file, encoding="utf-8") as script:
+                if result.returncode or script.read() != "var total = 1 + 2; // keep this\n":
+                    raise ValueError(f"Format subcommand failed: {result}")
+            format_root = Path(directory) / "format tree"
+            nested = format_root / "nested"
+            nested.mkdir(parents=True)
+            formats = {format_root / "one.mufi": "var one = 1;\n", nested / "two.mufi": "var two = 2;\n"}
+            for path, contents in formats.items():
+                path.write_text(contents.replace(" = ", "=").rstrip(), encoding="utf-8")
+            text_file = nested / "keep.txt"
+            text_file.write_text("var ignored=3;", encoding="utf-8")
+            outside = Path(directory) / "outside.mufi"
+            if not args.wasm and os.name != "nt":
+                outside.write_text("var outside=4;", encoding="utf-8")
+                (format_root / "link.mufi").symlink_to(outside.resolve())
+            result = subprocess.run(
+                [*interpreter, "fmt", str(format_root)], capture_output=True, text=True, timeout=10,
+            )
+            if result.returncode or any(p.read_text(encoding="utf-8") != text for p, text in formats.items()):
+                raise ValueError(f"Recursive formatting failed: {result}")
+            if text_file.read_text(encoding="utf-8") != "var ignored=3;" or (
+                outside.exists() and outside.read_text(encoding="utf-8") != "var outside=4;"
+            ):
+                raise ValueError("Recursive formatting changed a non-Mufi file or followed a symbolic link")
+            for legacy in ("-r", "--run", "--fmt", "--repl", "--docs", "--test-gen"):
+                result = subprocess.run(
+                    [*interpreter, legacy], capture_output=True, text=True, timeout=10,
+                )
+                if not result.returncode or f"Unknown option: {legacy}" not in result.stderr:
+                    raise ValueError(f"Removed option is still accepted: {result}")
+
+            with open(basic_test_file, "w", encoding="utf-8") as script:
                 script.write('print(nil != 0); int("bad");')
-            result = subprocess.run([*interpreter, "-r", basic_test_file], capture_output=True, text=True, timeout=10)
+            result = subprocess.run([*interpreter, basic_test_file], capture_output=True, text=True, timeout=10)
             if result.returncode != 1 or result.stdout.strip() != "true" or "error [INVALID_CONVERSION]" not in result.stderr:
                 raise ValueError(f"Default script diagnostics failed: {result}")
             result = subprocess.run(
-                [*interpreter, "--repl"],
+                [*interpreter, "repl"],
                 input='var saved = 7;\nvar text = "open\nprint(saved);\nquit\n',
                 capture_output=True,
                 text=True,
@@ -753,7 +790,7 @@ def main():
                 raise ValueError(f"REPL diagnostic lacks the source excerpt or fix preview: {result}")
 
             result = subprocess.run(
-                [*interpreter, "--repl"],
+                [*interpreter, "repl"],
                 input="var a =\nquit\n",
                 capture_output=True,
                 text=True,
@@ -766,7 +803,7 @@ def main():
                 script.write("var imported = 9")
             with open(basic_test_file, "w", encoding="utf-8") as script:
                 script.write('import "excerpt_import.mufi";')
-            result = subprocess.run([*interpreter, "-r", basic_test_file], capture_output=True, text=True, timeout=10)
+            result = subprocess.run([*interpreter, basic_test_file], capture_output=True, text=True, timeout=10)
             if result.returncode != 1 or "1 | var imported = 9" not in result.stderr or "1 + var imported = 9;" not in result.stderr or "imported here:" not in result.stderr:
                 raise ValueError(f"Imported diagnostic lacks its excerpt, fix preview, or caller: {result}")
 
@@ -777,13 +814,13 @@ def main():
                     'map = #{"key": 3}; print(lookup("key")); print(map.get("missing") == nil); '
                     'var values = [1, 2]; values.push(3); print(values.nth(2));'
                 )
-            result = subprocess.run([*interpreter, "-r", basic_test_file], capture_output=True, text=True, timeout=10)
+            result = subprocess.run([*interpreter, basic_test_file], capture_output=True, text=True, timeout=10)
             if result.returncode or result.stdout.split() != ["42", "1", "42", "true", "3"]:
                 raise ValueError(f"Collection methods failed without stdlib initialization: {result}")
 
             with open(basic_test_file, "w", encoding="utf-8") as script:
                 script.write('from collections import linked_list; var items = linked_list(); var append = items.push; append("first"); print(items.pop());')
-            result = subprocess.run([*interpreter, "-r", basic_test_file], capture_output=True, text=True, timeout=10)
+            result = subprocess.run([*interpreter, basic_test_file], capture_output=True, text=True, timeout=10)
             if result.returncode or result.stdout.strip() != "first":
                 raise ValueError(f"Bound list method failed: {result}")
 

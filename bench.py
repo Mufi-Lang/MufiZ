@@ -7,7 +7,7 @@ def run_benchmark(executable, file_path):
     try:
         start_time = time.perf_counter()
         result = subprocess.run(
-            [executable, "-r", file_path], capture_output=True, text=True, timeout=30
+            [executable, file_path], capture_output=True, text=True, timeout=30
         )
         end_time = time.perf_counter()
         if result.returncode != 0:
