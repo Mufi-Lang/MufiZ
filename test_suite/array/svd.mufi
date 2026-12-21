@@ -1,0 +1,53 @@
+import array as nd;
+import math as numbers;
+
+fun close(actual, expected) {
+    assert(numbers.abs(actual - expected) < 0.0000000001, true);
+}
+
+fun check_orthonormal(matrix) {
+    var shape = nd.shape(matrix);
+    var count = int(shape[0]);
+    foreach (row in 0..count) {
+        foreach (col in 0..count) {
+            close(nd.get(matrix, {row, col}), row == col ? 1 : 0);
+        }
+    }
+}
+
+fun check_svd(a, singular_values) {
+    var factors = nd.svd(a);
+    var u = factors["U"];
+    var s = factors["S"];
+    var vt = factors["Vt"];
+    foreach (index in 0..singular_values.len()) {
+        close(nd.get(s, {index}), singular_values[index]);
+    }
+    check_orthonormal(nd.matmul(nd.transpose(u), u));
+    check_orthonormal(nd.matmul(vt, nd.transpose(vt)));
+    var reconstructed = nd.matmul(nd.multiply(u, s), vt);
+    var shape = nd.shape(a);
+    var rows = int(shape[0]);
+    var cols = int(shape[1]);
+    assert(nd.shape(reconstructed), shape);
+    foreach (row in 0..rows) {
+        foreach (col in 0..cols) {
+            close(nd.get(reconstructed, {row, col}), nd.get(a, {row, col}));
+        }
+    }
+}
+
+var tall = nd.reshape(nd.from_vector({1, 2, 2, 1, 2, 2}), {3, 2});
+check_svd(tall, {numbers.sqrt(17), 1});
+check_svd(nd.transpose(tall), {numbers.sqrt(17), 1});
+check_svd(nd.reshape(nd.from_vector({1, 2, 2, 4, 3, 6}), {3, 2}), {numbers.sqrt(70), 0});
+check_svd(nd.zeros({2, 3}), {0, 0});
+check_svd(nd.reshape(nd.from_vector({1, 0, 0, 5}), {2, 2}), {5, 1});
+assert(nd.shape(nd.svd(nd.zeros({3, 0}))["U"]), {3, 0});
+var tiny = numbers.exp(-500);
+var scaled = nd.svd(nd.multiply(tall, tiny));
+close(nd.get(scaled["S"], {0}) / tiny, numbers.sqrt(17));
+
+// The first three rows are orthogonal with independently known norms.
+var mixed = nd.reshape(nd.from_vector({3.6, -2.88, 3.84, 2.4, 1.08, -1.44, 0, 1.6, 1.2, 0, 0, 0}), {4, 3});
+check_svd(mixed, {6, 3, 2});

@@ -1,3 +1,4 @@
+const array_sequence = @import("array_sequence.zig");
 /// JSON Serializer/Deserializer Implementation using MufiZ Serde Interface
 ///
 /// This module implements JSON serialization and deserialization for MufiZ values
@@ -168,6 +169,15 @@ pub const JsonSerializer = struct {
             .OBJ_LINKED_LIST => {
                 const list = @as(*LinkedList, @ptrCast(@alignCast(obj)));
                 try self.serializeLinkedList(list, options, context);
+            },
+            .OBJ_TENSOR => {
+                const array: *object_h.Tensor = @ptrCast(@alignCast(obj));
+                try array_sequence.append(&self.output, self.allocator, array, .{
+                    .depth = self.depth,
+                    .max_depth = options.max_depth,
+                    .indent = if (options.pretty) options.indent else null,
+                    .nonfinite = if (options.strict_json) .reject else .json_null,
+                });
             },
             .OBJ_FVECTOR => {
                 const fvec = @as(*FloatVector, @ptrCast(@alignCast(obj)));

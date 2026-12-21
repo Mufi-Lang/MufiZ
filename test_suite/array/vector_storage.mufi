@@ -1,0 +1,42 @@
+import array as nd;
+import collections as coll;
+
+fun check_growth() {
+    var vector = coll.fvec(1);
+    var push_value = vector.push;
+    foreach (index in 0..128) {
+        push_value(index);
+    }
+    assert(vector.len(), 128);
+    assert(vector[0], 0);
+    assert(vector[-1], 127);
+    assert(vector.pop(), 127);
+    assert(vector.len(), 127);
+    assert(vector[126], 126);
+
+    var snapshot = nd.from_vector(vector);
+    vector.clear();
+    vector.push(400);
+    assert(vector[0], 400);
+    assert(nd.shape(snapshot), {127});
+    assert(nd.get(snapshot, {0}), 0);
+    assert(nd.get(snapshot, {-1}), 126);
+}
+
+fun check_conversion() {
+    var samples = nd.from_vector({2, 4, 6});
+    var vector = nd.to_vector(samples);
+    vector.push(8);
+    vector[0] = 40;
+    nd.set(samples, {1}, 9);
+    assert(vector, {40, 4, 6, 8});
+    assert(nd.get(samples, {0}), 2);
+    assert(nd.get(samples, {1}), 9);
+    var empty = nd.to_vector(nd.zeros({0}));
+    assert(empty.len(), 0);
+    empty.push(1);
+    assert(empty[0], 1);
+}
+
+check_growth();
+check_conversion();

@@ -1,0 +1,27 @@
+import array as nd;
+
+var a = nd.reshape(nd.from_vector({-2, 0, 3, 4, -5, 6}), {2, 3});
+var squares = nd.pow(a, 2);
+assert(nd.shape(squares), {2, 3});
+assert(squares[0, 0], 4);
+assert(squares[1, 2], 36);
+assert(nd.all(nd.pow(2, nd.arange(4)) == nd.from_vector({1, 2, 4, 8})), true);
+assert(nd.pow(a, nd.from_vector({1, 2, 0}))[1, 1], 25);
+assert(nd.isnan(nd.pow(nd.from_vector({-1}), 0.5))[0], true);
+
+var positive = nd.maximum(a, 0);
+assert(nd.all(nd.flatten(positive) == nd.from_vector({0, 0, 3, 4, 0, 6})), true);
+var bounded = nd.minimum(nd.from_vector({1, 2, 3}), a);
+assert(nd.all(nd.flatten(bounded) == nd.from_vector({-2, 0, 3, 1, -5, 3})), true);
+assert(nd.shape(nd.maximum(nd.zeros({2, 0}), 1)), {2, 0});
+assert(a[0, 0], -2);
+
+var infinity = nd.cond(nd.zeros({1, 1}));
+var nan = infinity - infinity;
+var mixed = nd.from_vector({nan, 0, 1, 2, nan});
+var caps = nd.from_vector({0, nan, 0, 0, 0});
+var min_mask = nd.isnan(nd.minimum(mixed, caps));
+assert(min_mask[0], true);
+assert(min_mask[1], true);
+assert(min_mask[4], true);
+assert(nd.count_nonzero(nd.isnan(nd.maximum(0, mixed))), 2);

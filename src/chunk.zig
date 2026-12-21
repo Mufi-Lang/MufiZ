@@ -117,8 +117,16 @@ pub const OpCode = enum(u8) {
     // Symbolic expressions
     OP_SYMBOL = 211,                 // Create a symbolic variable
 
+    OP_PREPARE_MULTI_INDEX = 212,
+    OP_GET_MULTI_INDEX = 213,
+    OP_SET_MULTI_INDEX = 214,
+    OP_FOREACH_ITEM = 215,
+    OP_LESS_EQUAL = 216,
+    OP_NOT_EQUAL = 217,
+    OP_COMPARE_EQUAL = 218,
+
     // Reserved for future register architecture
-    // ... (212-255 reserved)
+    // ... (218-255 reserved)
 };
 
 /// Inline cache for property and method lookups

@@ -1,0 +1,31 @@
+import array as nd;
+
+var a = nd.reshape(nd.from_vector({3, 1, 2, 4, -2, 0}), {2, 3});
+var sorted = nd.take_along_axis(a, nd.argsort(a));
+assert(nd.all(sorted == nd.sort(a)), true);
+var by_column = nd.take_along_axis(a, nd.argsort(a, 0), 0);
+assert(nd.all(by_column == nd.sort(a, 0)), true);
+
+var labels = nd.reshape(nd.from_vector({10, 20, 30, 40, 50, 60}), {2, 3});
+var reordered = nd.take_along_axis(labels, nd.argsort(a));
+assert(reordered[0, 0], 20);
+assert(reordered[1, 0], 50);
+assert(reordered[1, 2], 40);
+
+var columns = nd.reshape(nd.from_vector({-1, 0}), {1, 2});
+var picked = nd.take_along_axis(a, columns, -1);
+assert(nd.shape(picked), {2, 2});
+assert(picked[0, 0], 2);
+assert(picked[1, 1], 4);
+assert(nd.shape(nd.take_along_axis(a, nd.zeros({1, 0}))), {2, 0});
+
+var single = nd.slice(a, 0, 0..1);
+var per_row = nd.reshape(nd.from_vector({0, 1}), {2, 1});
+var broadcast = nd.take_along_axis(single, per_row);
+assert(nd.shape(broadcast), {2, 1});
+assert(broadcast[0, 0], 3);
+assert(broadcast[1, 0], 1);
+
+var flags = nd.take_along_axis(a > 0, nd.argsort(a));
+assert(flags[1, 0], false);
+assert(flags[1, 2], true);

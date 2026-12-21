@@ -1,0 +1,35 @@
+import array as nd;
+import math as numbers;
+
+fun numeric_roundtrip() {
+    var a = nd.reshape(nd.from_vector({1.25, -2.5, 0, numbers.exp(-700), numbers.exp(700), -0.0}), {2, 1, 3});
+    var encoded = nd.to_json(a);
+    var decoded = nd.from_json(encoded);
+    assert(nd.shape(decoded), {2, 1, 3});
+    assert(nd.to_json(decoded), encoded);
+    assert(nd.get(decoded, {0, 0, 1}), -2.5);
+    assert(nd.get(decoded, {1, 0, 0}) > 0, true);
+    nd.set(decoded, {0, 0, 1}, 4.5);
+    assert(nd.get(a, {0, 0, 1}), -2.5);
+}
+
+fun boolean_roundtrip() {
+    var a = nd.reshape(nd.from_vector({1, 2, 3, 4}), {2, 2});
+    var mask = nd.greater(a, 2);
+    var decoded = nd.from_json(nd.to_json(mask));
+    assert(nd.shape(decoded), {2, 2});
+    assert(nd.get(decoded, {0, 0}), false);
+    assert(nd.get(decoded, {1, 1}), true);
+    assert(nd.sum(nd.select(a, decoded)), 7);
+    var empty = nd.from_json(nd.to_json(nd.greater(nd.zeros({2, 0, 3}), 0)));
+    assert(nd.shape(empty), {2, 0, 3});
+    assert(nd.to_json(empty).contains("\"dtype\":\"bool\""), true);
+    assert(nd.shape(nd.from_json(nd.to_json(nd.zeros({0, 2, 3})))), {0, 2, 3});
+    var large = nd.zeros({2147483647, 0});
+    var wide_empty = nd.concatenate(large, large);
+    var encoded = nd.to_json(wide_empty);
+    assert(nd.to_json(nd.from_json(encoded)), encoded);
+}
+
+numeric_roundtrip();
+boolean_roundtrip();

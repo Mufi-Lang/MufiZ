@@ -1,0 +1,35 @@
+import array as nd;
+import math as numbers;
+
+var a = nd.reshape(nd.from_vector({3, 1, 1, 4, -2, 0}), {2, 3});
+var sorted = nd.sort(a);
+var order = nd.argsort(a, -1);
+assert(nd.shape(sorted), {2, 3});
+assert(sorted[0, 0], 1);
+assert(sorted[0, 2], 3);
+assert(sorted[1, 0], -2);
+assert(order[0, 0], 1);
+assert(order[0, 1], 2);
+assert(order[0, 2], 0);
+assert(a[0, 0], 3);
+
+var columns = nd.sort(a, 0);
+var column_order = nd.argsort(a, 0);
+assert(columns[0, 0], 3);
+assert(columns[0, 1], -2);
+assert(columns[1, 2], 1);
+assert(column_order[0, 0], 0);
+assert(column_order[0, 1], 1);
+assert(column_order[1, 2], 0);
+assert(nd.shape(nd.sort(nd.zeros({2, 0, 3}), 1)), {2, 0, 3});
+
+var infinity = nd.cond(nd.zeros({1, 1}));
+var nan = infinity - infinity;
+var special = nd.from_vector({nan, infinity, -infinity, nan, 0});
+var special_order = nd.argsort(special);
+assert(special_order[0], 2);
+assert(special_order[1], 4);
+assert(special_order[2], 1);
+assert(special_order[3], 0);
+assert(special_order[4], 3);
+assert(numbers.isnan(nd.sort(special)[4]), true);

@@ -1,0 +1,24 @@
+import array as nd;
+import math as numbers;
+
+fun close(actual, expected) {
+    assert(numbers.abs(actual - expected) < 0.000000001, true);
+}
+
+var a = nd.reshape(nd.from_vector({1, 3, 5, 7}), {2, 2});
+close(nd.variance(a), 5);
+close(nd.stddev(a), numbers.sqrt(5));
+close(nd.variance(a, -1)[0], 1);
+close(nd.stddev(a, 0)[1], 2);
+assert(nd.shape(nd.variance(a, 0)), {2});
+assert(nd.stddev(nd.from_vector({5}), 0), 0);
+assert(nd.shape(nd.stddev(nd.zeros({0, 2}), 1)), {0});
+
+var shifted = nd.from_vector({1000000000000.0, 1000000000002.0});
+close(nd.variance(shifted), 1);
+var big = numbers.exp(700);
+var large = nd.from_vector({-big, big});
+close(nd.stddev(large) / big, 1);
+assert(numbers.isinf(nd.variance(large)), true);
+var infinity = nd.cond(nd.zeros({1, 1}));
+assert(numbers.isnan(nd.stddev(nd.from_vector({1, infinity}))), true);

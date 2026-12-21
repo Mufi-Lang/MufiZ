@@ -1,0 +1,60 @@
+import array as nd;
+import math as numbers;
+
+fun close(value, expected) {
+    assert(numbers.abs(value - expected) < 0.0000000001, true);
+}
+
+fun compare_entries(a, b) {
+    var shape = nd.shape(a);
+    assert(nd.shape(b), shape);
+    var rows = int(shape[0]);
+    var cols = int(shape[1]);
+    foreach (row in 0..rows) {
+        foreach (col in 0..cols) {
+            close(nd.get(a, {row, col}), nd.get(b, {row, col}));
+        }
+    }
+}
+
+fun check_identities(a) {
+    var inverse = nd.pinv(a);
+    var left = nd.matmul(a, inverse);
+    var right = nd.matmul(inverse, a);
+    compare_entries(nd.matmul(left, a), a);
+    compare_entries(nd.matmul(right, inverse), inverse);
+    compare_entries(left, nd.transpose(left));
+    compare_entries(right, nd.transpose(right));
+}
+
+fun check_rank_deficient() {
+    var a = nd.reshape(nd.from_vector({1, 2, 2, 4, 3, 6}), {3, 2});
+    var inverse = nd.pinv(a);
+    assert(nd.shape(inverse), {2, 3});
+    close(nd.get(inverse, {0, 0}), 1.0 / 70);
+    close(nd.get(inverse, {1, 2}), 6.0 / 70);
+    var x = nd.matmul(inverse, nd.reshape(nd.from_vector({1, 2, 3}), {3, 1}));
+    close(nd.get(x, {0, 0}), 0.2);
+    close(nd.get(x, {1, 0}), 0.4);
+    check_identities(a);
+    check_identities(nd.transpose(a));
+    assert(nd.get(a, {2, 1}), 6);
+}
+
+fun check_cutoff() {
+    var a = nd.reshape(nd.from_vector({4, 0, 0, 0.5}), {2, 2});
+    var full = nd.pinv(a);
+    close(nd.get(full, {0, 0}), 0.25);
+    close(nd.get(full, {1, 1}), 2);
+    var filtered = nd.pinv(a, 0.125);
+    close(nd.get(filtered, {0, 0}), 0.25);
+    assert(nd.get(filtered, {1, 1}), 0);
+    assert(nd.sum(nd.pinv(a, 1)), 0);
+    assert(nd.shape(nd.pinv(nd.zeros({0, 3}))), {3, 0});
+    assert(nd.shape(nd.pinv(nd.zeros({2, 3}))), {3, 2});
+    assert(nd.sum(nd.pinv(nd.zeros({2, 3}))), 0);
+}
+
+check_rank_deficient();
+check_cutoff();
+check_identities(nd.reshape(nd.from_vector({1, 2, 2, 1, 2, 2}), {3, 2}));

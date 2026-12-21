@@ -1,0 +1,46 @@
+import array as nd;
+import matrix as linear;
+
+fun numeric_operators() {
+    var values = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6}), {2, 3});
+    var offsets = nd.from_vector({10, 20, 30});
+    var shifted = values + offsets;
+    assert(nd.shape(shifted), {2, 3});
+    assert(nd.get(shifted, {0, 1}), 22);
+    assert(nd.get(shifted, {1, 2}), 36);
+    assert(nd.get(offsets - values, {1, 0}), 6);
+    assert(nd.get(10 - values, {0, 0}), 9);
+    assert(nd.get(values - 1, {0, 0}), 0);
+    assert(nd.get(values * offsets, {1, 1}), 100);
+    assert(nd.get(2 * values, {1, 1}), 10);
+    assert(nd.get(values / 2, {0, 0}), 0.5);
+    assert(nd.get(12 / values, {1, 2}), 2);
+    assert(nd.get(-values, {1, 1}), -5);
+    assert(nd.shape(nd.zeros({0, 3}) + offsets), {0, 3});
+    shifted += 1;
+    assert(nd.get(shifted, {0, 0}), 12);
+    shifted -= 2;
+    shifted *= 2;
+    shifted /= 4;
+    assert(nd.get(shifted, {0, 0}), 5);
+    assert(nd.get(values, {0, 0}), 1);
+}
+
+fun legacy_multiply() {
+    var left = [[1, 2], [3, 4]];
+    var right = [[5, 6], [7, 8]];
+    var product = left * right;
+    assert(product[0][0], 19);
+    assert(product[1][1], 50);
+    var elementwise = nd.from_matrix(left) * nd.from_matrix(right);
+    assert(nd.get(elementwise, {0, 0}), 5);
+    assert(nd.get(elementwise, {1, 1}), 32);
+    assert(linear.det(left), -2);
+}
+
+numeric_operators();
+legacy_multiply();
+
+var global_total = nd.from_vector({2});
+global_total += 3;
+assert(nd.get(global_total, {0}), 5);

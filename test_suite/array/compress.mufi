@@ -1,0 +1,27 @@
+import array as nd;
+
+var a = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6}), {2, 3});
+var rows = nd.compress(a, nd.any(a > 4, 1));
+assert(nd.shape(rows), {1, 3});
+assert(rows[0, 0], 4);
+assert(rows[0, 2], 6);
+rows[0, 0] = 9;
+assert(a[1, 0], 4);
+
+var columns = nd.compress(a, nd.from_vector({1, 0, 1}) > 0, -1);
+assert(nd.shape(columns), {2, 2});
+assert(columns[0, 1], 3);
+assert(columns[1, 0], 4);
+assert(columns[1, 1], 6);
+
+var flags = nd.compress(a > 4, nd.any(a > 4, 0), 1);
+assert(flags[0, 0], false);
+assert(flags[1, 1], true);
+assert(nd.shape(nd.compress(a, nd.zeros({2}) > 0)), {0, 3});
+assert(nd.shape(nd.compress(nd.zeros({2, 0}), nd.zeros({2}) == 0)), {2, 0});
+assert(nd.shape(nd.compress(nd.zeros({2, 0}), nd.zeros({0}) == 0, 1)), {2, 0});
+
+var cube = nd.reshape(a, {1, 2, 3});
+var middle = nd.compress(cube, nd.from_vector({0, 1}) > 0, 1);
+assert(nd.shape(middle), {1, 1, 3});
+assert(nd.flatten(middle)[2], 6);

@@ -1,0 +1,35 @@
+import array as nd;
+import math as numbers;
+import matrix as linear;
+
+fun check_product(a, l, u, p) {
+    var pa = nd.matmul(p, a);
+    var lu = nd.matmul(l, u);
+    foreach (row in 0..3) {
+        foreach (col in 0..3) {
+            assert(numbers.abs(nd.get(pa, {row, col}) - nd.get(lu, {row, col})) < 0.0000000001, true);
+            if (row < col) assert(nd.get(l, {row, col}), 0);
+            if (row > col) assert(nd.get(u, {row, col}), 0);
+        }
+        assert(nd.get(l, {row, row}), 1);
+    }
+}
+
+var a = nd.reshape(nd.from_vector({2, 1, 0, 1, 1, 1, 4, 4, 1}), {3, 3});
+var factors = nd.lu(a);
+assert(nd.get(factors["P"], {0, 2}), 1);
+assert(nd.get(factors["P"], {1, 0}), 1);
+assert(nd.get(factors["L"], {1, 0}), 0.5);
+assert(nd.get(factors["L"], {2, 0}), 0.25);
+check_product(a, factors["L"], factors["U"], factors["P"]);
+assert(nd.get(a, {0, 0}), 2);
+
+var old = linear.zeros(3, 3);
+foreach (row in 0..3) {
+    foreach (col in 0..3) {
+        old[row][col] = nd.get(a, {row, col});
+    }
+}
+var legacy = linear.lu(old);
+check_product(a, nd.from_matrix(legacy["L"]), nd.from_matrix(legacy["U"]), nd.from_matrix(legacy["P"]));
+assert(nd.shape(nd.lu(nd.zeros({0, 0}))["L"]), {0, 0});

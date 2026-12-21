@@ -1,0 +1,37 @@
+import array as nd;
+import tensor as legacy;
+
+fun check_shared_tensor() {
+    var tensor = legacy.tensor_eye(3);
+    assert(nd.shape(tensor), {3, 3});
+    legacy.tensor_set_2d(tensor, 0, 1, 4.0);
+    assert(nd.get(tensor, {0, 1}), 4);
+    nd.set(tensor, {2, 0}, 3);
+    assert(legacy.tensor_get_2d(tensor, 2, 0), 3);
+    var transposed = legacy.tensor_transpose(tensor);
+    assert(nd.get(transposed, {1, 0}), 4);
+    assert(nd.get(transposed, {0, 2}), 3);
+    var flattened = legacy.tensor_flatten(transposed);
+    assert(nd.shape(flattened), {9});
+    assert(legacy.tensor_get_1d(flattened, 3), 4);
+    assert(legacy.tensor_sum(tensor), nd.sum(tensor));
+}
+
+fun check_arithmetic() {
+    var a = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6}), {2, 3});
+    var b = nd.ones({2, 3});
+    assert(nd.get(legacy.tensor_add_scalar(a, 3.0), {1, 2}), 9);
+    assert(nd.get(legacy.tensor_scalar_multiply(a, 2.0), {1, 2}), 12);
+    assert(nd.get(legacy.tensor_add(a, b), {0, 0}), 2);
+    assert(nd.get(legacy.tensor_subtract(a, b), {0, 0}), 0);
+    assert(nd.get(legacy.tensor_elem_multiply(a, b), {1, 1}), 5);
+    assert(nd.get(legacy.tensor_elem_divide(a, b), {0, 2}), 3);
+    assert(nd.get(a, {0, 0}), 1);
+    var empty = nd.zeros({0, 3});
+    assert(legacy.tensor_mean(empty), 0);
+    assert(nd.shape(legacy.tensor_flatten(empty)), {0});
+    assert(nd.shape(legacy.tensor_transpose(empty)), {3, 0});
+}
+
+check_shared_tensor();
+check_arithmetic();

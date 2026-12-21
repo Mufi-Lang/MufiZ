@@ -1,0 +1,41 @@
+import array as nd;
+
+fun check_membership() {
+    var nan = nd.ln(nd.from_vector({-1}));
+    var candidates = nd.concatenate(nd.from_vector({4, 0}), nan);
+    var a = nd.reshape(nd.concatenate(nd.from_vector({1, 4, -0.0, 5, 4}), nan), {2, 3});
+    var mask = nd.isin(a, candidates);
+    assert(nd.shape(mask), {2, 3});
+    assert(mask[0, 0], false);
+    assert(mask[0, 1], true);
+    assert(mask[0, 2], true);
+    assert(mask[1, 2], true);
+    assert(nd.count_nonzero(mask), 4);
+    assert(nd.any(nd.isin(a, nd.zeros({0}))), false);
+    var flags = nd.isin(a > 3, nd.full({2, 2}, true));
+    assert(flags[0, 0], false);
+    assert(flags[0, 1], true);
+}
+
+fun check_insertion() {
+    var sorted = nd.from_vector({0, 2, 2, 5});
+    assert(nd.searchsorted(sorted, 2), 1);
+    assert(nd.searchsorted(sorted, 2, "right"), 3);
+    assert(nd.searchsorted(sorted, -1), 0);
+    assert(nd.searchsorted(sorted, 6), 4);
+    assert(nd.searchsorted(nd.zeros({0}), 5, "right"), 0);
+
+    var queries = nd.reshape(nd.from_vector({2, 3, -1, 5}), {2, 2});
+    var found = nd.searchsorted(sorted, queries, "right");
+    assert(nd.shape(found), {2, 2});
+    assert(nd.all(nd.flatten(found) == nd.from_vector({3, 3, 0, 4})), true);
+
+    var nan = nd.ln(nd.from_vector({-1}))[0];
+    var special = nd.from_vector({0, nan, nan});
+    assert(nd.searchsorted(special, 100), 1);
+    assert(nd.searchsorted(special, nan), 1);
+    assert(nd.searchsorted(special, nan, "right"), 3);
+}
+
+check_membership();
+check_insertion();

@@ -1,0 +1,22 @@
+import array as nd;
+import math as numbers;
+
+assert(nd.all(nd.arange(4) == nd.from_vector({0, 1, 2, 3})), true);
+assert(nd.all(nd.arange(2, 5) == nd.from_vector({2, 3, 4})), true);
+assert(nd.all(nd.arange(1, -1, -0.5) == nd.from_vector({1, 0.5, 0, -0.5})), true);
+assert(nd.all(nd.arange(0, 0.75, 0.25) == nd.from_vector({0, 0.25, 0.5})), true);
+assert(nd.shape(nd.arange(5, 1)), {0});
+assert(nd.shape(nd.arange(-1, 1, -1)), {0});
+assert(nd.shape(nd.arange(1, 1, -1)), {0});
+assert(nd.shape(nd.arange(-1)), {0});
+
+var stop = 0.3;
+var fractional = nd.arange(0, stop, 0.1);
+assert(nd.shape(fractional), {3});
+assert(fractional[-1] < stop, true);
+
+var big = numbers.exp(709) * 2;
+var wide = nd.arange(-big, big, big);
+assert(nd.shape(wide), {2});
+assert(wide[0], -big);
+assert(wide[1], 0);

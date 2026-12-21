@@ -1,0 +1,48 @@
+import array as nd;
+import math as numbers;
+
+fun close(actual, expected) {
+    assert(numbers.abs(actual - expected) < 0.0000000001, true);
+}
+
+fun check_inverse() {
+    var a = nd.reshape(nd.from_vector({0, 2, 1, 3}), {2, 2});
+    var inverse = nd.inv(a);
+    close(nd.det(a), -2);
+    close(nd.get(inverse, {0, 0}), -1.5);
+    close(nd.get(inverse, {0, 1}), 1);
+    close(nd.get(inverse, {1, 0}), 0.5);
+    close(nd.get(inverse, {1, 1}), 0);
+    var left = nd.matmul(inverse, a);
+    var right = nd.matmul(a, inverse);
+    var identity = nd.eye(2);
+    foreach (row in 0..2) {
+        foreach (col in 0..2) {
+            close(nd.get(left, {row, col}), nd.get(identity, {row, col}));
+            close(nd.get(right, {row, col}), nd.get(identity, {row, col}));
+        }
+    }
+    assert(nd.get(a, {0, 0}), 0);
+    assert(nd.det(nd.zeros({2, 2})), 0);
+    assert(nd.det(nd.eye(0)), 1);
+    assert(nd.shape(nd.inv(nd.eye(0))), {0, 0});
+}
+
+fun check_scaled_determinant() {
+    var big = numbers.exp(700);
+    var tiny = numbers.exp(-700);
+    var a = nd.zeros({4, 4});
+    nd.set(a, {0, 0}, big);
+    nd.set(a, {1, 1}, big);
+    nd.set(a, {2, 2}, tiny);
+    nd.set(a, {3, 3}, tiny);
+    close(nd.det(a), 1);
+    nd.set(a, {0, 0}, tiny);
+    nd.set(a, {1, 1}, tiny);
+    nd.set(a, {2, 2}, big);
+    nd.set(a, {3, 3}, big);
+    close(nd.det(a), 1);
+}
+
+check_inverse();
+check_scaled_determinant();

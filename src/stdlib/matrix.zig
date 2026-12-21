@@ -258,13 +258,14 @@ fn solve_impl(_: i32, args: [*]Value) Value {
 
     if (a.rows != a.cols or a.rows != b.rows)
         return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "solve() requires a square coefficient matrix and matching right-hand rows.", .{});
-    if (!requireFinite(a) or !requireFinite(b)) return Value.init_nil();
-    const x = a.solve(b);
-    if (x == null) {
-        return stdlib_core.diagnosticError(error.SingularMatrix, "SINGULAR_MATRIX", "The coefficient matrix is singular.", .{});
-    }
-
-    return Value.init_obj(@ptrCast(x.?));
+    const x = a.solveChecked(b) catch |err| switch (err) {
+        error.SingularMatrix => return stdlib_core.diagnosticError(error.SingularMatrix, "SINGULAR_MATRIX", "The coefficient matrix is singular.", .{}),
+        error.OutOfMemory => return stdlib_core.diagnosticError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not allocate the linear solve workspace.", .{}),
+        error.NumericalFailure => return stdlib_core.diagnosticError(error.NumericalFailure, "NUMERICAL_FAILURE", "A linear solve produced a non-finite intermediate or result.", .{}),
+        error.InvalidArgument => return stdlib_core.diagnosticError(error.NumericalFailure, "NUMERICAL_FAILURE", "This matrix operation requires finite entries.", .{}),
+        error.DimensionMismatch => unreachable,
+    };
+    return Value.init_obj(@ptrCast(x));
 }
 
 fn qr_impl(_: i32, args: [*]Value) Value {

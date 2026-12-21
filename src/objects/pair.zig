@@ -3,7 +3,7 @@ const std = @import("std");
 const mem_utils = @import("../mem_utils.zig");
 const object_h = @import("../object.zig");
 const Obj = object_h.Obj;
-const allocateObject = object_h.allocateObject;
+const allocateObjectChecked = object_h.allocateObjectChecked;
 const value_h = @import("../value.zig");
 const Value = value_h.Value;
 const __obj = @import("obj.zig");
@@ -21,7 +21,11 @@ pub const ObjPair = struct {
 
     /// Creates a new pair object with the given key and value
     pub fn create(key: Value, value: Value) *ObjPair {
-        const pair = @as(*ObjPair, @ptrCast(@alignCast(allocateObject(@sizeOf(ObjPair), .OBJ_PAIR))));
+        return createChecked(key, value) catch @panic("Failed to allocate object memory");
+    }
+
+    pub fn createChecked(key: Value, value: Value) error{OutOfMemory}!*ObjPair {
+        const pair: *ObjPair = @ptrCast(@alignCast(try allocateObjectChecked(@sizeOf(ObjPair), .OBJ_PAIR)));
         pair.key = key;
         pair.value = value;
 

@@ -2,6 +2,7 @@ const output = @import("../output.zig");
 const std = @import("std");
 
 const mem_utils = @import("../mem_utils.zig");
+const Tensor = @import("tensor.zig").Tensor;
 const allocateObjectChecked = @import("../object.zig").allocateObjectChecked;
 const obj_h = @import("obj.zig");
 const Obj = obj_h.Obj;
@@ -13,7 +14,8 @@ pub const FloatVector = struct {
     size: usize, // Current capacity
     count: usize, // Current number of elements
     pos: usize, // Current position for iterator methods
-    data: []f64, // Underlying data storage
+    data: []f64, // Alias of the backing array at its current capacity
+    storage: ?*Tensor,
     sorted: bool, // Whether the vector is sorted
 
     const Self = *@This();
@@ -31,14 +33,18 @@ pub const FloatVector = struct {
     pub fn initChecked(initial_capacity: usize) error{OutOfMemory}!Self {
         const capacity = if (initial_capacity == 0) 8 else initial_capacity;
         const allocator = mem_utils.getAllocator();
+        const vector: Self = @ptrCast(@alignCast(try allocateObjectChecked(@sizeOf(FloatVector), .OBJ_FVECTOR)));
+        vector.storage = null;
+        vector.data = &.{};
         const data = try mem_utils.alloc(allocator, f64, capacity);
         errdefer mem_utils.free(allocator, data);
-        const vector: Self = @ptrCast(@alignCast(try allocateObjectChecked(@sizeOf(FloatVector), .OBJ_FVECTOR)));
+        const storage = Tensor.takeFloatsChecked(&.{capacity}, data) catch return error.OutOfMemory;
         vector.size = capacity;
         vector.count = 0;
         vector.pos = 0;
         vector.sorted = false;
-        vector.data = data;
+        vector.storage = storage;
+        vector.data = storage.data;
 
         return vector;
     }
@@ -56,9 +62,6 @@ pub const FloatVector = struct {
 
     pub fn deinit(self: Self) void {
         const allocator = mem_utils.getAllocator();
-        if (self.data.len > 0) {
-            mem_utils.free(allocator, self.data);
-        }
         const self_slice = @as([*]u8, @ptrCast(self))[0..@sizeOf(FloatVector)];
         mem_utils.free(allocator, self_slice);
     }
@@ -127,14 +130,17 @@ pub const FloatVector = struct {
     fn ensureCapacity(self: Self, needed_capacity: usize) void {
         if (self.size >= needed_capacity) return;
 
-        const new_size = @max(needed_capacity, self.size * 2);
-        const allocator = mem_utils.getAllocator();
-        const new_data = mem_utils.realloc(allocator, self.data, new_size) catch {
+        self.resizeCapacity(@max(needed_capacity, self.size *| 2));
+    }
+
+    fn resizeCapacity(self: Self, capacity: usize) void {
+        const storage = self.storage.?;
+        storage.resizeVectorStorage(capacity) catch {
             std.debug.print("Failed to reallocate memory for FloatVector data\n", .{});
             std.process.exit(1);
         };
-        self.data = new_data;
-        self.size = new_size;
+        self.data = storage.data;
+        self.size = capacity;
     }
 
     /// Explicitly reserves capacity for the vector.
@@ -150,26 +156,8 @@ pub const FloatVector = struct {
     /// Use this to reduce memory usage when the vector won't grow much.
     /// @param extra_buffer Additional capacity to reserve beyond current count
     pub fn shrinkToFit(self: Self, extra_buffer: usize) void {
-        if (self.count == 0) {
-            if (self.size > 0) {
-                const allocator = mem_utils.getAllocator();
-                mem_utils.free(allocator, self.data);
-                self.data = &[_]f64{};
-                self.size = 0;
-            }
-            return;
-        }
-
-        const new_size = self.count + extra_buffer;
-        if (new_size >= self.size) return;
-
-        const allocator = mem_utils.getAllocator();
-        const new_data = mem_utils.realloc(allocator, self.data, new_size) catch {
-            std.debug.print("Failed to reallocate memory for FloatVector data\n", .{});
-            std.process.exit(1);
-        };
-        self.data = new_data;
-        self.size = new_size;
+        const capacity = if (self.count == 0) 0 else self.count +| extra_buffer;
+        if (capacity < self.size) self.resizeCapacity(capacity);
     }
 
     pub fn push(self: Self, value: f64) void {
@@ -1218,4 +1206,29 @@ pub inline fn compare_double(a: f64, b: f64) i32 {
     if (a < b) return -1;
     if (a > b) return 1;
     return 0;
+}
+
+test "vector capacity changes keep the backing array in sync" {
+    const lib = @import("../lib.zig");
+    try lib.init(.{});
+    defer lib.deinit();
+
+    const vector = try FloatVector.initChecked(1);
+    vector.push(10);
+    vector.push(20);
+    vector.reserve(17);
+    try std.testing.expectEqual(@as(usize, 17), vector.storage.?.shape[0]);
+    try std.testing.expectEqual(vector.data.ptr, vector.storage.?.data.ptr);
+    try std.testing.expectEqualSlices(f64, &.{ 10, 20 }, vector.data[0..vector.count]);
+
+    vector.shrinkToFit(0);
+    try std.testing.expectEqual(@as(usize, 2), vector.storage.?.shape[0]);
+    try std.testing.expectEqualSlices(f64, &.{ 10, 20 }, vector.storage.?.data);
+
+    vector.clearAndShrink(true);
+    try std.testing.expectEqual(@as(usize, 0), vector.storage.?.size());
+    try std.testing.expectEqual(@as(usize, 0), vector.storage.?.stride[0]);
+    vector.push(30);
+    try std.testing.expectEqual(@as(usize, 1), vector.storage.?.shape[0]);
+    try std.testing.expectEqual(@as(f64, 30), vector.storage.?.data[0]);
 }

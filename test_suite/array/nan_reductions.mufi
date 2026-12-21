@@ -1,0 +1,59 @@
+import array as nd;
+import math as numbers;
+
+var infinity = nd.cond(nd.zeros({1, 1}));
+var nan = infinity - infinity;
+var a = nd.reshape(nd.from_vector({nan, 2, 4, nan, nan, nan, -1, nan, 7}), {3, 3});
+assert(nd.nansum(a), 12);
+assert(nd.nanmean(a), 3);
+assert(nd.nanmin(a), -1);
+assert(nd.nanmax(a), 7);
+assert(numbers.isnan(nd.min(a)), true);
+
+var totals = nd.nansum(a, -1);
+assert(nd.all(totals == nd.from_vector({6, 0, 6})), true);
+var means = nd.nanmean(a, 1);
+assert(means[0], 3);
+assert(numbers.isnan(means[1]), true);
+assert(nd.nanmin(a, 0)[0], -1);
+assert(nd.nanmax(a, 0)[2], 7);
+assert(numbers.isnan(nd.nanmax(a, 1)[1]), true);
+assert(nd.nansum(nd.zeros({0})), 0);
+assert(numbers.isnan(nd.nanmean(nd.zeros({0}))), true);
+assert(nd.all(nd.nansum(nd.zeros({2, 0}), 1) == 0), true);
+assert(nd.all(nd.isnan(nd.nanmean(nd.zeros({2, 0}), 1))), true);
+assert(nd.shape(nd.nanmax(nd.zeros({2, 0}), 0)), {0});
+assert(nd.nanmin(nd.from_vector({nan, infinity})), infinity);
+assert(nd.nanmax(nd.from_vector({nan, -infinity})), -infinity);
+
+fun check_dispersion() {
+    var a = nd.reshape(nd.from_vector({nan, 2, 4, nan, nan, nan, 9, nan, nan}), {3, 3});
+    var variance = nd.nanvar(a, -1);
+    var deviation = nd.nanstd(a, 1);
+    assert(variance[0], 1);
+    assert(deviation[0], 1);
+    assert(numbers.isnan(variance[1]), true);
+    assert(deviation[2], 0);
+    assert(numbers.isnan(nd.nanvar(nd.zeros({0}))), true);
+    assert(nd.all(nd.isnan(nd.nanstd(nd.zeros({2, 0}), 1))), true);
+    assert(numbers.isnan(nd.nanstd(nd.from_vector({infinity, nan}))), true);
+    assert(nd.nanvar(nd.from_vector({nan, 1000000000000.0, 1000000000002.0})), 1);
+    assert(numbers.isnan(nd.stddev(a)), true);
+}
+
+fun check_substitutions() {
+    var a = nd.reshape(nd.from_vector({nan, infinity, -infinity, 9}), {2, 2});
+    var clean = nd.nan_to_num(a, 7, 5, -5);
+    assert(nd.shape(clean), {2, 2});
+    assert(nd.all(nd.flatten(clean) == nd.from_vector({7, 5, -5, 9})), true);
+    assert(nd.isnan(a)[0, 0], true);
+    var defaults = nd.nan_to_num(a);
+    assert(defaults[0, 0], 0);
+    assert(nd.all(nd.isfinite(defaults)), true);
+    assert(defaults[0, 1] > 0, true);
+    assert(defaults[1, 0], -defaults[0, 1]);
+    assert(nd.shape(nd.nan_to_num(nd.zeros({2, 0}))), {2, 0});
+}
+
+check_dispersion();
+check_substitutions();

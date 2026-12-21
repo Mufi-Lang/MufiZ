@@ -4,21 +4,26 @@ const object_h = @import("../object.zig");
 const Tensor = object_h.Tensor;
 const stdlib_core = @import("../stdlib_core.zig");
 
-fn checkTensorSize(rows: usize, cols: usize) bool {
-    if (rows > std.math.maxInt(usize) / @sizeOf(f64) / cols) {
-        _ = stdlib_core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Tensor dimensions {d} by {d} exceed the addressable range.", .{ rows, cols });
-        return false;
-    }
-    return true;
+fn tensorResult(result: anytype) Value {
+    const value = result catch |err| return tensorFailure(err);
+    return Value.init_obj(@ptrCast(value));
+}
+
+fn tensorFailure(err: anyerror) Value {
+    return switch (err) {
+        error.OutOfMemory => stdlib_core.diagnosticError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not allocate the tensor result.", .{}),
+        error.NumberOutOfRange => stdlib_core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Tensor dimensions exceed the addressable range.", .{}),
+        error.DimensionMismatch => stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Tensors must have the same shape.", .{}),
+        error.DivisionByZero => stdlib_core.diagnosticError(error.DivisionByZero, "DIVISION_BY_ZERO", "Tensor division requires every divisor element to be nonzero.", .{}),
+        else => unreachable,
+    };
 }
 
 fn tensor_eye_impl(_: i32, args: [*]Value) Value {
     const size = args[0].as_int();
     if (size <= 0)
         return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "tensor_eye() requires a positive size, got {d}.", .{size});
-    const n: usize = @intCast(size);
-    if (!checkTensorSize(n, n)) return Value.init_nil();
-    return Value.init_obj(@ptrCast(Tensor.eye(n)));
+    return tensorResult(Tensor.identityChecked(@intCast(size)));
 }
 
 fn tensor_rank_impl(_: i32, args: [*]Value) Value {
@@ -89,17 +94,14 @@ fn tensor_mean_impl(_: i32, argv: [*]Value) Value {
 
 fn tensor_flatten_impl(_: i32, argv: [*]Value) Value {
     const t = argv[0].as_tensor();
-    const flattened = t.flatten();
-    return Value.init_obj(@ptrCast(flattened));
+    return tensorResult(t.reshapeChecked(&.{t.size()}));
 }
 
 fn tensor_transpose_impl(_: i32, argv: [*]Value) Value {
     const t = argv[0].as_tensor();
-    const result = t.transpose();
-    if (result == null) {
+    if (t.rank != 2)
         return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Transpose only works on 2D tensors", .{});
-    }
-    return Value.init_obj(@ptrCast(result.?));
+    return tensorResult(t.transposeAxesChecked(null));
 }
 
 fn tensor_matmul_impl(_: i32, argv: [*]Value) Value {
@@ -114,58 +116,17 @@ fn tensor_matmul_impl(_: i32, argv: [*]Value) Value {
     return Value.init_obj(@ptrCast(result));
 }
 
-fn tensor_add_scalar_impl(_: i32, argv: [*]Value) Value {
-    const t = argv[0].as_tensor();
-    const scalar = argv[1].as_num_double();
-    const result = t.addScalar(scalar);
-    return Value.init_obj(@ptrCast(result));
-}
-
-fn tensor_scalar_multiply_impl(_: i32, argv: [*]Value) Value {
-    const t = argv[0].as_tensor();
-    const scalar = argv[1].as_num_double();
-    const result = t.scalarMultiply(scalar);
-    return Value.init_obj(@ptrCast(result));
-}
-
-fn tensor_add_impl(_: i32, argv: [*]Value) Value {
-    const t1 = argv[0].as_tensor();
-    const t2 = argv[1].as_tensor();
-    if (t1.add(t2)) |result| {
-        return Value.init_obj(@ptrCast(result));
-    } else {
-        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Tensors must have the same shape", .{});
-    }
-}
-
-fn tensor_subtract_impl(_: i32, argv: [*]Value) Value {
-    const t1 = argv[0].as_tensor();
-    const t2 = argv[1].as_tensor();
-    if (t1.subtract(t2)) |result| {
-        return Value.init_obj(@ptrCast(result));
-    } else {
-        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Tensors must have the same shape", .{});
-    }
-}
-
-fn tensor_elem_multiply_impl(_: i32, argv: [*]Value) Value {
-    const t1 = argv[0].as_tensor();
-    const t2 = argv[1].as_tensor();
-    if (t1.multiply(t2)) |result| {
-        return Value.init_obj(@ptrCast(result));
-    } else {
-        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Tensors must have the same shape", .{});
-    }
-}
-
-fn tensor_elem_divide_impl(_: i32, argv: [*]Value) Value {
-    const t1 = argv[0].as_tensor();
-    const t2 = argv[1].as_tensor();
-    if (!std.mem.eql(usize, t1.shape, t2.shape))
-        return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Tensors must have the same shape.", .{});
-    const result = t1.divide(t2) orelse
-        return stdlib_core.diagnosticError(error.DivisionByZero, "DIVISION_BY_ZERO", "Tensor division requires every divisor element to be nonzero.", .{});
-    return Value.init_obj(@ptrCast(result));
+fn arithmetic(comptime operation: Tensor.Arithmetic, comptime scalar: bool) type {
+    return struct {
+        fn call(_: i32, args: [*]Value) Value {
+            const left: Tensor.Operand = .{ .array = args[0].as_tensor() };
+            const right: Tensor.Operand = if (scalar)
+                .{ .scalar = args[1].as_num_double() }
+            else
+                .{ .array = args[1].as_tensor() };
+            return tensorResult(Tensor.arithmeticChecked(operation, left, right));
+        }
+    };
 }
 
 // Function definitions
@@ -286,7 +247,7 @@ pub const tensor_add_scalar = stdlib_core.DefineFunction(
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor", .type = .tensor }, .{ .name = "scalar", .type = .double } },
     .object,
     &[_][]const u8{"tensor_add_scalar(t, 5.0)"},
-    tensor_add_scalar_impl,
+    arithmetic(.add, true).call,
 );
 
 pub const tensor_scalar_multiply = stdlib_core.DefineFunction(
@@ -296,7 +257,7 @@ pub const tensor_scalar_multiply = stdlib_core.DefineFunction(
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor", .type = .tensor }, .{ .name = "scalar", .type = .double } },
     .object,
     &[_][]const u8{"tensor_scalar_multiply(t, 2.0)"},
-    tensor_scalar_multiply_impl,
+    arithmetic(.multiply, true).call,
 );
 
 pub const tensor_add = stdlib_core.DefineFunction(
@@ -306,7 +267,7 @@ pub const tensor_add = stdlib_core.DefineFunction(
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor1", .type = .tensor }, .{ .name = "tensor2", .type = .tensor } },
     .object,
     &[_][]const u8{"tensor_add(t1, t2)"},
-    tensor_add_impl,
+    arithmetic(.add, false).call,
 );
 
 pub const tensor_subtract = stdlib_core.DefineFunction(
@@ -316,7 +277,7 @@ pub const tensor_subtract = stdlib_core.DefineFunction(
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor1", .type = .tensor }, .{ .name = "tensor2", .type = .tensor } },
     .object,
     &[_][]const u8{"tensor_subtract(t1, t2)"},
-    tensor_subtract_impl,
+    arithmetic(.subtract, false).call,
 );
 
 pub const tensor_elem_multiply = stdlib_core.DefineFunction(
@@ -326,7 +287,7 @@ pub const tensor_elem_multiply = stdlib_core.DefineFunction(
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor1", .type = .tensor }, .{ .name = "tensor2", .type = .tensor } },
     .object,
     &[_][]const u8{"tensor_elem_multiply(t1, t2)"},
-    tensor_elem_multiply_impl,
+    arithmetic(.multiply, false).call,
 );
 
 pub const tensor_elem_divide = stdlib_core.DefineFunction(
@@ -336,7 +297,7 @@ pub const tensor_elem_divide = stdlib_core.DefineFunction(
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor1", .type = .tensor }, .{ .name = "tensor2", .type = .tensor } },
     .object,
     &[_][]const u8{"tensor_elem_divide(t1, t2)"},
-    tensor_elem_divide_impl,
+    arithmetic(.divide, false).call,
 );
 
 pub const tensor_matmul = stdlib_core.DefineFunction(

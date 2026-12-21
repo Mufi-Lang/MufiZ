@@ -1,0 +1,70 @@
+import array as nd;
+import math as numbers;
+
+fun close(actual, expected) {
+    assert(numbers.abs(actual - expected) < 0.000000001, true);
+}
+
+fun check_finite() {
+    var a = nd.reshape(nd.from_vector({1000, 1000, -1000, -1001}), {2, 2});
+    var weights = nd.softmax(a);
+    assert(nd.shape(weights), {2, 2});
+    close(weights[0, 0], 0.5);
+    close(weights[1, 0], 0.7310585786300049);
+    close(weights[1, 1], 0.2689414213699951);
+    close(nd.sum(weights, -1)[1], 1);
+    close(nd.softmax(a, 0)[0, 1], 1);
+    var totals = nd.logsumexp(a, -1);
+    close(totals[0], 1000 + numbers.ln(2));
+    close(totals[1], -999.6867383124818);
+    close(nd.logsumexp(a), totals[0]);
+    assert(nd.logsumexp(nd.from_vector({0, -40}), 0) > 0, true);
+}
+
+fun check_nonfinite() {
+    var infinity = nd.cond(nd.zeros({1, 1}));
+    var a = nd.from_vector({infinity, 0, infinity, -infinity});
+    assert(nd.all(nd.softmax(a) == nd.from_vector({0.5, 0, 0.5, 0})), true);
+    assert(nd.logsumexp(a), infinity);
+    assert(nd.logsumexp(nd.zeros({0})), -infinity);
+    assert(nd.logsumexp(nd.zeros({2, 0}), 1)[0], -infinity);
+    assert(nd.shape(nd.logsumexp(nd.zeros({2, 0}), 0)), {0});
+    assert(nd.shape(nd.softmax(nd.zeros({2, 0}))), {2, 0});
+    assert(nd.all(nd.isnan(nd.softmax(nd.full({2}, -infinity)))), true);
+    var mixed = nd.from_vector({infinity, infinity - infinity});
+    assert(nd.all(nd.isnan(nd.softmax(mixed))), true);
+    assert(numbers.isnan(nd.logsumexp(mixed)), true);
+}
+
+check_finite();
+check_nonfinite();
+
+fun check_log_probabilities() {
+    var a = nd.reshape(nd.from_vector({1000, 0, 1000, -1000}), {2, 2});
+    var logs = nd.log_softmax(a, -1);
+    assert(nd.shape(logs), {2, 2});
+    assert(logs[0, 1], -1000);
+    assert(logs[1, 1], -2000);
+    close(nd.exp(nd.log_softmax(a, 0))[1, 0], 0.5);
+    var infinity = nd.cond(nd.zeros({1, 1}));
+    var special = nd.log_softmax(nd.from_vector({infinity, 0, infinity}));
+    close(special[0], -numbers.ln(2));
+    assert(special[1], -infinity);
+    assert(nd.all(nd.isnan(nd.log_softmax(nd.full({2}, -infinity)))), true);
+}
+
+fun check_elementwise() {
+    var a = nd.from_vector({-1000, 0, 1000});
+    assert(nd.all(nd.sigmoid(a) == nd.from_vector({0, 0.5, 1})), true);
+    var soft = nd.softplus(a);
+    assert(soft[0], 0);
+    close(soft[1], numbers.ln(2));
+    assert(soft[2], 1000);
+    assert(nd.softplus(nd.from_vector({-40}))[0] > 0, true);
+    var nan = nd.ln(nd.from_vector({-1}));
+    assert(nd.isnan(nd.sigmoid(nan))[0], true);
+    assert(nd.isnan(nd.softplus(nan))[0], true);
+}
+
+check_log_probabilities();
+check_elementwise();

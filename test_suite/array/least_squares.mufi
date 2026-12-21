@@ -1,0 +1,69 @@
+import array as nd;
+import math as numbers;
+
+fun close(actual, expected) {
+    assert(numbers.abs(actual - expected) < 0.0000000001, true);
+}
+
+fun test_qr(design) {
+    var factors = nd.qr(design);
+    var q = factors[0];
+    var r = factors[1];
+    assert(nd.shape(q), {4, 2});
+    assert(nd.shape(r), {2, 2});
+    assert(nd.get(r, {1, 0}), 0);
+
+    var gram = nd.matmul(nd.transpose(q), q);
+    foreach (row in 0..2) {
+        foreach (col in 0..2) {
+            close(nd.get(gram, {row, col}), row == col ? 1 : 0);
+        }
+    }
+    var reconstruction = nd.matmul(q, r);
+    foreach (row in 0..4) {
+        foreach (col in 0..2) {
+            close(nd.get(reconstruction, {row, col}), nd.get(design, {row, col}));
+        }
+    }
+}
+
+fun test_fit(design) {
+    var observations = nd.from_vector({2, 2, 4, 4});
+    var fit = nd.least_squares(design, observations);
+    assert(nd.shape(fit), {2});
+    close(nd.get(fit, {0}), 1.8);
+    close(nd.get(fit, {1}), 0.8);
+    var predictions = nd.matmul(design, nd.reshape(fit, {2, 1}));
+    var residual = nd.subtract(predictions, nd.reshape(observations, {4, 1}));
+    close(nd.get(residual, {0, 0}), -0.2);
+    close(nd.get(residual, {1, 0}), 0.6);
+    var projected = nd.matmul(nd.transpose(design), residual);
+    close(nd.get(projected, {0, 0}), 0);
+    close(nd.get(projected, {1, 0}), 0);
+    assert(nd.get(design, {0, 0}), 1);
+    assert(nd.get(observations, {0}), 2);
+}
+
+fun test_multiple_rhs(design) {
+    var observations = nd.reshape(nd.from_vector({2, 1, 2, 3, 4, 5, 4, 7}), {4, 2});
+    var fit = nd.least_squares(design, observations);
+    assert(nd.shape(fit), {2, 2});
+    close(nd.get(fit, {0, 0}), 1.8);
+    close(nd.get(fit, {1, 0}), 0.8);
+    close(nd.get(fit, {0, 1}), 1);
+    close(nd.get(fit, {1, 1}), 2);
+    assert(nd.shape(nd.least_squares(nd.zeros({2, 0}), nd.zeros({2}))), {0});
+}
+
+fun test_scaled_input() {
+    var tiny = numbers.exp(-500);
+    var design = nd.reshape(nd.from_vector({tiny, tiny}), {2, 1});
+    var fit = nd.least_squares(design, nd.from_vector({tiny * 3, tiny * 3}));
+    close(nd.get(fit, {0}), 3);
+}
+
+var design = nd.reshape(nd.from_vector({1, 0, 1, 1, 1, 2, 1, 3}), {4, 2});
+test_qr(design);
+test_fit(design);
+test_multiple_rhs(design);
+test_scaled_input();

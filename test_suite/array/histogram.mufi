@@ -1,0 +1,37 @@
+import array as nd;
+import math as numbers;
+
+var a = nd.reshape(nd.arange(6), {2, 3});
+assert(nd.all(nd.histogram(a, 2) == nd.from_vector({3, 3})), true);
+assert(nd.all(nd.histogram(nd.arange(5), 4) == nd.from_vector({1, 1, 1, 2})), true);
+assert(nd.all(nd.histogram(nd.ones({2, 3}), 3) == nd.from_vector({6, 0, 0})), true);
+assert(nd.histogram(a, 1)[0], 6);
+
+var big = numbers.exp(709) * 2;
+assert(nd.all(nd.histogram(nd.from_vector({-big, 0, big}), 2) == nd.from_vector({1, 2})), true);
+assert(nd.percentile(a, 25), nd.quantile(a, 0.25));
+assert(nd.percentile(a, 0), 0);
+assert(nd.percentile(a, 100), 5);
+assert(nd.all(nd.percentile(a, 50, -1) == nd.median(a, -1)), true);
+
+fun check_custom_bins() {
+    var a = nd.reshape(nd.from_vector({-1, 0, 1, 1.5, 3, 10, 11, 0.5}), {2, 4});
+    var edges = nd.from_vector({0, 1, 3, 10});
+    assert(nd.all(nd.histogram_edges(a, edges) == nd.from_vector({2, 2, 2})), true);
+    assert(nd.all(nd.histogram_edges(nd.zeros({0}), edges) == 0), true);
+    assert(nd.histogram_edges(nd.from_vector({1, 2, 3}), nd.from_vector({1, 3}))[0], 3);
+    var big = numbers.exp(709) * 2;
+    assert(nd.all(nd.histogram_edges(nd.from_vector({-big, 0, big}), nd.from_vector({-big, 0, big})) == nd.from_vector({1, 2})), true);
+}
+
+fun check_label_counts() {
+    var labels = nd.from_vector({3, 0, 3, 1, -0.0});
+    assert(nd.all(nd.bincount(labels) == nd.from_vector({2, 1, 0, 2})), true);
+    assert(nd.all(nd.bincount(labels, 6) == nd.from_vector({2, 1, 0, 2, 0, 0})), true);
+    assert(nd.shape(nd.bincount(labels, 1)), {4});
+    assert(nd.shape(nd.bincount(nd.zeros({0}))), {0});
+    assert(nd.all(nd.bincount(nd.zeros({0}), 3) == nd.zeros({3})), true);
+}
+
+check_custom_bins();
+check_label_counts();

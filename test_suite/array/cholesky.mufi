@@ -1,0 +1,31 @@
+import array as nd;
+import math as numbers;
+
+fun check_factor() {
+    var a = nd.reshape(nd.from_vector({4, 12, -16, 12, 37, -43, -16, -43, 98}), {3, 3});
+    var l = nd.cholesky(a);
+    assert(nd.shape(l), {3, 3});
+    assert(nd.get(l, {0, 0}), 2);
+    assert(nd.get(l, {1, 0}), 6);
+    assert(nd.get(l, {2, 1}), 5);
+    assert(nd.get(l, {2, 2}), 3);
+    assert(nd.get(l, {0, 2}), 0);
+    var reconstructed = nd.matmul(l, nd.transpose(l));
+    foreach (row in 0..3) {
+        foreach (col in 0..3) {
+            assert(nd.get(reconstructed, {row, col}), nd.get(a, {row, col}));
+        }
+    }
+    assert(nd.get(a, {2, 2}), 98);
+}
+
+fun check_scale() {
+    var tiny = numbers.exp(-400);
+    var a = nd.reshape(nd.from_vector({tiny}), {1, 1});
+    var l = nd.cholesky(a);
+    assert(numbers.abs(nd.get(nd.matmul(l, l), {0, 0}) / tiny - 1) < 0.000000000001, true);
+    assert(nd.shape(nd.cholesky(nd.zeros({0, 0}))), {0, 0});
+}
+
+check_factor();
+check_scale();

@@ -1,0 +1,25 @@
+import array as nd;
+import math as numbers;
+
+var a = nd.reshape(nd.arange(1, 9), {2, 4});
+var rows = nd.moving_average(a, 2);
+assert(nd.shape(rows), {2, 3});
+assert(rows[0, 0], 1.5);
+assert(rows[0, 2], 3.5);
+assert(rows[1, 1], 6.5);
+var columns = nd.moving_average(a, 2, -2);
+assert(nd.shape(columns), {1, 4});
+assert(columns[0, 0], 3);
+assert(columns[0, 3], 6);
+assert(nd.all(nd.moving_average(a, 1) == a), true);
+assert(nd.moving_average(a, 4)[1, 0], 6.5);
+assert(nd.shape(nd.moving_average(nd.zeros({0, 3}), 2)), {0, 2});
+
+var large = numbers.exp(709) * 2;
+var wide = nd.moving_average(nd.from_vector({large, large, -large}), 2);
+assert(wide[0], large);
+assert(wide[1], 0);
+
+var mixed = nd.moving_average(nd.from_vector({1, 10000000000000000.0, -10000000000000000.0, 2}), 3);
+assert(numbers.abs(mixed[0] - 1.0 / 3.0) < 0.000000001, true);
+assert(numbers.abs(mixed[1] - 2.0 / 3.0) < 0.000000001, true);

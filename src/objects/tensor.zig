@@ -35,7 +35,7 @@ pub const Tensor = struct {
         return checkedSizeFor(shape, .float);
     }
 
-    fn checkedSizeFor(shape: []const usize, dtype: DType) error{ InvalidArgument, NumberOutOfRange }!usize {
+    pub fn checkedSizeFor(shape: []const usize, dtype: DType) error{ InvalidArgument, NumberOutOfRange }!usize {
         if (shape.len == 0) return error.InvalidArgument;
         if (std.mem.indexOfScalar(usize, shape, 0) != null) return 0;
 
@@ -52,8 +52,20 @@ pub const Tensor = struct {
         return initTyped(dimensions, .float);
     }
 
-    fn initTyped(dimensions: []const usize, dtype: DType) error{ InvalidArgument, NumberOutOfRange, OutOfMemory }!Self {
+    pub fn initTyped(dimensions: []const usize, dtype: DType) error{ InvalidArgument, NumberOutOfRange, OutOfMemory }!Self {
+        return initStorage(dimensions, dtype, null);
+    }
+
+    /// Take ownership of the buffer only on success.
+    pub fn takeFloatsChecked(dimensions: []const usize, data: []f64) error{ InvalidArgument, NumberOutOfRange, OutOfMemory }!Self {
+        return initStorage(dimensions, .float, data);
+    }
+
+    fn initStorage(dimensions: []const usize, dtype: DType, owned: ?[]f64) error{ InvalidArgument, NumberOutOfRange, OutOfMemory }!Self {
         const total = try checkedSizeFor(dimensions, dtype);
+        if (owned) |buffer| {
+            if (buffer.len != total) return error.InvalidArgument;
+        }
         const allocator = mem_utils.getAllocator();
         const shape = try allocator.dupe(usize, dimensions);
         errdefer allocator.free(shape);
@@ -70,11 +82,11 @@ pub const Tensor = struct {
                 step *= shape[axis];
             }
         }
-        const data: []f64 = if (dtype == .float) try allocator.alloc(f64, total) else &.{};
-        errdefer if (data.len != 0) allocator.free(data);
+        const data: []f64 = if (dtype == .float) owned orelse try allocator.alloc(f64, total) else &.{};
+        errdefer if (owned == null and data.len != 0) allocator.free(data);
         const mask: []bool = if (dtype == .boolean) try allocator.alloc(bool, total) else &.{};
         errdefer if (mask.len != 0) allocator.free(mask);
-        @memset(data, 0);
+        if (owned == null) @memset(data, 0);
         @memset(mask, false);
         const tensor: Self = @ptrCast(@alignCast(try allocateObjectChecked(@sizeOf(Tensor), .OBJ_TENSOR)));
         tensor.rank = shape.len;
@@ -84,6 +96,16 @@ pub const Tensor = struct {
         tensor.dtype = dtype;
         tensor.mask_data = mask;
         return tensor;
+    }
+
+    /// Resize an unexposed rank-1 buffer owned by a growable vector.
+    /// The vector tracks how many of its capacity slots are initialized.
+    pub fn resizeVectorStorage(self: Self, capacity: usize) error{OutOfMemory}!void {
+        std.debug.assert(self.dtype == .float and self.rank == 1);
+        _ = checkedSize(&.{capacity}) catch return error.OutOfMemory;
+        self.data = try mem_utils.getAllocator().realloc(self.data, capacity);
+        self.shape[0] = capacity;
+        self.stride[0] = @intFromBool(capacity != 0);
     }
 
     /// Create 1D tensor (vector)
@@ -107,6 +129,15 @@ pub const Tensor = struct {
     /// Total number of elements in tensor
     pub fn size(self: Self) usize {
         return if (self.dtype == .float) self.data.len else self.mask_data.len;
+    }
+
+    pub fn coordinateOffset(self: Self, axis: usize, coordinate: f64) error{ InvalidArgument, IndexOutOfBounds }!usize {
+        if (!std.math.isFinite(coordinate) or @trunc(coordinate) != coordinate)
+            return error.InvalidArgument;
+        const extent: f64 = @floatFromInt(self.shape[axis]);
+        const resolved = if (coordinate < 0) extent + coordinate else coordinate;
+        if (resolved < 0 or resolved >= extent) return error.IndexOutOfBounds;
+        return @as(usize, @intFromFloat(resolved)) * self.stride[axis];
     }
 
     /// Compute linear index from multi-dimensional indices
@@ -201,11 +232,7 @@ pub const Tensor = struct {
 
     /// Create identity matrix (for 2D tensors)
     pub fn eye(n: usize) Self {
-        const t = Tensor.matrix(n, n);
-        for (0..n) |i| {
-            t.set2D(i, i, 1.0);
-        }
-        return t;
+        return identityChecked(n) catch |err| legacyAllocationFailure(err);
     }
 
     /// Create tensor of zeros
@@ -227,6 +254,9 @@ pub const Tensor = struct {
         subtract,
         multiply,
         divide,
+        pow,
+        minimum,
+        maximum,
 
         fn apply(comptime operation: Arithmetic, left: anytype, right: @TypeOf(left)) @TypeOf(left) {
             return switch (operation) {
@@ -234,11 +264,90 @@ pub const Tensor = struct {
                 .subtract => left - right,
                 .multiply => left * right,
                 .divide => left / right,
+                .pow => std.math.pow(f64, left, right),
+                .minimum, .maximum => blk: {
+                    const result = if (operation == .minimum) @min(left, right) else @max(left, right);
+                    if (@TypeOf(left) == f64) {
+                        break :blk if (std.math.isNan(left)) left else if (std.math.isNan(right)) right else result;
+                    }
+                    break :blk @select(f64, left != left, left, @select(f64, right != right, right, result));
+                },
             };
         }
     };
 
-    pub const Operand = union(enum) { array: Self, scalar: f64 };
+    pub const UnaryMath = enum {
+        abs, sqrt, exp, ln, log2, log10, sin, cos, tan, floor, ceil, round, sigmoid, softplus,
+
+        fn apply(comptime operation: UnaryMath, value: anytype) @TypeOf(value) {
+            return switch (operation) {
+                .abs => @abs(value),
+                .sqrt => @sqrt(value),
+                .exp => @exp(value),
+                .ln => @log(value),
+                .log2 => @log2(value),
+                .log10 => @log10(value),
+                .sin => @sin(value),
+                .cos => @cos(value),
+                .tan => @tan(value),
+                .floor => @floor(value),
+                .ceil => @ceil(value),
+                .round => @round(value),
+                .sigmoid => blk: {
+                    const exponential = @exp(-@abs(value));
+                    const denominator = 1 + exponential;
+                    break :blk if (value >= 0) 1 / denominator else exponential / denominator;
+                },
+                .softplus => @max(value, 0) + std.math.log1p(@exp(-@abs(value))),
+            };
+        }
+    };
+
+    pub fn unaryMathChecked(self: Self, comptime operation: UnaryMath) !Self {
+        if (self.dtype != .float) return error.TypeMismatch;
+        const result = try initChecked(self.shape);
+
+        var index: usize = 0;
+        if (comptime switch (operation) {
+            .abs, .sqrt, .floor, .ceil, .round => true,
+            else => false,
+        }) {
+            const width = 4;
+            const Batch = @Vector(width, f64);
+            while (index + width <= self.data.len) : (index += width) {
+                const values: Batch = self.data[index..][0..width].*;
+                result.data[index..][0..width].* = operation.apply(values);
+            }
+        }
+        for (self.data[index..], result.data[index..]) |value, *element| {
+            element.* = operation.apply(value);
+        }
+        return result;
+    }
+
+    pub const NumericPredicate = enum { isnan, isinf, isfinite };
+
+    pub fn numericPredicateChecked(self: Self, comptime predicate: NumericPredicate) !Self {
+        if (self.dtype != .float) return error.TypeMismatch;
+        const result = try initTyped(self.shape, .boolean);
+        for (self.data, result.mask_data) |value, *element| {
+            element.* = switch (predicate) {
+                .isnan => std.math.isNan(value),
+                .isinf => std.math.isInf(value),
+                .isfinite => std.math.isFinite(value),
+            };
+        }
+        return result;
+    }
+
+    pub const Operand = union(enum) {
+        array: Self,
+        scalar: f64,
+
+        fn shape(self: Operand) []const usize {
+            return if (self == .array) self.array.shape else &.{};
+        }
+    };
 
     const ArithmeticError = error{ InvalidArgument, NumberOutOfRange, OutOfMemory, TypeMismatch, DimensionMismatch, DivisionByZero };
 
@@ -262,16 +371,18 @@ pub const Tensor = struct {
         const width = 4;
         const Batch = @Vector(width, f64);
         var index: usize = 0;
-        while (index + width <= result.data.len) : (index += width) {
-            const a: Batch = switch (left) {
-                .array => |value| value.data[index..][0..width].*,
-                .scalar => |value| @splat(value),
-            };
-            const b: Batch = switch (right) {
-                .array => |value| value.data[index..][0..width].*,
-                .scalar => |value| @splat(value),
-            };
-            result.data[index..][0..width].* = operation.apply(a, b);
+        if (operation != .pow) {
+            while (index + width <= result.data.len) : (index += width) {
+                const a: Batch = switch (left) {
+                    .array => |value| value.data[index..][0..width].*,
+                    .scalar => |value| @splat(value),
+                };
+                const b: Batch = switch (right) {
+                    .array => |value| value.data[index..][0..width].*,
+                    .scalar => |value| @splat(value),
+                };
+                result.data[index..][0..width].* = operation.apply(a, b);
+            }
         }
         for (result.data[index..], index..) |*element, offset| {
             const a = switch (left) {
@@ -288,21 +399,30 @@ pub const Tensor = struct {
     }
 
     fn broadcastShape(left: Operand, right: Operand) ![]usize {
-        const left_shape: []const usize = if (left == .array) left.array.shape else &.{};
-        const right_shape: []const usize = if (right == .array) right.array.shape else &.{};
-        const rank = @max(left_shape.len, right_shape.len);
+        return broadcastShapes(&.{ left.shape(), right.shape() });
+    }
+
+    fn broadcastShapes(shapes: []const []const usize) ![]usize {
+        var rank: usize = 0;
+        for (shapes) |shape| rank = @max(rank, shape.len);
         if (rank == 0) return error.TypeMismatch;
+
         const allocator = mem_utils.getAllocator();
         const shape = try allocator.alloc(usize, rank);
         errdefer allocator.free(shape);
-        const left_start = rank - left_shape.len;
-        const right_start = rank - right_shape.len;
-        for (shape, 0..) |*dimension, axis| {
-            const a = if (axis < left_start) 1 else left_shape[axis - left_start];
-            const b = if (axis < right_start) 1 else right_shape[axis - right_start];
-            dimension.* = if (a == 1) b else if (b == 1 or a == b) a else return error.DimensionMismatch;
+        @memset(shape, 1);
+        for (shapes) |source| {
+            for (shape[rank - source.len ..], source) |*dimension, extent| {
+                dimension.* = try broadcastExtent(dimension.*, extent);
+            }
         }
         return shape;
+    }
+
+    fn broadcastExtent(left: usize, right: usize) error{DimensionMismatch}!usize {
+        if (left == 1) return right;
+        if (right == 1 or left == right) return left;
+        return error.DimensionMismatch;
     }
 
     fn broadcastValue(operand: Operand, result: Self, index: usize) f64 {
@@ -342,6 +462,43 @@ pub const Tensor = struct {
     }
 
     pub const Comparison = enum { equal, not_equal, less, less_equal, greater, greater_equal };
+
+    pub fn linearInterpolate(a: f64, b: f64, t: f64) f64 {
+        if (t == 0) return a;
+        if (t == 1) return b;
+        if ((a < 0 and b > 0) or (a > 0 and b < 0)) return a * (1 - t) + b * t;
+        return std.math.lerp(a, b, t);
+    }
+
+    pub fn lerpChecked(start: Operand, stop: Operand, weight: Operand) !Self {
+        const shape = try broadcastShapes(&.{ start.shape(), stop.shape(), weight.shape() });
+        defer mem_utils.getAllocator().free(shape);
+        const result = try initChecked(shape);
+        for (result.data, 0..) |*element, index| {
+            const a = broadcastValue(start, result, index);
+            const b = broadcastValue(stop, result, index);
+            const t = broadcastValue(weight, result, index);
+            element.* = linearInterpolate(a, b, t);
+        }
+        return result;
+    }
+
+    pub fn clipChecked(self: Self, lower: Operand, upper: Operand) !Self {
+        if (self.dtype != .float) return error.TypeMismatch;
+        if (lower == .scalar and upper == .scalar and lower.scalar > upper.scalar) return error.InvalidBounds;
+
+        const shape = try broadcastShapes(&.{ self.shape, lower.shape(), upper.shape() });
+        defer mem_utils.getAllocator().free(shape);
+        const result = try initChecked(shape);
+        for (result.data, 0..) |*element, index| {
+            const lo = broadcastValue(lower, result, index);
+            const hi = broadcastValue(upper, result, index);
+            if (lo > hi) return error.InvalidBounds;
+            const value = self.data[broadcastOffset(self, result, index)];
+            element.* = Arithmetic.maximum.apply(lo, Arithmetic.minimum.apply(value, hi));
+        }
+        return result;
+    }
 
     pub fn compareChecked(comptime operation: Comparison, left: Operand, right: Operand) !Self {
         const shape = try broadcastShape(left, right);
@@ -383,11 +540,48 @@ pub const Tensor = struct {
         return result;
     }
 
+    pub const Choice = union(enum) {
+        array: Self,
+        number: f64,
+        boolean: bool,
+
+        fn shape(self: Choice) []const usize {
+            return if (self == .array) self.array.shape else &.{};
+        }
+
+        fn dtype(self: Choice) DType {
+            return switch (self) {
+                .array => |array| array.dtype,
+                .number => .float,
+                .boolean => .boolean,
+            };
+        }
+    };
+
+    pub fn whereChecked(mask: Self, when_true: Choice, when_false: Choice) !Self {
+        if (mask.dtype != .boolean or when_true.dtype() != when_false.dtype()) return error.TypeMismatch;
+        const shape = try broadcastShapes(&.{ mask.shape, when_true.shape(), when_false.shape() });
+        defer mem_utils.getAllocator().free(shape);
+        const result = try initTyped(shape, when_true.dtype());
+        for (0..result.size()) |index| {
+            const choice = if (mask.mask_data[broadcastOffset(mask, result, index)]) when_true else when_false;
+            switch (choice) {
+                .number => |value| result.data[index] = value,
+                .boolean => |value| result.mask_data[index] = value,
+                .array => |source| {
+                    const offset = broadcastOffset(source, result, index);
+                    switch (source.dtype) {
+                        .float => result.data[index] = source.data[offset],
+                        .boolean => result.mask_data[index] = source.mask_data[offset],
+                    }
+                },
+            }
+        }
+        return result;
+    }
+
     pub fn selectChecked(self: Self, mask: Self) !Self {
-        if (mask.dtype != .boolean) return error.TypeMismatch;
-        if (!std.mem.eql(usize, self.shape, mask.shape)) return error.DimensionMismatch;
-        var count: usize = 0;
-        for (mask.mask_data) |selected| count += @intFromBool(selected);
+        const count = try self.maskCount(mask);
         const result = try initTyped(&.{count}, self.dtype);
         var index: usize = 0;
         for (mask.mask_data, 0..) |selected, offset| {
@@ -396,6 +590,49 @@ pub const Tensor = struct {
             index += 1;
         }
         return result;
+    }
+
+    const MaskError = error{ TypeMismatch, DimensionMismatch };
+
+    fn maskCount(self: Self, mask: Self) MaskError!usize {
+        if (mask.dtype != .boolean) return error.TypeMismatch;
+        if (!std.mem.eql(usize, self.shape, mask.shape)) return error.DimensionMismatch;
+        var count: usize = 0;
+        for (mask.mask_data) |selected| count += @intFromBool(selected);
+        return count;
+    }
+
+    pub const MaskAssignment = union(enum) { float: f64, boolean: bool, array: Self };
+
+    pub fn assignMaskChecked(self: Self, mask: Self, assignment: MaskAssignment) (MaskError || error{AssignmentLengthMismatch})!void {
+        const count = try self.maskCount(mask);
+        switch (assignment) {
+            .float => |value| {
+                if (self.dtype != .float) return error.TypeMismatch;
+                for (self.data, mask.mask_data) |*out, selected| {
+                    if (selected) out.* = value;
+                }
+            },
+            .boolean => |value| {
+                if (self.dtype != .boolean) return error.TypeMismatch;
+                for (self.mask_data, mask.mask_data) |*out, selected| {
+                    if (selected) out.* = value;
+                }
+            },
+            .array => |source| {
+                if (source.dtype != self.dtype) return error.TypeMismatch;
+                if (source.rank != 1 or source.size() != count) return error.AssignmentLengthMismatch;
+                // When the source is this array, a valid assignment has
+                // selected every element and would copy each value to itself.
+                if (source == self) return;
+                var index: usize = 0;
+                for (mask.mask_data, 0..) |selected, offset| {
+                    if (!selected) continue;
+                    source.copyElements(self, offset, index, 1);
+                    index += 1;
+                }
+            },
+        }
     }
 
     fn copyElements(self: Self, result: Self, destination: usize, source: usize, count: usize) void {
@@ -409,10 +646,7 @@ pub const Tensor = struct {
         return arithmeticChecked(operation, .{ .array = self }, .{ .array = other }) catch |err| {
             switch (err) {
                 error.DimensionMismatch, error.DivisionByZero => return null,
-                else => {
-                    std.debug.print("Failed to calculate tensor result: {s}\n", .{@errorName(err)});
-                    std.process.exit(1);
-                },
+                else => legacyAllocationFailure(err),
             }
         };
     }
@@ -451,71 +685,211 @@ pub const Tensor = struct {
         const result = try initChecked(&.{ m, p });
         if (n == 0 or result.size() == 0) return result;
 
+        multiplyMatrices(self.data, other.data, result.data, m, n, p);
+        return result;
+    }
+
+    fn matrixBatchOffset(source: Self, result: Self, index: usize, batch_rank: usize) usize {
+        const source_batch_rank = source.rank -| 2;
+        const leading = batch_rank - source_batch_rank;
+        var offset: usize = 0;
+        for (0..source_batch_rank) |axis| {
+            const extent = source.shape[axis];
+            if (extent == 1) continue;
+            const coordinate = (index / result.stride[leading + axis]) % extent;
+            offset += coordinate * source.stride[axis];
+        }
+        return offset;
+    }
+
+    pub fn batchedMatmulChecked(self: Self, other: Self) !Self {
+        if (self.dtype != .float or other.dtype != .float) return error.TypeMismatch;
+        if (self.rank == 1 and other.rank == 1) return error.DimensionMismatch;
+        if (self.rank == 2 and other.rank == 2) return self.matmulChecked(other);
+
+        const left_vector = self.rank == 1;
+        const right_vector = other.rank == 1;
+        const m = if (left_vector) 1 else self.shape[self.rank - 2];
+        const n = self.shape[self.rank - 1];
+        const p = if (right_vector) 1 else other.shape[other.rank - 1];
+        if (n != other.shape[other.rank -| 2]) return error.DimensionMismatch;
+
+        const left_batch_rank = self.rank -| 2;
+        const right_batch_rank = other.rank -| 2;
+        const batch_rank = @max(left_batch_rank, right_batch_rank);
+        const matrix_rank = @as(usize, @intFromBool(!left_vector)) + @as(usize, @intFromBool(!right_vector));
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.alloc(usize, batch_rank + matrix_rank);
+        defer allocator.free(shape);
+        const left_start = batch_rank - left_batch_rank;
+        const right_start = batch_rank - right_batch_rank;
+        for (shape[0..batch_rank], 0..) |*extent, axis| {
+            const left = if (axis < left_start) 1 else self.shape[axis - left_start];
+            const right = if (axis < right_start) 1 else other.shape[axis - right_start];
+            extent.* = try broadcastExtent(left, right);
+        }
+        if (!left_vector) shape[batch_rank] = m;
+        if (!right_vector) shape[shape.len - 1] = p;
+        const result = try initChecked(shape);
+        if (n == 0 or result.size() == 0) return result;
+
+        var destination: usize = 0;
+        while (destination < result.data.len) : (destination += m * p) {
+            const a = matrixBatchOffset(self, result, destination, batch_rank);
+            const b = matrixBatchOffset(other, result, destination, batch_rank);
+            multiplyMatrices(self.data[a..][0 .. m * n], other.data[b..][0 .. n * p], result.data[destination..][0 .. m * p], m, n, p);
+        }
+        return result;
+    }
+
+    fn multiplyMatrices(left: []const f64, right: []const f64, result: []f64, m: usize, n: usize, p: usize) void {
         const block_size = 64;
-        
         if (m < block_size or n < block_size or p < block_size) {
-            // Simple algorithm for small tensors
             for (0..m) |i| {
                 for (0..p) |j| {
                     var accum: f64 = 0;
-                    for (0..n) |k| {
-                        const a_val = self.get2D(i, k);
-                        const b_val = other.get2D(k, j);
-                        accum += a_val * b_val;
-                    }
-                    result.set2D(i, j, accum);
+                    for (0..n) |k| accum += left[i * n + k] * right[k * p + j];
+                    result[i * p + j] = accum;
                 }
             }
-        } else {
-            // Blocked algorithm for large tensors
-            var bi: usize = 0;
-            while (bi < m) : (bi += block_size) {
-                const bi_end = @min(bi + block_size, m);
-                
-                var bj: usize = 0;
-                while (bj < p) : (bj += block_size) {
-                    const bj_end = @min(bj + block_size, p);
-                    
-                    var bk: usize = 0;
-                    while (bk < n) : (bk += block_size) {
-                        const bk_end = @min(bk + block_size, n);
-                        
-                        // Compute block
-                        var i = bi;
-                        while (i < bi_end) : (i += 1) {
-                            var j = bj;
-                            while (j < bj_end) : (j += 1) {
-                                var accum: f64 = 0;
-                                var k = bk;
-                                while (k < bk_end) : (k += 1) {
-                                    accum += self.get2D(i, k) * other.get2D(k, j);
-                                }
-                                result.set2D(i, j, result.get2D(i, j) + accum);
-                            }
+            return;
+        }
+
+        var bi: usize = 0;
+        while (bi < m) : (bi += block_size) {
+            const i_end = @min(bi + block_size, m);
+            var bj: usize = 0;
+            while (bj < p) : (bj += block_size) {
+                const j_end = @min(bj + block_size, p);
+                var bk: usize = 0;
+                while (bk < n) : (bk += block_size) {
+                    const k_end = @min(bk + block_size, n);
+                    for (bi..i_end) |i| {
+                        for (bj..j_end) |j| {
+                            var accum: f64 = 0;
+                            for (bk..k_end) |k| accum += left[i * n + k] * right[k * p + j];
+                            result[i * p + j] += accum;
                         }
                     }
                 }
             }
         }
+    }
+
+    /// Solve a square system with one (rank-1) or several (rank-2) right-hand sides.
+    pub fn solveChecked(self: Self, rhs: Self) !Self {
+        if (self.dtype != .float or rhs.dtype != .float) return error.TypeMismatch;
+        if (self.rank != 2 or self.shape[0] != self.shape[1] or rhs.rank > 2 or rhs.shape[0] != self.shape[0])
+            return error.DimensionMismatch;
+
+        const allocator = mem_utils.getAllocator();
+        const coefficients = try allocator.dupe(f64, self.data);
+        defer allocator.free(coefficients);
+        const solution = try allocator.dupe(f64, rhs.data);
+        defer allocator.free(solution);
+        try @import("linear_solve.zig").solve(.row_major, coefficients, solution, self.shape[0], if (rhs.rank == 1) 1 else rhs.shape[1], 0);
+        const result = try initChecked(rhs.shape);
+        @memcpy(result.data, solution);
         return result;
+    }
+
+    pub fn luChecked(self: Self) !struct { lower: Self, upper: Self, permutation: Self } {
+        if (self.dtype != .float) return error.TypeMismatch;
+        if (self.rank != 2 or self.shape[0] != self.shape[1]) return error.DimensionMismatch;
+
+        const n = self.shape[0];
+        const allocator = mem_utils.getAllocator();
+        const packed_data = try allocator.dupe(f64, self.data);
+        defer allocator.free(packed_data);
+        const row_order = try allocator.alloc(usize, n);
+        defer allocator.free(row_order);
+        _ = try @import("linear_solve.zig").factorLU(.row_major, packed_data, row_order, 0);
+
+        const lower = try initChecked(self.shape);
+        const upper = try initChecked(self.shape);
+        const permutation = try initChecked(self.shape);
+        for (row_order, 0..) |original_row, row| {
+            const start = row * n;
+            const diagonal = start + row;
+            @memcpy(lower.data[start..diagonal], packed_data[start..diagonal]);
+            @memcpy(upper.data[diagonal..][0 .. n - row], packed_data[diagonal..][0 .. n - row]);
+            lower.data[diagonal] = 1;
+            permutation.data[start + original_row] = 1;
+        }
+        return .{ .lower = lower, .upper = upper, .permutation = permutation };
+    }
+
+    pub fn identityChecked(n: usize) !Self {
+        const identity = try initChecked(&.{ n, n });
+        for (0..n) |index| identity.data[index * n + index] = 1;
+        return identity;
+    }
+
+    fn squareSize(self: Self) error{ TypeMismatch, DimensionMismatch }!usize {
+        if (self.dtype != .float) return error.TypeMismatch;
+        if (self.rank != 2 or self.shape[0] != self.shape[1]) return error.DimensionMismatch;
+        return self.shape[0];
+    }
+
+    pub fn inverseChecked(self: Self) !Self {
+        const n = try self.squareSize();
+        const allocator = mem_utils.getAllocator();
+        const coefficients = try allocator.dupe(f64, self.data);
+        defer allocator.free(coefficients);
+        const result = try identityChecked(n);
+        try @import("linear_solve.zig").solve(.row_major, coefficients, result.data, n, n, 0);
+        return result;
+    }
+
+    pub fn determinantChecked(self: Self) !f64 {
+        const n = try self.squareSize();
+        const allocator = mem_utils.getAllocator();
+        const packed_data = try allocator.dupe(f64, self.data);
+        defer allocator.free(packed_data);
+        const permutation = try allocator.alloc(usize, n);
+        defer allocator.free(permutation);
+        const swaps = @import("linear_solve.zig").factorLU(.row_major, packed_data, permutation, 0) catch |err| switch (err) {
+            error.SingularMatrix => return 0,
+            else => return err,
+        };
+        var mantissa: f64 = if (swaps % 2 == 0) 1 else -1;
+        var exponent: i64 = 0;
+        // Accumulate exponents separately to avoid overflow or underflow
+        // from intermediate products when the final determinant fits.
+        for (0..n) |index| {
+            const diagonal = std.math.frexp(packed_data[index * n + index]);
+            const product = std.math.frexp(mantissa * diagonal.significand);
+            mantissa = product.significand;
+            exponent += @as(i64, diagonal.exponent) + product.exponent;
+        }
+        const result = std.math.ldexp(mantissa, @intCast(std.math.clamp(exponent, -2048, 2048)));
+        if (!std.math.isFinite(result)) return error.NumericalFailure;
+        return result;
+    }
+
+    pub fn choleskyChecked(self: Self) !Self {
+        if (self.dtype != .float) return error.TypeMismatch;
+        if (self.rank != 2 or self.shape[0] != self.shape[1]) return error.DimensionMismatch;
+        const lower = try initChecked(self.shape);
+        try @import("linear_solve.zig").cholesky(.row_major, self.data, lower.data, self.shape[0], .{
+            .relative_symmetry = 1e-12,
+        });
+        return lower;
+    }
+
+    fn legacyAllocationFailure(err: anyerror) noreturn {
+        std.debug.print("Failed to calculate tensor result: {s}\n", .{@errorName(err)});
+        std.process.exit(1);
     }
 
     /// Scalar addition
     pub fn addScalar(self: Self, scalar: f64) Self {
-        const result = Tensor.init(self.shape);
-        for (0..self.size()) |i| {
-            result.data[i] = self.data[i] + scalar;
-        }
-        return result;
+        return arithmeticChecked(.add, .{ .array = self }, .{ .scalar = scalar }) catch |err| legacyAllocationFailure(err);
     }
 
     /// Scalar multiplication
     pub fn scalarMultiply(self: Self, scalar: f64) Self {
-        const result = Tensor.init(self.shape);
-        for (0..self.size()) |i| {
-            result.data[i] = self.data[i] * scalar;
-        }
-        return result;
+        return arithmeticChecked(.multiply, .{ .array = self }, .{ .scalar = scalar }) catch |err| legacyAllocationFailure(err);
     }
 
     /// Sum of all elements
@@ -533,26 +907,890 @@ pub const Tensor = struct {
         return self.sum() / @as(f64, @floatFromInt(self.size()));
     }
 
-    /// Reduce one dimension and return the remaining dimensions in their original order.
-    pub fn reduceAxisChecked(self: Self, axis: usize, comptime average: bool) error{ InvalidArgument, NumberOutOfRange, OutOfMemory, EmptyCollection }!Self {
+    fn reducedShape(self: Self, axis: usize) ![]usize {
         if (self.rank < 2 or axis >= self.rank) return error.InvalidArgument;
-        const allocator = mem_utils.getAllocator();
-        const shape = try allocator.alloc(usize, self.rank - 1);
-        defer allocator.free(shape);
+        const shape = try mem_utils.getAllocator().alloc(usize, self.rank - 1);
         @memcpy(shape[0..axis], self.shape[0..axis]);
         @memcpy(shape[axis..], self.shape[axis + 1 ..]);
+        return shape;
+    }
+
+    inline fn isNonzeroAt(self: Self, index: usize) bool {
+        return switch (self.dtype) {
+            .float => self.data[index] != 0,
+            .boolean => self.mask_data[index],
+        };
+    }
+
+    pub fn countNonzero(self: Self) usize {
+        var count: usize = 0;
+        for (0..self.size()) |index| count += @intFromBool(self.isNonzeroAt(index));
+        return count;
+    }
+
+    pub fn argwhereChecked(self: Self) !Self {
+        const result = try initChecked(&.{ self.countNonzero(), self.rank });
+        if (result.data.len == 0) return result;
+
+        var output_index: usize = 0;
+        for (0..self.size()) |index| {
+            if (!self.isNonzeroAt(index)) continue;
+            for (self.shape, self.stride) |extent, stride| {
+                result.data[output_index] = @floatFromInt((index / stride) % extent);
+                output_index += 1;
+            }
+        }
+        return result;
+    }
+
+    fn coordinateRowCount(self: Self, coordinates: Self) !usize {
+        if (coordinates.dtype != .float) return error.TypeMismatch;
+        if (coordinates.rank != 2 or coordinates.shape[1] != self.rank) return error.DimensionMismatch;
+        return coordinates.shape[0];
+    }
+
+    fn coordinateRowOffset(self: Self, coordinates: Self, row: usize) !usize {
+        const start = row * self.rank;
+        var offset: usize = 0;
+        for (coordinates.data[start..][0..self.rank], 0..) |coordinate, axis| {
+            offset += try self.coordinateOffset(axis, coordinate);
+        }
+        return offset;
+    }
+
+    pub fn gatherChecked(self: Self, coordinates: Self) !Self {
+        const rows = try self.coordinateRowCount(coordinates);
+        const result = try initTyped(&.{rows}, self.dtype);
+        for (0..rows) |row| {
+            const offset = try self.coordinateRowOffset(coordinates, row);
+            self.copyElements(result, row, offset, 1);
+        }
+        return result;
+    }
+
+    fn initAxisSelection(self: Self, axis: usize, length: usize) !Self {
+        if (axis >= self.rank) return error.IndexOutOfBounds;
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.dupe(usize, self.shape);
+        defer allocator.free(shape);
+        shape[axis] = length;
+        return initTyped(shape, self.dtype);
+    }
+
+    pub fn broadcastToChecked(self: Self, shape: []const usize) !Self {
+        if (shape.len < self.rank) return error.DimensionMismatch;
+        for (self.shape, shape[shape.len - self.rank ..]) |source, target| {
+            if (source != 1 and source != target) return error.DimensionMismatch;
+        }
+
+        const result = try initTyped(shape, self.dtype);
+        for (0..result.size()) |index| {
+            self.copyElements(result, index, broadcastOffset(self, result, index), 1);
+        }
+        return result;
+    }
+
+    pub fn repeatChecked(self: Self, count: usize, axis: ?usize) !Self {
+        const selected = axis orelse 0;
+        if (selected >= self.rank) return error.IndexOutOfBounds;
+        const extent = if (axis == null) self.size() else self.shape[selected];
+        const length = std.math.mul(usize, extent, count) catch return error.NumberOutOfRange;
+        const result = if (axis == null)
+            try initTyped(&.{length}, self.dtype)
+        else
+            try self.initAxisSelection(selected, length);
+        if (result.size() == 0) return result;
+
+        const width = if (axis == null) 1 else self.stride[selected];
+        var destination: usize = 0;
+        var source: usize = 0;
+        while (source < self.size()) : (source += width) {
+            for (0..count) |_| {
+                self.copyElements(result, destination, source, width);
+                destination += width;
+            }
+        }
+        return result;
+    }
+
+    pub fn flipAxisChecked(self: Self, axis: usize) !Self {
+        if (axis >= self.rank) return error.IndexOutOfBounds;
+        const result = try initTyped(self.shape, self.dtype);
+        if (result.size() == 0) return result;
+
+        const extent = self.shape[axis];
+        const width = self.stride[axis];
+        const block_width = extent * width;
+        for (0..self.size() / block_width) |block| {
+            const start = block * block_width;
+            for (0..extent) |coordinate| {
+                self.copyElements(result, start + coordinate * width, start + (extent - 1 - coordinate) * width, width);
+            }
+        }
+        return result;
+    }
+
+    pub fn takeAxisChecked(self: Self, axis: usize, selection: []const f64) !Self {
+        const result = try self.initAxisSelection(axis, selection.len);
+        const inner = self.stride[axis];
+        const source_block = self.shape[axis] * inner;
+        const outer = if (source_block == 0) 0 else self.size() / source_block;
+        for (selection, 0..) |coordinate, index| {
+            const offset = try self.coordinateOffset(axis, coordinate);
+            for (0..outer) |block| {
+                const destination = (block * selection.len + index) * inner;
+                self.copyElements(result, destination, block * source_block + offset, inner);
+            }
+        }
+        return result;
+    }
+
+    pub fn takeAlongAxisChecked(self: Self, selections: Self, axis: usize) !Self {
+        if (axis >= self.rank) return error.IndexOutOfBounds;
+        if (selections.dtype != .float) return error.TypeMismatch;
+        if (selections.rank != self.rank) return error.DimensionMismatch;
+
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.dupe(usize, selections.shape);
+        defer allocator.free(shape);
+        for (shape, self.shape, 0..) |*extent, source_extent, dimension| {
+            if (dimension != axis) extent.* = try broadcastExtent(source_extent, extent.*);
+        }
+
+        const result = try initTyped(shape, self.dtype);
+        for (0..result.size()) |index| {
+            var source_offset: usize = 0;
+            var selection_offset: usize = 0;
+            for (shape, result.stride, 0..) |extent, stride, dimension| {
+                const coordinate = (index / stride) % extent;
+                if (selections.shape[dimension] != 1) selection_offset += coordinate * selections.stride[dimension];
+                if (dimension != axis and self.shape[dimension] != 1) source_offset += coordinate * self.stride[dimension];
+            }
+            source_offset += try self.coordinateOffset(axis, selections.data[selection_offset]);
+            self.copyElements(result, index, source_offset, 1);
+        }
+        return result;
+    }
+
+    pub fn compressAxisChecked(self: Self, axis: usize, condition: Self) !Self {
+        if (axis >= self.rank) return error.IndexOutOfBounds;
+        if (condition.dtype != .boolean) return error.TypeMismatch;
+        if (condition.rank != 1 or condition.size() != self.shape[axis]) return error.DimensionMismatch;
+
+        const result = try self.initAxisSelection(axis, condition.countNonzero());
+        if (result.size() == 0) return result;
+
+        const inner = self.stride[axis];
+        const source_block = self.shape[axis] * inner;
+        var destination: usize = 0;
+        for (0..self.size() / source_block) |block| {
+            for (condition.mask_data, 0..) |selected, index| {
+                if (!selected) continue;
+                self.copyElements(result, destination, block * source_block + index * inner, inner);
+                destination += inner;
+            }
+        }
+        return result;
+    }
+
+    pub fn scatterChecked(self: Self, coordinates: Self, values: Choice) !Self {
+        const rows = try self.coordinateRowCount(coordinates);
+        if (values.dtype() != self.dtype) return error.ScatterValueTypeMismatch;
+        if (values == .array and (values.array.rank != 1 or values.array.size() != rows))
+            return error.ScatterValueShapeMismatch;
+
+        const result = try self.reshapeChecked(self.shape);
+        for (0..rows) |row| {
+            const offset = try self.coordinateRowOffset(coordinates, row);
+            switch (values) {
+                .number => |value| result.data[offset] = value,
+                .boolean => |value| result.mask_data[offset] = value,
+                .array => |source| source.copyElements(result, offset, row, 1),
+            }
+        }
+        return result;
+    }
+
+    const SortSlice = struct {
+        data: []const f64,
+        stride: usize,
+
+        fn lessThan(slice: SortSlice, left: usize, right: usize) bool {
+            const a = slice.data[left * slice.stride];
+            const b = slice.data[right * slice.stride];
+            if (std.math.isNan(a)) return std.math.isNan(b) and left < right;
+            if (std.math.isNan(b)) return true;
+            return if (a == b) left < right else a < b;
+        }
+    };
+
+    pub fn sortAxisChecked(self: Self, axis: usize, comptime return_indices: bool) !Self {
+        if (self.dtype != .float) return error.TypeMismatch;
+        if (axis >= self.rank) return error.IndexOutOfBounds;
+
+        const extent = self.shape[axis];
+        const allocator = mem_utils.getAllocator();
+        const order = try allocator.alloc(usize, if (self.size() == 0) 0 else extent);
+        defer allocator.free(order);
+        const result = try initChecked(self.shape);
+        if (result.size() == 0) return result;
+
+        const inner = self.stride[axis];
+        for (0..self.size() / extent) |slice_index| {
+            const start = (slice_index / inner) * extent * inner + slice_index % inner;
+            for (order, 0..) |*coordinate, index| coordinate.* = index;
+            std.mem.sort(usize, order, SortSlice{ .data = self.data[start..], .stride = inner }, SortSlice.lessThan);
+            for (order, 0..) |coordinate, index| {
+                result.data[start + index * inner] = if (return_indices)
+                    @floatFromInt(coordinate)
+                else
+                    self.data[start + coordinate * inner];
+            }
+        }
+        return result;
+    }
+
+    pub const NumericReduction = enum {
+        min, max, argmin, argmax, variance, stddev, logsumexp,
+        nansum, nanmean, nanmin, nanmax, nanvar, nanstd,
+
+        fn emptyValue(comptime operation: NumericReduction) ?f64 {
+            return switch (operation) {
+                .logsumexp => -std.math.inf(f64),
+                .nansum => 0,
+                .nanmean, .nanvar, .nanstd => std.math.nan(f64),
+                else => null,
+            };
+        }
+    };
+
+    fn extremumInSlice(comptime operation: NumericReduction, values: []const f64, extent: usize, stride: usize) f64 {
+        var best = values[0];
+        var best_index: usize = 0;
+        if (!std.math.isNan(best)) {
+            for (1..extent) |index| {
+                const value = values[index * stride];
+                const better = if (operation == .min or operation == .argmin) value < best else value > best;
+                if (better or std.math.isNan(value)) {
+                    best = value;
+                    best_index = index;
+                    if (std.math.isNan(value)) break;
+                }
+            }
+        }
+        return if (operation == .argmin or operation == .argmax) @floatFromInt(best_index) else best;
+    }
+
+    const CenteredScale = struct {
+        origin: f64,
+        scale: f64,
+
+        fn init(values: []const f64, extent: usize, stride: usize, comptime skip_nan: bool) ?CenteredScale {
+            var origin: ?f64 = if (skip_nan) null else values[0];
+            var scale: f64 = 0;
+            for (0..extent) |index| {
+                const value = values[index * stride];
+                if (skip_nan and std.math.isNan(value)) continue;
+                if (!std.math.isFinite(value)) return null;
+                if (origin == null) origin = value;
+                scale = @max(scale, @abs(value - origin.?));
+            }
+            return if (std.math.isInf(scale))
+                .{ .origin = 0, .scale = std.math.floatMax(f64) }
+            else
+                .{ .origin = origin orelse return null, .scale = scale };
+        }
+
+        fn apply(self: CenteredScale, value: f64) f64 {
+            return if (self.scale == 0) 0 else (value - self.origin) / self.scale;
+        }
+    };
+
+    pub fn pairedStatisticChecked(self: Self, other: Self, comptime correlation: bool) error{ TypeMismatch, DimensionMismatch, EmptyCollection, InvalidArgument }!f64 {
+        if (self.dtype != .float or other.dtype != .float) return error.TypeMismatch;
+        if (self.rank != 1 or other.rank != 1 or self.data.len != other.data.len) return error.DimensionMismatch;
+        if (self.data.len == 0) return error.EmptyCollection;
+        const left = CenteredScale.init(self.data, self.data.len, 1, false) orelse return std.math.nan(f64);
+        const right = CenteredScale.init(other.data, other.data.len, 1, false) orelse return std.math.nan(f64);
+        if (left.scale == 0 or right.scale == 0) {
+            if (correlation) return error.InvalidArgument;
+            return 0;
+        }
+
+        var mean_left: f64 = 0;
+        var mean_right: f64 = 0;
+        var cross_deviations: f64 = 0;
+        var left_squares: f64 = 0;
+        var right_squares: f64 = 0;
+        for (self.data, other.data, 1..) |left_value, right_value, count| {
+            const a = left.apply(left_value);
+            const b = right.apply(right_value);
+            const samples: f64 = @floatFromInt(count);
+            const delta_a = a - mean_left;
+            const delta_b = b - mean_right;
+            mean_left += delta_a / samples;
+            mean_right += delta_b / samples;
+            cross_deviations += delta_a * (b - mean_right);
+            if (correlation) {
+                left_squares += delta_a * (a - mean_left);
+                right_squares += delta_b * (b - mean_right);
+            }
+        }
+        if (correlation) {
+            const coefficient = (cross_deviations / @sqrt(left_squares)) / @sqrt(right_squares);
+            return std.math.clamp(coefficient, -1, 1);
+        }
+
+        const scaled = std.math.frexp(cross_deviations / @as(f64, @floatFromInt(self.data.len)));
+        const a_scale = std.math.frexp(left.scale);
+        const b_scale = std.math.frexp(right.scale);
+        return std.math.ldexp(scaled.significand * a_scale.significand * b_scale.significand, scaled.exponent + a_scale.exponent + b_scale.exponent);
+    }
+
+    const ExponentialSlice = struct {
+        peak: f64 = -std.math.inf(f64),
+        tail: f64 = 0,
+        positive_infinities: usize = 0,
+
+        fn init(values: []const f64, extent: usize, stride: usize) ExponentialSlice {
+            var stats: ExponentialSlice = .{};
+            var peak_index: usize = 0;
+            for (0..extent) |index| {
+                const value = values[index * stride];
+                if (std.math.isNan(value)) return .{ .peak = value };
+                if (value == std.math.inf(f64)) stats.positive_infinities += 1;
+                if (value > stats.peak) {
+                    stats.peak = value;
+                    peak_index = index;
+                }
+            }
+            if (std.math.isFinite(stats.peak)) {
+                for (0..extent) |index| {
+                    if (index != peak_index) stats.tail += @exp(values[index * stride] - stats.peak);
+                }
+            }
+            return stats;
+        }
+
+        fn logSum(stats: ExponentialSlice) f64 {
+            if (!std.math.isFinite(stats.peak)) return stats.peak;
+            return stats.peak + std.math.log1p(stats.tail);
+        }
+
+        fn normalizer(stats: ExponentialSlice, comptime logarithmic: bool) f64 {
+            if (stats.positive_infinities != 0) {
+                const count: f64 = @floatFromInt(stats.positive_infinities);
+                return if (logarithmic) @log(count) else count;
+            }
+            return if (logarithmic) std.math.log1p(stats.tail) else 1 + stats.tail;
+        }
+
+        fn normalized(stats: ExponentialSlice, value: f64, denominator: f64, comptime logarithmic: bool) f64 {
+            if (stats.positive_infinities != 0) {
+                if (value == std.math.inf(f64)) return if (logarithmic) -denominator else 1 / denominator;
+                return if (logarithmic) -std.math.inf(f64) else 0;
+            }
+            if (!std.math.isFinite(stats.peak)) return std.math.nan(f64);
+            const centered = value - stats.peak;
+            return if (logarithmic) centered - denominator else @exp(centered) / denominator;
+        }
+    };
+
+    pub fn softmaxChecked(self: Self, axis: usize, comptime logarithmic: bool) !Self {
+        if (self.dtype != .float) return error.TypeMismatch;
+        if (axis >= self.rank) return error.IndexOutOfBounds;
+        const result = try initChecked(self.shape);
+        if (result.data.len == 0) return result;
+
+        const extent = self.shape[axis];
+        const inner = self.stride[axis];
+        for (0..self.data.len / extent) |slice_index| {
+            const start = (slice_index / inner) * extent * inner + slice_index % inner;
+            const values = self.data[start..];
+            const stats = ExponentialSlice.init(values, extent, inner);
+            const denominator = stats.normalizer(logarithmic);
+            for (0..extent) |coordinate| {
+                const offset = coordinate * inner;
+                result.data[start + offset] = stats.normalized(values[offset], denominator, logarithmic);
+            }
+        }
+        return result;
+    }
+
+    fn ignoreNanInSlice(comptime operation: NumericReduction, values: []const f64, extent: usize, stride: usize) f64 {
+        var total: f64 = switch (operation) {
+            .nanmin => std.math.inf(f64),
+            .nanmax => -std.math.inf(f64),
+            else => 0,
+        };
+        var count: usize = 0;
+        for (0..extent) |index| {
+            const value = values[index * stride];
+            if (std.math.isNan(value)) continue;
+            total = switch (operation) {
+                .nanmin => @min(total, value),
+                .nanmax => @max(total, value),
+                .nansum, .nanmean => total + value,
+                else => unreachable,
+            };
+            count += 1;
+        }
+        if (operation == .nansum) return total;
+        if (count == 0) return std.math.nan(f64);
+        return if (operation == .nanmean) total / @as(f64, @floatFromInt(count)) else total;
+    }
+
+    fn numericReductionInSlice(comptime operation: NumericReduction, values: []const f64, extent: usize, stride: usize) f64 {
+        switch (operation) {
+            .logsumexp => return ExponentialSlice.init(values, extent, stride).logSum(),
+            .nansum, .nanmean, .nanmin, .nanmax => return ignoreNanInSlice(operation, values, extent, stride),
+            .min, .max, .argmin, .argmax => return extremumInSlice(operation, values, extent, stride),
+            .variance, .stddev, .nanvar, .nanstd => {},
+        }
+
+        // Center and scale before accumulating squared deviations to preserve
+        // small differences and keep intermediate products representable.
+        const skip_nan = operation == .nanvar or operation == .nanstd;
+        const scale = CenteredScale.init(values, extent, stride, skip_nan) orelse return std.math.nan(f64);
+        if (scale.scale == 0) return 0;
+
+        var running_mean: f64 = 0;
+        var squared_deviations: f64 = 0;
+        var count: usize = 0;
+        for (0..extent) |index| {
+            const raw = values[index * stride];
+            if (skip_nan and std.math.isNan(raw)) continue;
+            count += 1;
+            const value = scale.apply(raw);
+            const delta = value - running_mean;
+            running_mean += delta / @as(f64, @floatFromInt(count));
+            squared_deviations += delta * (value - running_mean);
+        }
+        const scaled_variance = squared_deviations / @as(f64, @floatFromInt(count));
+        return if (operation == .variance or operation == .nanvar)
+            (scaled_variance * scale.scale) * scale.scale
+        else
+            @sqrt(scaled_variance) * scale.scale;
+    }
+
+    pub fn numericReductionChecked(self: Self, comptime operation: NumericReduction) !f64 {
+        if (self.dtype != .float) return error.TypeMismatch;
+        if (self.data.len == 0) return operation.emptyValue() orelse error.EmptyCollection;
+        return numericReductionInSlice(operation, self.data, self.data.len, 1);
+    }
+
+    pub fn numericReductionAxisChecked(self: Self, axis: usize, comptime operation: NumericReduction) !Self {
+        if (self.dtype != .float) return error.TypeMismatch;
+        const shape = try self.reducedShape(axis);
+        defer mem_utils.getAllocator().free(shape);
+
+        const extent = self.shape[axis];
+        if (extent == 0) {
+            if (try checkedSize(shape) == 0) return initChecked(shape);
+            const empty = operation.emptyValue() orelse return error.EmptyCollection;
+            const result = try initChecked(shape);
+            @memset(result.data, empty);
+            return result;
+        }
+        const result = try initChecked(shape);
+        if (result.data.len == 0) return result;
+
+        const inner = self.stride[axis];
+        for (result.data, 0..) |*element, index| {
+            const start = (index / inner) * extent * inner + index % inner;
+            element.* = numericReductionInSlice(operation, self.data[start..], extent, inner);
+        }
+        return result;
+    }
+
+    pub const OrderedStatistic = union(enum) { quantile: f64, mode };
+
+    fn orderedStatisticInSlice(values: []const f64, stride: usize, scratch: []f64, statistic: OrderedStatistic) f64 {
+        for (scratch, 0..) |*element, index| {
+            const value = values[index * stride];
+            if (std.math.isNan(value)) return value;
+            element.* = value;
+        }
+        std.mem.sort(f64, scratch, {}, std.sort.asc(f64));
+        if (statistic == .mode) {
+            var best = scratch[0];
+            var best_count: usize = 1;
+            var run: usize = 1;
+            for (scratch[1..], scratch[0 .. scratch.len - 1]) |value, previous| {
+                run = if (value == previous) run + 1 else 1;
+                if (run > best_count) {
+                    best = value;
+                    best_count = run;
+                }
+            }
+            return best;
+        }
+
+        const position = statistic.quantile * @as(f64, @floatFromInt(scratch.len - 1));
+        const lower: usize = @intFromFloat(position);
+        const fraction = position - @as(f64, @floatFromInt(lower));
+        const left = scratch[lower];
+        if (fraction == 0) return left;
+        const right = scratch[lower + 1];
+        if (left == right) return left;
+        if (left < 0 and right > 0 or !std.math.isFinite(left) or !std.math.isFinite(right))
+            return left * (1 - fraction) + right * fraction;
+        return left + (right - left) * fraction;
+    }
+
+    pub fn orderedStatisticChecked(self: Self, statistic: OrderedStatistic) !f64 {
+        if (self.dtype != .float) return error.TypeMismatch;
+        if (statistic == .quantile) {
+            const q = statistic.quantile;
+            if (!std.math.isFinite(q) or q < 0 or q > 1) return error.InvalidArgument;
+        }
+        if (self.data.len == 0) return error.EmptyCollection;
+        const allocator = mem_utils.getAllocator();
+        const scratch = try allocator.alloc(f64, self.data.len);
+        defer allocator.free(scratch);
+        return orderedStatisticInSlice(self.data, 1, scratch, statistic);
+    }
+
+    pub fn orderedStatisticAxisChecked(self: Self, axis: usize, statistic: OrderedStatistic) !Self {
+        if (self.dtype != .float) return error.TypeMismatch;
+        if (statistic == .quantile) {
+            const q = statistic.quantile;
+            if (!std.math.isFinite(q) or q < 0 or q > 1) return error.InvalidArgument;
+        }
+
+        const allocator = mem_utils.getAllocator();
+        const shape = try self.reducedShape(axis);
+        defer allocator.free(shape);
+        const extent = self.shape[axis];
+        const result_size = try checkedSize(shape);
+        if (result_size == 0) return initChecked(shape);
+        if (extent == 0) return error.EmptyCollection;
+
+        const scratch = try allocator.alloc(f64, extent);
+        defer allocator.free(scratch);
+        const result = try initChecked(shape);
+        const inner = self.stride[axis];
+        for (result.data, 0..) |*element, index| {
+            const start = (index / inner) * extent * inner + index % inner;
+            element.* = orderedStatisticInSlice(self.data[start..], inner, scratch, statistic);
+        }
+        return result;
+    }
+
+    pub const SampleGrid = union(enum) { spacing: f64, coordinates: Self };
+
+    fn checkSampleGrid(self: Self, axis: usize, grid: SampleGrid) !void {
+        if (self.dtype != .float) return error.TypeMismatch;
+        if (axis >= self.rank) return error.IndexOutOfBounds;
+        switch (grid) {
+            .spacing => |step| if (!std.math.isFinite(step)) return error.InvalidArgument,
+            .coordinates => |points| {
+                if (points.dtype != .float) return error.TypeMismatch;
+                if (points.rank != 1 or points.size() != self.shape[axis]) return error.DimensionMismatch;
+                for (points.data) |point| {
+                    if (!std.math.isFinite(point)) return error.InvalidArgument;
+                }
+            },
+        }
+    }
+
+    fn trapezoidSlice(samples: []const f64, extent: usize, stride: usize, grid: SampleGrid, cumulative: ?[]f64) f64 {
+        if (extent < 2) return 0;
+        var area: f64 = 0;
+        var previous = samples[0];
+        for (1..extent) |index| {
+            const current = samples[index * stride];
+            const sum_value = previous + current;
+            const midpoint = if (std.math.isInf(sum_value)) previous * 0.5 + current * 0.5 else sum_value * 0.5;
+            const contribution = switch (grid) {
+                .spacing => |step| midpoint * step,
+                .coordinates => |points| blk: {
+                    const start = points.data[index - 1];
+                    const stop = points.data[index];
+                    const width = stop - start;
+                    break :blk if (std.math.isInf(width))
+                        (midpoint * (stop * 0.5 - start * 0.5)) * 2
+                    else
+                        midpoint * width;
+                },
+            };
+            area += contribution;
+            if (cumulative) |integrals| integrals[(index - 1) * stride] = area;
+            previous = current;
+        }
+        return area;
+    }
+
+    pub fn trapezoidChecked(self: Self, grid: SampleGrid) !f64 {
+        if (self.rank != 1) return error.DimensionMismatch;
+        try self.checkSampleGrid(0, grid);
+        return trapezoidSlice(self.data, self.data.len, 1, grid, null);
+    }
+
+    pub fn trapezoidAxisChecked(self: Self, axis: usize, grid: SampleGrid, comptime cumulative: bool) !Self {
+        try self.checkSampleGrid(axis, grid);
+        const extent = self.shape[axis];
+        const result = if (cumulative)
+            try self.initAxisSelection(axis, extent -| 1)
+        else blk: {
+            const shape = try self.reducedShape(axis);
+            defer mem_utils.getAllocator().free(shape);
+            break :blk try initChecked(shape);
+        };
+        if (extent < 2 or result.data.len == 0) return result;
+
+        const inner = self.stride[axis];
+        for (0..self.data.len / extent) |slice_index| {
+            const block = slice_index / inner;
+            const lane = slice_index % inner;
+            const input_start = block * extent * inner + lane;
+            if (cumulative) {
+                const output_start = block * (extent - 1) * inner + lane;
+                _ = trapezoidSlice(self.data[input_start..], extent, inner, grid, result.data[output_start..]);
+            } else {
+                result.data[slice_index] = trapezoidSlice(self.data[input_start..], extent, inner, grid, null);
+            }
+        }
+        return result;
+    }
+
+    fn differenceQuotient(left: f64, right: f64, width: f64, half_width: f64) f64 {
+        const delta = right - left;
+        if (std.math.isInf(width)) return (right * 0.5 - left * 0.5) / half_width;
+        if (std.math.isInf(delta)) return ((right * 0.5 - left * 0.5) / width) * 2;
+        return delta / width;
+    }
+
+    fn gradientSlope(values: []const f64, inner: usize, left: usize, right: usize, grid: SampleGrid) f64 {
+        const a = values[left * inner];
+        const b = values[right * inner];
+        return switch (grid) {
+            .spacing => |step| differenceQuotient(a, b, step, step * 0.5),
+            .coordinates => |points| differenceQuotient(a, b, points.data[right] - points.data[left], points.data[right] * 0.5 - points.data[left] * 0.5),
+        };
+    }
+
+    pub fn gradientChecked(self: Self, grid: SampleGrid, axis: usize) !Self {
+        try self.checkSampleGrid(axis, grid);
+        const extent = self.shape[axis];
+        if (extent < 2) return error.TooFewSamples;
+        switch (grid) {
+            .spacing => |step| if (step == 0) return error.InvalidGridOrder,
+            .coordinates => |points| {
+                const ascending = points.data[1] > points.data[0];
+                for (points.data[0 .. extent - 1], points.data[1..]) |left, right| {
+                    if (left == right or (right > left) != ascending) return error.InvalidGridOrder;
+                }
+            },
+        }
+
+        const result = try initChecked(self.shape);
+        if (result.data.len == 0) return result;
+
+        const inner = self.stride[axis];
+        for (0..self.data.len / extent) |slice_index| {
+            const start = (slice_index / inner) * extent * inner + slice_index % inner;
+            const values = self.data[start..];
+            const target = result.data[start..];
+            target[0] = gradientSlope(values, inner, 0, 1, grid);
+            target[(extent - 1) * inner] = gradientSlope(values, inner, extent - 2, extent - 1, grid);
+            switch (grid) {
+                .spacing => |step| for (1..extent - 1) |index| {
+                    target[index * inner] = differenceQuotient(values[(index - 1) * inner], values[(index + 1) * inner], 2 * step, step);
+                },
+                .coordinates => |points| for (1..extent - 1) |index| {
+                    const left = points.data[index - 1];
+                    const center = points.data[index];
+                    const right = points.data[index + 1];
+                    const scale: f64 = if (std.math.isInf(right - left)) 0.5 else 1;
+                    const weight = (center * scale - left * scale) / (right * scale - left * scale);
+                    const before = gradientSlope(values, inner, index - 1, index, grid);
+                    const after = gradientSlope(values, inner, index, index + 1, grid);
+                    target[index * inner] = linearInterpolate(before, after, weight);
+                },
+            }
+        }
+        return result;
+    }
+
+    pub fn diffAxisChecked(self: Self, axis: usize) !Self {
+        if (self.dtype != .float) return error.TypeMismatch;
+        if (axis >= self.rank) return error.IndexOutOfBounds;
+
+        const extent = self.shape[axis];
+        const result = try self.initAxisSelection(axis, extent -| 1);
+        if (result.data.len == 0) return result;
+
+        const inner = self.stride[axis];
+        const source_block = extent * inner;
+        const result_block = source_block - inner;
+        for (0..self.data.len / source_block) |block| {
+            const source_start = block * source_block;
+            const result_start = block * result_block;
+            const before = self.data[source_start..][0..result_block];
+            const after = self.data[source_start + inner ..][0..result_block];
+            for (result.data[result_start..][0..result_block], before, after) |*difference, left, right| {
+                difference.* = right - left;
+            }
+        }
+        return result;
+    }
+
+    const CompensatedSum = struct {
+        sum: f64 = 0,
+        correction: f64 = 0,
+
+        fn add(self: *CompensatedSum, value: f64) void {
+            const total = self.sum + value;
+            self.correction += if (@abs(self.sum) >= @abs(value))
+                (self.sum - total) + value
+            else
+                (value - total) + self.sum;
+            self.sum = total;
+        }
+    };
+
+    pub fn movingAverageChecked(self: Self, window: usize, axis: usize) !Self {
+        if (self.dtype != .float) return error.TypeMismatch;
+        if (axis >= self.rank) return error.IndexOutOfBounds;
+        const extent = self.shape[axis];
+        if (window == 0 or window > extent) return error.InvalidArgument;
+
+        const output_extent = extent - window + 1;
+        const result = try self.initAxisSelection(axis, output_extent);
+        if (result.data.len == 0) return result;
+
+        const width = self.stride[axis];
+        const divisor: f64 = @floatFromInt(window);
+        for (0..self.data.len / extent) |slice_index| {
+            const block = slice_index / width;
+            const lane = slice_index % width;
+            const source = self.data[(block * extent * width + lane)..];
+            const destination = result.data[(block * output_extent * width + lane)..];
+            var largest: f64 = 0;
+            for (0..extent) |coordinate| {
+                const value = source[coordinate * width];
+                if (!std.math.isFinite(value)) return error.NonFiniteValue;
+                largest = @max(largest, @abs(value));
+            }
+            // Scale only when a rolling sum could overflow. Unscaled
+            // accumulation preserves small values in ordinary windows.
+            const scaled = window > 1 and largest >= std.math.floatMax(f64) / (2 * divisor);
+            const scale = if (scaled) largest else 1;
+            var total: CompensatedSum = .{};
+            for (0..output_extent) |start| {
+                // Rebuild periodically to bound accumulated rounding error.
+                if (start % window == 0) {
+                    total = .{};
+                    for (start..start + window) |coordinate| {
+                        total.add(source[coordinate * width] / scale);
+                    }
+                } else {
+                    total.add(-source[(start - 1) * width] / scale);
+                    total.add(source[(start + window - 1) * width] / scale);
+                }
+                const average = (total.sum + total.correction) / divisor;
+                destination[start * width] = if (scaled) std.math.clamp(average, -1, 1) * scale else average;
+            }
+        }
+        return result;
+    }
+
+    pub fn cumulativeChecked(self: Self, axis: ?usize, comptime product: bool) !Self {
+        if (self.dtype != .float) return error.TypeMismatch;
+        if (axis) |selected| {
+            if (selected >= self.rank) return error.IndexOutOfBounds;
+        }
+
+        const flat_shape = [_]usize{self.data.len};
+        const result = try initChecked(if (axis == null) &flat_shape else self.shape);
+        if (result.data.len == 0) return result;
+
+        const extent = if (axis) |selected| self.shape[selected] else self.data.len;
+        const inner = if (axis) |selected| self.stride[selected] else 1;
+        for (0..self.data.len / extent) |slice_index| {
+            const start = (slice_index / inner) * extent * inner + slice_index % inner;
+            var running = self.data[start];
+            result.data[start] = running;
+            for (1..extent) |coordinate| {
+                const index = start + coordinate * inner;
+                running = if (product) running * self.data[index] else running + self.data[index];
+                result.data[index] = running;
+            }
+        }
+        return result;
+    }
+
+    pub fn countNonzeroAxisChecked(self: Self, axis: usize) !Self {
+        const shape = try self.reducedShape(axis);
+        defer mem_utils.getAllocator().free(shape);
+        const result = try initChecked(shape);
+        const extent = self.shape[axis];
+        if (extent == 0 or result.data.len == 0) return result;
+
+        const inner = self.stride[axis];
+        for (result.data, 0..) |*element, index| {
+            const start = (index / inner) * extent * inner + index % inner;
+            var count: usize = 0;
+            for (0..extent) |coordinate| {
+                count += @intFromBool(self.isNonzeroAt(start + coordinate * inner));
+            }
+            element.* = @floatFromInt(count);
+        }
+        return result;
+    }
+
+    pub const ArithmeticReduction = enum { sum, mean, prod };
+
+    /// Reduce one dimension and return the remaining dimensions in their original order.
+    pub fn reduceAxisChecked(self: Self, axis: usize, comptime operation: ArithmeticReduction) error{ InvalidArgument, NumberOutOfRange, OutOfMemory, EmptyCollection }!Self {
+        const shape = try self.reducedShape(axis);
+        defer mem_utils.getAllocator().free(shape);
 
         const count = self.shape[axis];
-        if (average and count == 0 and try checkedSize(shape) != 0) return error.EmptyCollection;
+        if (operation == .mean and count == 0 and try checkedSize(shape) != 0) return error.EmptyCollection;
         const result = try initChecked(shape);
-        if (count == 0 or result.data.len == 0) return result;
+        if (count == 0) {
+            if (operation == .prod) @memset(result.data, 1);
+            return result;
+        }
+        if (result.data.len == 0) return result;
 
         const inner = self.stride[axis];
         for (result.data, 0..) |*element, index| {
             const start = (index / inner) * count * inner + index % inner;
-            var total: f64 = 0;
-            for (0..count) |coordinate| total += self.data[start + coordinate * inner];
-            element.* = if (average) total / @as(f64, @floatFromInt(count)) else total;
+            var total: f64 = if (operation == .prod) 1 else 0;
+            for (0..count) |coordinate| {
+                const value = self.data[start + coordinate * inner];
+                total = if (operation == .prod) total * value else total + value;
+            }
+            element.* = if (operation == .mean) total / @as(f64, @floatFromInt(count)) else total;
+        }
+        return result;
+    }
+
+    pub fn reduceMaskAxisChecked(self: Self, axis: usize, comptime want_all: bool) !Self {
+        if (self.dtype != .boolean) return error.TypeMismatch;
+        const shape = try self.reducedShape(axis);
+        defer mem_utils.getAllocator().free(shape);
+
+        const result = try initTyped(shape, .boolean);
+        const count = self.shape[axis];
+        if (count == 0) {
+            @memset(result.mask_data, want_all);
+            return result;
+        }
+
+        const inner = self.stride[axis];
+        for (result.mask_data, 0..) |*element, index| {
+            const start = (index / inner) * count * inner + index % inner;
+            element.* = want_all;
+            for (0..count) |coordinate| {
+                if (self.mask_data[start + coordinate * inner] != want_all) {
+                    element.* = !want_all;
+                    break;
+                }
+            }
         }
         return result;
     }
@@ -566,6 +1804,114 @@ pub const Tensor = struct {
         if (try checkedSizeFor(shape, self.dtype) != self.size()) return error.DimensionMismatch;
         const result = try initTyped(shape, self.dtype);
         self.copyElements(result, 0, 0, self.size());
+        return result;
+    }
+
+    fn shapeWithAxis(self: Self, axis: usize, extent: usize) ![]usize {
+        if (axis > self.rank) return error.IndexOutOfBounds;
+        const shape = try mem_utils.getAllocator().alloc(usize, self.rank + 1);
+        @memcpy(shape[0..axis], self.shape[0..axis]);
+        shape[axis] = extent;
+        @memcpy(shape[axis + 1 ..], self.shape[axis..]);
+        return shape;
+    }
+
+    pub fn expandDimsChecked(self: Self, axis: usize) !Self {
+        const shape = try self.shapeWithAxis(axis, 1);
+        defer mem_utils.getAllocator().free(shape);
+        return self.reshapeChecked(shape);
+    }
+
+    pub fn stackChecked(self: Self, other: Self, axis: usize) !Self {
+        if (self.dtype != other.dtype) return error.TypeMismatch;
+        if (!std.mem.eql(usize, self.shape, other.shape)) return error.DimensionMismatch;
+
+        const shape = try self.shapeWithAxis(axis, 2);
+        defer mem_utils.getAllocator().free(shape);
+        const result = try initTyped(shape, self.dtype);
+        if (result.size() == 0) return result;
+
+        const block_width = result.stride[axis];
+        for (0..self.size() / block_width) |block| {
+            const source = block * block_width;
+            const destination = 2 * source;
+            self.copyElements(result, destination, source, block_width);
+            other.copyElements(result, destination + block_width, source, block_width);
+        }
+        return result;
+    }
+
+    pub fn concatenateChecked(self: Self, other: Self, axis: usize) !Self {
+        if (self.dtype != other.dtype) return error.TypeMismatch;
+        if (self.rank != other.rank or axis >= self.rank) return error.DimensionMismatch;
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.dupe(usize, self.shape);
+        defer allocator.free(shape);
+        for (shape, other.shape, 0..) |left, right, index| {
+            if (index != axis and left != right) return error.DimensionMismatch;
+        }
+        shape[axis] = std.math.add(usize, self.shape[axis], other.shape[axis]) catch return error.NumberOutOfRange;
+        const result = try initTyped(shape, self.dtype);
+        if (result.size() == 0) return result;
+
+        const left_width = self.shape[axis] * result.stride[axis];
+        const right_width = other.shape[axis] * result.stride[axis];
+        var destination: usize = 0;
+        var block: usize = 0;
+        while (destination < result.size()) : (block += 1) {
+            self.copyElements(result, destination, block * left_width, left_width);
+            destination += left_width;
+            other.copyElements(result, destination, block * right_width, right_width);
+            destination += right_width;
+        }
+        return result;
+    }
+
+    pub const SliceSpan = struct { start: usize, end: usize };
+
+    pub fn resolveSlice(length: usize, from: i32, to: i32, inclusive: bool) error{ IndexOutOfBounds, NumberOutOfRange }!SliceSpan {
+        const extent = std.math.cast(i64, length) orelse return error.NumberOutOfRange;
+        const start: i64 = if (from < 0) extent + from else from;
+        const stop: i64 = if (to < 0) extent + to else to;
+        if (start < 0 or start > extent or stop < 0 or stop > extent or (inclusive and stop == extent))
+            return error.IndexOutOfBounds;
+        return .{ .start = @intCast(start), .end = @intCast(@max(start, stop + @as(i64, @intFromBool(inclusive)))) };
+    }
+
+    /// Copy contiguous spans on the leading axes in one allocation.
+    pub fn sliceLeadingChecked(self: Self, spans: []const SliceSpan) !Self {
+        if (spans.len == 0 or spans.len > self.rank) return error.DimensionMismatch;
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.dupe(usize, self.shape);
+        defer allocator.free(shape);
+        for (spans, shape[0..spans.len]) |span, *extent| {
+            if (span.start > span.end or span.end > extent.*) return error.IndexOutOfBounds;
+            extent.* = span.end - span.start;
+        }
+
+        const result = try initTyped(shape, self.dtype);
+        if (result.size() == 0) return result;
+
+        const last_axis = spans.len - 1;
+        const block = result.shape[last_axis] * result.stride[last_axis];
+        var destination: usize = 0;
+        while (destination < result.size()) : (destination += block) {
+            var source: usize = 0;
+            for (spans, 0..) |span, axis| {
+                const coordinate = (destination / result.stride[axis]) % result.shape[axis];
+                source += (span.start + coordinate) * self.stride[axis];
+            }
+            self.copyElements(result, destination, source, block);
+        }
+        return result;
+    }
+
+    /// Copy a first-axis item with that axis removed.
+    pub fn leadingItemChecked(self: Self, index: usize) !Self {
+        if (self.rank < 2) return error.DimensionMismatch;
+        if (index >= self.shape[0]) return error.IndexOutOfBounds;
+        const result = try initTyped(self.shape[1..], self.dtype);
+        self.copyElements(result, 0, index * result.size(), result.size());
         return result;
     }
 
@@ -653,33 +1999,15 @@ pub const Tensor = struct {
 
     /// Flatten to 1D tensor
     pub fn flatten(self: Self) Self {
-        const shape = &[_]usize{self.size()};
-        const result = Tensor.init(shape);
-        for (0..self.size()) |i| {
-            result.data[i] = self.data[i];
-        }
-        return result;
+        return self.reshapeChecked(&.{self.size()}) catch |err| legacyAllocationFailure(err);
     }
 
     /// Transpose 2D tensor (swap rows and columns)
     pub fn transpose(self: Self) ?Self {
         if (self.rank != 2) return null;
-
-        const rows = self.shape[0];
-        const cols = self.shape[1];
-        const shape = &[_]usize{ cols, rows };
-        const result = Tensor.init(shape);
-
-        for (0..rows) |i| {
-            for (0..cols) |j| {
-                result.set2D(j, i, self.get2D(i, j));
-            }
-        }
-
-        return result;
+        return self.transposeAxesChecked(null) catch |err| legacyAllocationFailure(err);
     }
 
-    /// Deallocate tensor
     pub fn deinit(self: Self) void {
         const allocator = mem_utils.getAllocator();
         if (self.data.len > 0) {

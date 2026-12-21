@@ -1,3 +1,4 @@
+const array_sequence = @import("array_sequence.zig");
 /// YAML Serializer/Deserializer Implementation using MufiZ Serde Interface
 ///
 /// This module implements YAML serialization and deserialization for MufiZ values
@@ -909,6 +910,15 @@ pub const YamlSerializer = struct {
                 const list = @as(*LinkedList, @ptrCast(@alignCast(obj)));
                 try self.serializeLinkedList(list, options, context);
             },
+            .OBJ_TENSOR => {
+                const array: *object_h.Tensor = @ptrCast(@alignCast(obj));
+                try array_sequence.append(&self.output, self.allocator, array, .{
+                    .depth = self.indent_level,
+                    .max_depth = options.max_depth,
+                    .spaced = true,
+                    .nonfinite = .yaml,
+                });
+            },
             .OBJ_FVECTOR => {
                 const fvec = @as(*FloatVector, @ptrCast(@alignCast(obj)));
                 try self.serializeFloatVector(fvec);
@@ -1145,7 +1155,7 @@ pub const YamlSerializer = struct {
             try self.output.append(self.allocator, '[');
         }
 
-        for (fvec.data[0..fvec.size], 0..) |value, i| {
+        for (fvec.data[0..fvec.count], 0..) |value, i| {
             if (self.flow_style) {
                 if (i > 0) try self.output.appendSlice(self.allocator, ", ");
             } else {
@@ -1186,8 +1196,7 @@ pub const YamlSerializer = struct {
 
             for (0..matrix.cols) |col| {
                 if (col > 0) try self.output.appendSlice(self.allocator, ", ");
-                const idx = row * matrix.cols + col;
-                try self.output.print(self.allocator, "{d}", .{matrix.data[idx]});
+                try self.output.print(self.allocator, "{d}", .{matrix.get(row, col)});
             }
 
             try self.output.append(self.allocator, ']');

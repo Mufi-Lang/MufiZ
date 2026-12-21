@@ -1,0 +1,26 @@
+import array as nd;
+
+var a = nd.eye(2);
+var coordinates = nd.reshape(nd.from_vector({-1, -1, 0, 1, 1, 1}), {3, 2});
+var updated = nd.scatter(a, coordinates, nd.from_vector({5, 6, 7}));
+assert(nd.shape(updated), {2, 2});
+assert(updated[0, 0], 1);
+assert(updated[0, 1], 6);
+assert(updated[1, 1], 7);
+assert(a[0, 1], 0);
+assert(a[1, 1], 1);
+
+var cleared = nd.scatter(a, nd.argwhere(a != 0), 0);
+assert(nd.count_nonzero(cleared), 0);
+
+var flags = a != 0;
+var bool_updates = nd.from_vector({0, 1, 1}) > 0;
+var changed = nd.scatter(flags, coordinates, bool_updates);
+assert(changed[0, 1], true);
+assert(changed[1, 1], true);
+assert(nd.any(nd.scatter(flags, nd.argwhere(flags), false)), false);
+assert(flags[0, 0], true);
+
+var copy = nd.scatter(a, nd.zeros({0, 2}), nd.zeros({0}));
+copy[0, 0] = 8;
+assert(a[0, 0], 1);

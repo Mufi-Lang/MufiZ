@@ -1,0 +1,60 @@
+import array as nd;
+import math as numbers;
+
+var x = nd.from_vector({1, 0, 0});
+var y = nd.from_vector({0, 1, 0});
+var z = nd.from_vector({0, 0, 1});
+assert(nd.dot(x, y), 0);
+assert(nd.dot(nd.from_vector({1, 2}), nd.from_vector({3, 4})), 11);
+assert(nd.all(nd.cross(x, y) == z), true);
+assert(nd.all(nd.cross(y, x) == -z), true);
+assert(nd.distance(nd.from_vector({3, 4}), nd.zeros({2})), 5);
+assert(nd.distance(nd.zeros({0}), nd.zeros({0})), 0);
+assert(nd.dot(nd.zeros({0}), nd.zeros({0})), 0);
+
+var big = numbers.exp(700);
+assert(nd.distance(nd.from_vector({big}), nd.zeros({1})), big);
+
+fun check_norms() {
+    var a = nd.from_vector({3, 4});
+    assert(nd.magnitude(a), 5);
+    var unit = nd.normalize(a);
+    assert(numbers.abs(unit[0] - 0.6) < 0.000000001, true);
+    assert(numbers.abs(unit[1] - 0.8) < 0.000000001, true);
+    assert(nd.all(nd.normalize(nd.zeros({2})) == nd.zeros({2})), true);
+    assert(nd.shape(nd.normalize(nd.zeros({0}))), {0});
+
+    var big = numbers.exp(709) * 2;
+    var large_unit = nd.normalize(nd.from_vector({big, big}));
+    assert(numbers.abs(nd.magnitude(large_unit) - 1) < 0.000000001, true);
+    assert(nd.angle_between(a, a), 0);
+    var tiny = numbers.exp(-500);
+    assert(nd.angle_between(x, nd.from_vector({1, tiny, 0})) > 0, true);
+    assert(numbers.abs(nd.angle_between(x, y) - 1.5707963267948966) < 0.000000001, true);
+    assert(numbers.abs(nd.angle_between(x, -x) - 3.141592653589793) < 0.000000001, true);
+}
+
+check_norms();
+
+fun check_projection() {
+    var source = nd.from_vector({3, 4});
+    var direction = nd.from_vector({2, 1});
+    var projected = nd.project(source, direction);
+    var rejected = nd.reject(source, direction);
+    assert(numbers.abs(projected[0] - 4) < 0.000000001, true);
+    assert(numbers.abs(projected[1] - 2) < 0.000000001, true);
+    assert(numbers.abs(nd.dot(rejected, direction)) < 0.000000001, true);
+    assert(nd.distance(projected + rejected, source) < 0.000000001, true);
+    assert(nd.distance(nd.project(source, -direction), projected) < 0.000000001, true);
+    assert(nd.all(nd.project(nd.zeros({2}), direction) == nd.zeros({2})), true);
+    assert(nd.all(nd.reject(nd.zeros({2}), direction) == nd.zeros({2})), true);
+
+    var large = numbers.exp(709) * 2;
+    var wide = nd.from_vector({large, large});
+    var wide_projection = nd.project(wide, wide);
+    assert(numbers.abs(wide_projection[0] / large - 1) < 0.000000001, true);
+    var tiny = numbers.exp(-500);
+    assert(nd.distance(nd.project(source, nd.from_vector({tiny, 0})), nd.from_vector({3, 0})) < 0.000000001, true);
+}
+
+check_projection();

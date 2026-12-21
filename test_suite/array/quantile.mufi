@@ -1,0 +1,26 @@
+import array as nd;
+import math as numbers;
+
+var a = nd.reshape(nd.from_vector({4, 1, 3, 2, 6, 5}), {2, 3});
+assert(nd.median(a), 3.5);
+assert(nd.quantile(a, 0.25), 2.25);
+assert(nd.quantile(a, 0), 1);
+assert(nd.quantile(a, 1), 6);
+assert(nd.median(a, -1)[0], 3);
+assert(nd.median(a, 1)[1], 5);
+var columns = nd.quantile(a, 0.25, 0);
+assert(nd.shape(columns), {3});
+assert(columns[0], 2.5);
+assert(columns[1], 2.25);
+assert(columns[2], 3.5);
+assert(a[0, 0], 4);
+assert(nd.quantile(nd.from_vector({7}), 0.75, -1), 7);
+assert(nd.shape(nd.median(nd.zeros({0, 3}), 1)), {0});
+
+var big = numbers.exp(709) * 2;
+assert(nd.median(nd.from_vector({-big, big})), 0);
+var infinity = nd.cond(nd.zeros({1, 1}));
+var nan = infinity - infinity;
+assert(numbers.isnan(nd.quantile(nd.from_vector({1, nan}), 0)), true);
+assert(nd.quantile(nd.from_vector({1, infinity}), 0), 1);
+assert(numbers.isinf(nd.median(nd.from_vector({infinity, infinity}))), true);

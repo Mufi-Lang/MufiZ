@@ -173,6 +173,13 @@ pub fn disassembleInstruction(chunk: *chunk_h.Chunk, offset: i32) i32 {
         196 => return byteInstruction("OP_GET_GLOBAL_SLOT", chunk, offset),
         197 => return byteInstruction("OP_SET_GLOBAL_SLOT", chunk, offset),
         198 => return byteInstruction("OP_SET_GLOBAL_SLOT_KEEP", chunk, offset),
+        212 => return byteInstruction("OP_PREPARE_MULTI_INDEX", chunk, offset),
+        213 => return byteInstruction("OP_GET_MULTI_INDEX", chunk, offset),
+        214 => return byteInstruction("OP_SET_MULTI_INDEX", chunk, offset),
+        215 => return simpleInstruction("OP_FOREACH_ITEM", offset),
+        216 => return simpleInstruction("OP_LESS_EQUAL", offset),
+        217 => return simpleInstruction("OP_NOT_EQUAL", offset),
+        218 => return simpleInstruction("OP_COMPARE_EQUAL", offset),
         else => {
             print("Unknown opcode {d}\n", .{instruction});
             return offset + 1;

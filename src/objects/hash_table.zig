@@ -3,7 +3,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const mem_utils = @import("../mem_utils.zig");
-const allocateObject = @import("../object.zig").allocateObject;
+const allocateObjectChecked = @import("../object.zig").allocateObjectChecked;
 const ObjString = @import("../object.zig").ObjString;
 const LinkedList = @import("../object.zig").LinkedList;
 const ObjPair = @import("../object.zig").ObjPair;
@@ -27,7 +27,11 @@ pub const HashTable = struct {
 
     /// Creates a new empty hash table
     pub fn init() Self {
-        const htable: Self = @ptrCast(@alignCast(allocateObject(@sizeOf(HashTable), .OBJ_HASH_TABLE)));
+        return initChecked() catch @panic("Failed to allocate object memory");
+    }
+
+    pub fn initChecked() error{OutOfMemory}!Self {
+        const htable: Self = @ptrCast(@alignCast(try allocateObjectChecked(@sizeOf(HashTable), .OBJ_HASH_TABLE)));
 
         // Use our global allocator directly
         const allocator = mem_utils.getAllocator();

@@ -1,0 +1,30 @@
+import array as nd;
+import math as numbers;
+
+var numeric = nd.full({2, 3}, -2.5);
+assert(nd.shape(numeric), {2, 3});
+assert(nd.all(numeric == -2.5), true);
+
+var flags = nd.full({2, 3}, true);
+assert(nd.all(flags), true);
+flags[0, 0] = false;
+assert(nd.count_nonzero(flags), 5);
+assert(nd.any(nd.full({2}, false)), false);
+assert(nd.shape(nd.full({2, 0}, true)), {2, 0});
+
+var samples = nd.linspace(0, 1, 5);
+assert(nd.shape(samples), {5});
+assert(samples[0], 0);
+assert(samples[1], 0.25);
+assert(samples[4], 1);
+assert(nd.linspace(1, 0, 5)[1], 0.75);
+assert(nd.linspace(0, 1, 4, false)[3], 0.75);
+assert(nd.linspace(3, 10, 1)[0], 3);
+assert(nd.linspace(3, 10, 1, false)[0], 3);
+assert(nd.shape(nd.linspace(0, 1, 0)), {0});
+
+var big = numbers.exp(709) * 2;
+var wide = nd.linspace(-big, big, 3);
+assert(wide[0], -big);
+assert(wide[1], 0);
+assert(wide[2], big);

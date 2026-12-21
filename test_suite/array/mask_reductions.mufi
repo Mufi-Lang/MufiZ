@@ -1,0 +1,44 @@
+import array as nd;
+
+var matrix = nd.reshape(nd.from_vector({1, 1, 0, 0, 0, 0}), {2, 3});
+var mask = matrix > 0;
+var rows = nd.any(mask, -1);
+var columns = nd.all(mask, 0);
+assert(nd.shape(rows), {2});
+assert(nd.shape(columns), {3});
+assert(rows[0], true);
+assert(rows[1], false);
+assert(nd.any(columns), false);
+assert(nd.any(rows, -1), true);
+assert(nd.all(mask, 1)[0], false);
+assert(nd.all(matrix >= 0, 1)[0], true);
+assert(nd.any(mask, 0)[1], true);
+assert(nd.any(mask, 0)[2], false);
+
+var cube = nd.reshape(nd.from_vector({1, 0, 0, 1, 0, 0, 0, 0}), {2, 2, 2}) > 0;
+var middle = nd.any(cube, 1);
+assert(nd.shape(middle), {2, 2});
+assert(middle[0, 0], true);
+assert(middle[0, 1], true);
+assert(middle[1, 0], false);
+
+var empty = nd.zeros({2, 0, 3}) > 0;
+var empty_any = nd.any(empty, 1);
+var empty_all = nd.all(empty, 1);
+assert(nd.shape(empty_any), {2, 3});
+assert(nd.any(empty_any), false);
+assert(nd.all(empty_all), true);
+assert(nd.shape(nd.all(empty, 0)), {0, 3});
+
+assert(nd.count_nonzero(mask), 2);
+assert(nd.count_nonzero(rows, -1), 1);
+assert(nd.count_nonzero(mask, -1)[0], 2);
+assert(nd.count_nonzero(mask, 0)[2], 0);
+assert(nd.count_nonzero(empty), 0);
+assert(nd.shape(nd.count_nonzero(empty, 0)), {0, 3});
+assert(nd.count_nonzero(empty, 1)[1, 2], 0);
+
+var signed = nd.reshape(nd.from_vector({-3, -0.0, 1, 0, 0, -1}), {2, 3});
+assert(nd.count_nonzero(signed), 3);
+assert(nd.count_nonzero(signed, 1)[1], 1);
+assert(nd.count_nonzero(signed, 0)[2], 2);

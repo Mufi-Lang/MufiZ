@@ -1,3 +1,4 @@
+const array_sequence = @import("array_sequence.zig");
 /// TOML Serializer/Deserializer Implementation using MufiZ Serde Interface
 ///
 /// This module implements TOML serialization and deserialization for MufiZ values
@@ -914,7 +915,6 @@ pub const TomlSerializer = struct {
         context: *SerdeContext,
         inline_context: bool,
     ) SerdeError!void {
-        _ = options;
         _ = context;
 
         switch (obj.type) {
@@ -923,7 +923,14 @@ pub const TomlSerializer = struct {
                 try self.writeString(str_obj.chars);
             },
             .OBJ_LINKED_LIST => {
-                try self.serializeArray(obj, inline_context);
+                try self.serializeArray(obj, options);
+            },
+            .OBJ_TENSOR => {
+                const array: *object_h.Tensor = @ptrCast(@alignCast(obj));
+                try array_sequence.append(&self.output, self.allocator, array, .{
+                    .max_depth = options.max_depth,
+                    .spaced = true,
+                });
             },
             .OBJ_FVECTOR => {
                 const fvec = @as(*FloatVector, @ptrCast(@alignCast(obj)));
@@ -931,7 +938,7 @@ pub const TomlSerializer = struct {
             },
             .OBJ_HASH_TABLE => {
                 if (inline_context) {
-                    try self.serializeInlineTable(obj);
+                    try self.serializeInlineTable(obj, options);
                 } else {
                     return SerdeError.UnsupportedType; // Regular tables can't be nested inline
                 }
@@ -964,8 +971,7 @@ pub const TomlSerializer = struct {
         }
     }
 
-    fn serializeArray(self: *Self, obj: *Obj, inline_context: bool) !void {
-        _ = inline_context;
+    fn serializeArray(self: *Self, obj: *Obj, options: SerializeOptions) !void {
         const list = @as(*LinkedList, @ptrCast(@alignCast(obj)));
 
         try self.output.append(self.allocator, '[');
@@ -996,6 +1002,9 @@ pub const TomlSerializer = struct {
                         if (obj_ptr.type == .OBJ_STRING) {
                             const str_obj = @as(*ObjString, @ptrCast(@alignCast(obj_ptr)));
                             try self.writeString(str_obj.chars);
+                        } else if (obj_ptr.type == .OBJ_TENSOR) {
+                            const array: *object_h.Tensor = @ptrCast(@alignCast(obj_ptr));
+                            try array_sequence.append(&self.output, self.allocator, array, .{ .spaced = true, .max_depth = options.max_depth, .depth = 1 });
                         } else {
                             try self.output.appendSlice(self.allocator, "\"[object]\"");
                         }
@@ -1015,7 +1024,7 @@ pub const TomlSerializer = struct {
     fn serializeFloatVector(self: *Self, fvec: *FloatVector) !void {
         try self.output.append(self.allocator, '[');
 
-        for (fvec.data[0..fvec.size], 0..) |value, i| {
+        for (fvec.data[0..fvec.count], 0..) |value, i| {
             if (i > 0) try self.output.appendSlice(self.allocator, ", ");
             try self.output.print(self.allocator, "{d}", .{value});
         }
@@ -1023,7 +1032,7 @@ pub const TomlSerializer = struct {
         try self.output.append(self.allocator, ']');
     }
 
-    fn serializeInlineTable(self: *Self, obj: *Obj) !void {
+    fn serializeInlineTable(self: *Self, obj: *Obj, options: SerializeOptions) !void {
         const hash_table = @as(*ObjHashTable, @ptrCast(@alignCast(obj)));
 
         try self.output.appendSlice(self.allocator, "{ ");
@@ -1063,6 +1072,9 @@ pub const TomlSerializer = struct {
                             if (obj_ptr.type == .OBJ_STRING) {
                                 const str_obj = @as(*ObjString, @ptrCast(@alignCast(obj_ptr)));
                                 try self.writeString(str_obj.chars);
+                            } else if (obj_ptr.type == .OBJ_TENSOR) {
+                                const array: *object_h.Tensor = @ptrCast(@alignCast(obj_ptr));
+                                try array_sequence.append(&self.output, self.allocator, array, .{ .spaced = true, .max_depth = options.max_depth, .depth = 1 });
                             }
                         }
                     },

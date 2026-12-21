@@ -1,0 +1,37 @@
+import array as nd;
+import math as numbers;
+
+fun check_vector() {
+    var a = nd.from_vector({0, 2, 4});
+    var grid = nd.from_vector({0, 1, 3});
+    assert(nd.trapezoid(a), 4);
+    assert(nd.trapezoid(a, 0.5), 2);
+    assert(nd.trapezoid(a, grid), 7);
+    assert(nd.trapezoid(nd.flip(a), nd.flip(grid)), -7);
+    assert(nd.all(nd.cumulative_trapezoid(a, grid) == nd.from_vector({1, 7})), true);
+    assert(nd.trapezoid(nd.zeros({0})), 0);
+    assert(nd.trapezoid(nd.ones({1})), 0);
+    assert(nd.shape(nd.cumulative_trapezoid(nd.ones({1}))), {0});
+
+    var big = numbers.exp(709) * 2;
+    assert(nd.trapezoid(nd.full({2}, big), 0.5), big * 0.5);
+    assert(nd.trapezoid(nd.zeros({2}), nd.from_vector({-big, big})), 0);
+}
+
+fun check_axes() {
+    var a = nd.reshape(nd.arange(1, 7), {2, 3});
+    assert(nd.all(nd.trapezoid(a) == nd.from_vector({4, 10})), true);
+    assert(nd.all(nd.trapezoid(a, 2, 0) == nd.from_vector({5, 7, 9})), true);
+    var rows = nd.cumulative_trapezoid(a);
+    assert(nd.shape(rows), {2, 2});
+    assert(rows[0, 0], 1.5);
+    assert(rows[1, 1], 10);
+    var columns = nd.cumulative_trapezoid(a, nd.from_vector({1, 3}), -2);
+    assert(nd.shape(columns), {1, 3});
+    assert(columns[0, 2], 9);
+    assert(nd.all(nd.trapezoid(nd.zeros({2, 0})) == 0), true);
+    assert(nd.shape(nd.cumulative_trapezoid(nd.zeros({2, 0}))), {2, 0});
+}
+
+check_vector();
+check_axes();

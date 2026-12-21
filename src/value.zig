@@ -586,6 +586,33 @@ pub const Value = struct {
         return @ptrCast(@alignCast(self.as.obj));
     }
 
+    pub fn arrayElement(tensor: *Tensor, offset: usize) Self {
+        return switch (tensor.dtype) {
+            .float => Self.init_double(tensor.data[offset]),
+            .boolean => Self.init_bool(tensor.mask_data[offset]),
+        };
+    }
+
+    pub fn setArrayElement(self: Self, tensor: *Tensor, offset: usize) error{TypeMismatch}!void {
+        switch (tensor.dtype) {
+            .float => {
+                if (!self.is_prim_num()) return error.TypeMismatch;
+                tensor.data[offset] = self.as_num_double();
+            },
+            .boolean => {
+                if (!self.is_bool()) return error.TypeMismatch;
+                tensor.mask_data[offset] = self.as_bool();
+            },
+        }
+    }
+
+    pub fn numericArrayOperand(self: Self) ?Tensor.Operand {
+        if (self.is_obj_type(.OBJ_TENSOR) and self.as_tensor().dtype == .float)
+            return .{ .array = self.as_tensor() };
+        if (self.is_prim_num()) return .{ .scalar = self.as_num_double() };
+        return null;
+    }
+
     pub fn as_tensor(self: Self) *Tensor {
         return @ptrCast(@alignCast(self.as.obj));
     }

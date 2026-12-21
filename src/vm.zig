@@ -1390,44 +1390,82 @@ fn opGetSuper() InterpretResult {
     return .INTERPRET_OK;
 }
 
-fn opEqual() InterpretResult {
-    const b = pop();
-    const a = pop();
-    push(Value.init_bool(valuesEqual(a, b)));
+fn compareValues(comptime operation: object_h.Tensor.Comparison) InterpretResult {
+    const b = peek(0);
+    const a = peek(1);
+    if (a.is_obj_type(.OBJ_TENSOR) or b.is_obj_type(.OBJ_TENSOR)) {
+        const left = a.numericArrayOperand();
+        const right = b.numericArrayOperand();
+        if (left == null or right == null) {
+            typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Array comparison requires numeric arrays or real scalars.", .{});
+            return .INTERPRET_RUNTIME_ERROR;
+        }
+        const mask = object_h.Tensor.compareChecked(operation, left.?, right.?) catch |err| {
+            switch (err) {
+                error.DimensionMismatch => typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Array shapes cannot be broadcast together.", .{}),
+                error.NumberOutOfRange => typedRuntimeError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Array comparison result exceeds the addressable range.", .{}),
+                error.OutOfMemory => typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not allocate the comparison mask.", .{}),
+                else => unreachable,
+            }
+            return .INTERPRET_RUNTIME_ERROR;
+        };
+        _ = pop();
+        _ = pop();
+        push(Value.init_obj(@ptrCast(mask)));
+        return .INTERPRET_OK;
+    }
+    _ = pop();
+    _ = pop();
+    if (operation == .equal or operation == .not_equal) {
+        const equal = valuesEqual(a, b);
+        push(Value.init_bool(if (operation == .equal) equal else !equal));
+        return .INTERPRET_OK;
+    }
+    if (!a.is_prim_num() or !b.is_prim_num()) {
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be numbers.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+    const left = a.as_num_double();
+    const right = b.as_num_double();
+    push(Value.init_bool(switch (operation) {
+        .less => left < right,
+        .less_equal => left <= right,
+        .greater => left > right,
+        .greater_equal => left >= right,
+        else => unreachable,
+    }));
     return .INTERPRET_OK;
+}
+
+fn opEqual() InterpretResult {
+    const right = pop();
+    const left = pop();
+    push(Value.init_bool(valuesEqual(left, right)));
+    return .INTERPRET_OK;
+}
+
+fn opCompareEqual() InterpretResult {
+    return compareValues(.equal);
+}
+
+fn opNotEqual() InterpretResult {
+    return compareValues(.not_equal);
 }
 
 fn opGreater() InterpretResult {
-    if (!peek(0).is_prim_num() or !peek(1).is_prim_num()) {
-        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be numbers.", .{});
-        return .INTERPRET_RUNTIME_ERROR;
-    }
-    const b = pop().as_num_double();
-    const a = pop().as_num_double();
-    push(Value.init_bool(a > b));
-    return .INTERPRET_OK;
+    return compareValues(.greater);
 }
 
 fn opLess() InterpretResult {
-    if (!peek(0).is_prim_num() or !peek(1).is_prim_num()) {
-        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be numbers.", .{});
-        return .INTERPRET_RUNTIME_ERROR;
-    }
-    const b = pop().as_num_double();
-    const a = pop().as_num_double();
-    push(Value.init_bool(a < b));
-    return .INTERPRET_OK;
+    return compareValues(.less);
 }
 
 fn opGreaterEqual() InterpretResult {
-    if (!peek(0).is_prim_num() or !peek(1).is_prim_num()) {
-        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operands must be numbers.", .{});
-        return .INTERPRET_RUNTIME_ERROR;
-    }
-    const b = pop().as_num_double();
-    const a = pop().as_num_double();
-    push(Value.init_bool(a >= b));
-    return .INTERPRET_OK;
+    return compareValues(.greater_equal);
+}
+
+fn opLessEqual() InterpretResult {
+    return compareValues(.less_equal);
 }
 
 fn stringify(value: Value) ?*ObjString {
@@ -1675,6 +1713,28 @@ fn performArithmetic(comptime op: ArithmeticOp, a: Value, b: Value) !Value {
     return error.TypeMismatch;
 }
 
+fn arrayArithmetic(comptime operation: object_h.Tensor.Arithmetic, a: Value, b: Value) InterpretResult {
+    const left = a.numericArrayOperand();
+    const right = b.numericArrayOperand();
+    if (left == null or right == null) {
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Array arithmetic requires numeric arrays or real scalars.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    const result = object_h.Tensor.broadcastArithmeticChecked(operation, left.?, right.?) catch |err| {
+        switch (err) {
+            error.DimensionMismatch => typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Array operand shapes cannot be broadcast together.", .{}),
+            error.DivisionByZero => typedRuntimeError(error.DivisionByZero, "DIVISION_BY_ZERO", "Array division requires nonzero divisors.", .{}),
+            error.NumberOutOfRange => typedRuntimeError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Array result exceeds the addressable range.", .{}),
+            error.OutOfMemory => typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not allocate the array result.", .{}),
+            error.InvalidArgument, error.TypeMismatch => unreachable,
+        }
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+    push(Value.init_obj(@ptrCast(result)));
+    return .INTERPRET_OK;
+}
+
 fn opAdd() InterpretResult {
     const b = pop();
     const a = pop();
@@ -1691,6 +1751,9 @@ fn opAdd() InterpretResult {
         return .INTERPRET_OK;
     }
 
+    if (a.is_obj_type(.OBJ_TENSOR) or b.is_obj_type(.OBJ_TENSOR))
+        return arrayArithmetic(.add, a, b);
+
     const res = performArithmetic(.Add, a, b) catch |err| {
         switch (err) {
             error.DimensionMismatch => typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Matrix dimension mismatch for addition.", .{}),
@@ -1705,6 +1768,9 @@ fn opAdd() InterpretResult {
 fn opSubtract() InterpretResult {
     const b = pop();
     const a = pop();
+
+    if (a.is_obj_type(.OBJ_TENSOR) or b.is_obj_type(.OBJ_TENSOR))
+        return arrayArithmetic(.subtract, a, b);
 
     const res = performArithmetic(.Sub, a, b) catch |err| {
         switch (err) {
@@ -1721,6 +1787,9 @@ fn opMultiply() InterpretResult {
     const b = pop();
     const a = pop();
 
+    if (a.is_obj_type(.OBJ_TENSOR) or b.is_obj_type(.OBJ_TENSOR))
+        return arrayArithmetic(.multiply, a, b);
+
     const res = performArithmetic(.Mul, a, b) catch |err| {
         switch (err) {
             error.DimensionMismatch => typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Matrix dimension mismatch for multiplication.", .{}),
@@ -1735,6 +1804,9 @@ fn opMultiply() InterpretResult {
 fn opDivide() InterpretResult {
     const b = pop();
     const a = pop();
+
+    if (a.is_obj_type(.OBJ_TENSOR) or b.is_obj_type(.OBJ_TENSOR))
+        return arrayArithmetic(.divide, a, b);
 
     const res = performArithmetic(.Div, a, b) catch |err| {
         switch (err) {
@@ -1969,12 +2041,48 @@ fn opElementWisePower() InterpretResult {
     return .INTERPRET_OK;
 }
 
+fn sliceArray(tensor: *object_h.Tensor, starts: []const Value, stops: []const Value) InterpretResult {
+    if (starts.len > tensor.rank) {
+        typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Cannot slice {d} axes of a rank-{d} array.", .{ starts.len, tensor.rank });
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+
+    var spans: [2]object_h.Tensor.SliceSpan = undefined;
+    for (starts, stops, spans[0..starts.len], 0..) |start, stop, *span, axis| {
+        if (!start.is_int() or !stop.is_int()) {
+            typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Array slice bounds for axis {d} must be integers.", .{axis});
+            return .INTERPRET_RUNTIME_ERROR;
+        }
+        span.* = object_h.Tensor.resolveSlice(tensor.shape[axis], start.as_int(), stop.as_int(), false) catch |err| {
+            switch (err) {
+                error.IndexOutOfBounds => typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Slice bounds are out of bounds for axis {d} of length {d}.", .{ axis, tensor.shape[axis] }),
+                error.NumberOutOfRange => typedRuntimeError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Array dimensions exceed the addressable range.", .{}),
+            }
+            return .INTERPRET_RUNTIME_ERROR;
+        };
+    }
+
+    const result = tensor.sliceLeadingChecked(spans[0..starts.len]) catch |err| {
+        switch (err) {
+            error.OutOfMemory => typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not allocate the array slice.", .{}),
+            error.NumberOutOfRange => typedRuntimeError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Array dimensions exceed the addressable range.", .{}),
+            else => unreachable,
+        }
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+    push(Value.init_obj(@ptrCast(result)));
+    return .INTERPRET_OK;
+}
+
 fn opMatrixSlice() InterpretResult {
     const col_end = pop();
     const col_start = pop();
     const row_end = pop();
     const row_start = pop();
     const target = pop();
+
+    if (target.is_obj_type(.OBJ_TENSOR))
+        return sliceArray(target.as_tensor(), &.{ row_start, col_start }, &.{ row_end, col_end });
 
     // Target must be a matrix
     if (!target.is_obj() or !object_h.isObjType(target, .OBJ_MATRIX)) {
@@ -2034,11 +2142,29 @@ fn opMatrixSlice() InterpretResult {
 }
 
 fn opNot() InterpretResult {
-    push(Value.init_bool(isFalsey(pop())));
+    const value = peek(0);
+    if (value.is_obj_type(.OBJ_TENSOR) and value.as_tensor().dtype == .boolean) {
+        const result = value.as_tensor().logicalNotChecked() catch |err| {
+            switch (err) {
+                error.OutOfMemory => typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not allocate the negated Boolean array.", .{}),
+                error.NumberOutOfRange => typedRuntimeError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Boolean array exceeds the addressable range.", .{}),
+                else => unreachable,
+            }
+            return .INTERPRET_RUNTIME_ERROR;
+        };
+        _ = pop();
+        push(Value.init_obj(@ptrCast(result)));
+        return .INTERPRET_OK;
+    }
+    _ = pop();
+    push(Value.init_bool(isFalsey(value)));
     return .INTERPRET_OK;
 }
 
 fn opNegate() InterpretResult {
+    if (peek(0).is_obj_type(.OBJ_TENSOR))
+        return arrayArithmetic(.multiply, pop(), Value.init_double(-1));
+
     if (!peek(0).is_prim_num()) {
         typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operand must be a number.", .{});
         return .INTERPRET_RUNTIME_ERROR;
@@ -2067,7 +2193,12 @@ fn opJump() InterpretResult {
 fn opJumpIfFalse() InterpretResult {
     const frame = vm.currentFrame.?;
     const offset = readOffset(frame);
-    if (isFalsey(peek(0))) {
+    const condition = peek(0);
+    if (condition.is_obj_type(.OBJ_TENSOR) and condition.as_tensor().dtype == .boolean) {
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "A Boolean array needs array.any() or array.all() before it can be used as a condition.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+    if (isFalsey(condition)) {
         frame.ip += offset;
     }
     return .INTERPRET_OK;
@@ -2355,6 +2486,13 @@ fn opLength() InterpretResult {
                 const range: *ObjRange = @ptrCast(@alignCast(value.as.obj));
                 push(range.get_length());
             },
+            .OBJ_TENSOR => {
+                const length = std.math.cast(i32, value.as_tensor().shape[0]) orelse {
+                    typedRuntimeError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Array first-axis length exceeds the integer range.", .{});
+                    return .INTERPRET_RUNTIME_ERROR;
+                };
+                push(Value.init_int(length));
+            },
             .OBJ_FVECTOR => {
                 const vec: *FloatVector = @ptrCast(@alignCast(value.as.obj));
                 push(Value.init_int(@intCast(vec.count)));
@@ -2383,10 +2521,166 @@ fn opLength() InterpretResult {
     return .INTERPRET_OK;
 }
 
+fn arrayIndexOffset(tensor: *object_h.Tensor, index: Value) ?usize {
+    var scalar: [1]f64 = undefined;
+    const coordinates: []const f64 = if (index.is_fvec()) coords: {
+        const vector = index.as_fvec();
+        break :coords vector.data[0..vector.count];
+    } else if (index.is_prim_num()) coords: {
+        scalar[0] = index.as_num_double();
+        break :coords &scalar;
+    } else {
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Array indexing needs a scalar index or a vector of coordinates.", .{});
+        return null;
+    };
+    if (!checkArrayIndexCount(tensor, coordinates.len)) return null;
+    var offset: usize = 0;
+    for (coordinates, 0..) |coordinate, axis| {
+        offset += arrayIndexContribution(tensor, axis, coordinate) orelse return null;
+    }
+    return offset;
+}
+
+fn checkArrayIndexCount(tensor: *object_h.Tensor, count: usize) bool {
+    if (count == tensor.rank) return true;
+    typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "A rank-{d} array requires {d} indices, got {d}.", .{ tensor.rank, tensor.rank, count });
+    return false;
+}
+
+fn arrayIndexContribution(tensor: *object_h.Tensor, axis: usize, coordinate: f64) ?usize {
+    return tensor.coordinateOffset(axis, coordinate) catch |err| {
+        switch (err) {
+            error.InvalidArgument => typedRuntimeError(error.InvalidArgument, "INVALID_ARGUMENT", "Array index for axis {d} must be an integer.", .{axis}),
+            error.IndexOutOfBounds => typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Array index {d} is out of bounds for axis {d} of length {d}.", .{ coordinate, axis, tensor.shape[axis] }),
+        }
+        return null;
+    };
+}
+
+fn multiIndexBase(count: usize, extra: usize) ?usize {
+    const slots = count + 1 + extra;
+    if (count != 0 and vm.stackTop >= slots) return vm.stackTop - slots;
+    typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid coordinate count for bracket operation.", .{});
+    return null;
+}
+
+fn opPrepareMultiIndex() InterpretResult {
+    const frame = vm.currentFrame.?;
+    const count: usize = frame.ip[0];
+    frame.ip += 1;
+    const base = multiIndexBase(count, 0) orelse return .INTERPRET_RUNTIME_ERROR;
+    const original = vm.stack[base];
+    if (original.is_obj_type(.OBJ_TENSOR)) return .INTERPRET_OK;
+
+    // Preserve the left-to-right behavior of chained legacy indexing. Keep
+    // the original receiver and store the intermediate in the first slot.
+    const receiver = if (count == 1) original else vm.stack[base + 1];
+    const status = getIndexed(receiver, peek(0));
+    if (status == .INTERPRET_OK) vm.stack[base + 1] = pop();
+    return status;
+}
+
+fn finishMultiIndex(comptime assign: bool) InterpretResult {
+    const frame = vm.currentFrame.?;
+    const count: usize = frame.ip[0];
+    frame.ip += 1;
+    const base = multiIndexBase(count, @intFromBool(assign)) orelse return .INTERPRET_RUNTIME_ERROR;
+    const original = vm.stack[base];
+    if (original.is_obj_type(.OBJ_TENSOR)) {
+        const tensor = original.as_tensor();
+        if (!checkArrayIndexCount(tensor, count)) return .INTERPRET_RUNTIME_ERROR;
+        var offset: usize = 0;
+        for (vm.stack[base + 1 ..][0..count], 0..) |index, axis| {
+            if (!index.is_prim_num()) {
+                typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Array index for axis {d} must be a number.", .{axis});
+                return .INTERPRET_RUNTIME_ERROR;
+            }
+            offset += arrayIndexContribution(tensor, axis, index.as_num_double()) orelse return .INTERPRET_RUNTIME_ERROR;
+        }
+        const result = if (assign) peek(0) else Value.arrayElement(tensor, offset);
+        if (assign and !assignArrayElement(result, tensor, offset)) return .INTERPRET_RUNTIME_ERROR;
+        vm.stackTop = base;
+        push(result);
+        return .INTERPRET_OK;
+    }
+
+    const receiver = vm.stack[base + 1];
+    const index = vm.stack[base + count];
+    const status = if (assign) setIndexed(receiver, index, peek(0)) else getIndexed(receiver, index);
+    if (status == .INTERPRET_OK) {
+        const result = pop();
+        vm.stackTop = base;
+        push(result);
+    }
+    return status;
+}
+
+fn opGetMultiIndex() InterpretResult {
+    return finishMultiIndex(false);
+}
+
+fn opSetMultiIndex() InterpretResult {
+    return finishMultiIndex(true);
+}
+
+fn opForeachItem() InterpretResult {
+    const index = pop();
+    const collection = pop();
+    if (!collection.is_obj_type(.OBJ_TENSOR) or collection.as_tensor().rank == 1)
+        return getIndexed(collection, index);
+
+    const tensor = collection.as_tensor();
+    // The foreach compiler emits a zero-based integer index.
+    if (!index.is_int() or index.as_int() < 0) {
+        typedRuntimeError(error.InvalidBytecode, "INVALID_BYTECODE", "Invalid foreach array index.", .{});
+        return .INTERPRET_RUNTIME_ERROR;
+    }
+    const item = tensor.leadingItemChecked(@intCast(index.as_int())) catch |err| {
+        switch (err) {
+            error.OutOfMemory => typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not allocate the array item.", .{}),
+            error.NumberOutOfRange => typedRuntimeError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Array item dimensions exceed the addressable range.", .{}),
+            error.IndexOutOfBounds => typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Array foreach index is out of bounds.", .{}),
+            else => unreachable,
+        }
+        return .INTERPRET_RUNTIME_ERROR;
+    };
+    push(Value.init_obj(@ptrCast(item)));
+    return .INTERPRET_OK;
+}
+
 fn opGetIndex() InterpretResult {
     const index = pop();
-    const target = pop();
+    return getIndexed(pop(), index);
+}
 
+fn arrayMaskError(err: anyerror) InterpretResult {
+    switch (err) {
+        error.TypeMismatch => typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Array mask indexing requires a Boolean mask and matching element types for assignment.", .{}),
+        error.DimensionMismatch => typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Array mask must have the same shape as the indexed array.", .{}),
+        error.AssignmentLengthMismatch => typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Mask assignment requires a rank-1 array with one element per selected position.", .{}),
+        error.OutOfMemory => typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not allocate the masked array.", .{}),
+        error.NumberOutOfRange => typedRuntimeError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Masked array exceeds the addressable range.", .{}),
+        else => unreachable,
+    }
+    return .INTERPRET_RUNTIME_ERROR;
+}
+
+fn assignArrayMask(tensor: *object_h.Tensor, mask: *object_h.Tensor, value: Value) InterpretResult {
+    const assignment: object_h.Tensor.MaskAssignment = if (value.is_obj_type(.OBJ_TENSOR))
+        .{ .array = value.as_tensor() }
+    else if (value.is_prim_num())
+        .{ .float = value.as_num_double() }
+    else if (value.is_bool())
+        .{ .boolean = value.as_bool() }
+    else
+        return arrayMaskError(error.TypeMismatch);
+
+    tensor.assignMaskChecked(mask, assignment) catch |err| return arrayMaskError(err);
+    push(value);
+    return .INTERPRET_OK;
+}
+
+fn getIndexed(target: Value, index: Value) InterpretResult {
     if (target.is_string()) {
         if (!index.is_int()) {
             typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Index must be an integer.", .{});
@@ -2402,6 +2696,16 @@ fn opGetIndex() InterpretResult {
         push(Value.init_obj(@ptrCast(char_str)));
     } else if (target.is_obj()) {
         switch (target.as.obj.?.type) {
+            .OBJ_TENSOR => {
+                const tensor = target.as_tensor();
+                if (index.is_obj_type(.OBJ_TENSOR)) {
+                    const selected = tensor.selectChecked(index.as_tensor()) catch |err| return arrayMaskError(err);
+                    push(Value.init_obj(@ptrCast(selected)));
+                    return .INTERPRET_OK;
+                }
+                const offset = arrayIndexOffset(tensor, index) orelse return .INTERPRET_RUNTIME_ERROR;
+                push(Value.arrayElement(tensor, offset));
+            },
             .OBJ_RANGE => {
                 const range: *ObjRange = @ptrCast(@alignCast(target.as.obj));
                 if (!index.is_int()) {
@@ -2542,6 +2846,9 @@ fn opSlice() InterpretResult {
     const start = pop();
     const target = pop();
 
+    if (target.is_obj_type(.OBJ_TENSOR))
+        return sliceArray(target.as_tensor(), &.{start}, &.{end});
+
     if (target.is_string()) {
         if (!start.is_int() or !end.is_int()) {
             typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Slice indices must be integers.", .{});
@@ -2653,10 +2960,28 @@ fn opGetRangeLength() InterpretResult {
 fn opSetIndex() InterpretResult {
     const value = pop();
     const index = pop();
-    const target = pop();
+    return setIndexed(pop(), index, value);
+}
 
+fn assignArrayElement(value: Value, tensor: *object_h.Tensor, offset: usize) bool {
+    value.setArrayElement(tensor, offset) catch {
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Array assignment needs a value matching the array's element type.", .{});
+        return false;
+    };
+    return true;
+}
+
+fn setIndexed(target: Value, index: Value, value: Value) InterpretResult {
     if (target.is_obj()) {
         switch (target.as.obj.?.type) {
+            .OBJ_TENSOR => {
+                const tensor = target.as_tensor();
+                if (index.is_obj_type(.OBJ_TENSOR))
+                    return assignArrayMask(tensor, index.as_tensor(), value);
+                const offset = arrayIndexOffset(tensor, index) orelse return .INTERPRET_RUNTIME_ERROR;
+                if (!assignArrayElement(value, tensor, offset)) return .INTERPRET_RUNTIME_ERROR;
+                push(value);
+            },
             .OBJ_FVECTOR => {
                 const vec: *FloatVector = @ptrCast(@alignCast(target.as.obj));
                 if (!index.is_int()) {
@@ -3327,6 +3652,9 @@ const jumpTable = blk: {
     table[@intFromEnum(OpCode.OP_SET_PROPERTY)] = opSetProperty;
     table[@intFromEnum(OpCode.OP_GET_SUPER)] = opGetSuper;
     table[@intFromEnum(OpCode.OP_EQUAL)] = opEqual;
+    table[@intFromEnum(OpCode.OP_COMPARE_EQUAL)] = opCompareEqual;
+    table[@intFromEnum(OpCode.OP_NOT_EQUAL)] = opNotEqual;
+    table[@intFromEnum(OpCode.OP_LESS_EQUAL)] = opLessEqual;
     table[@intFromEnum(OpCode.OP_GREATER)] = opGreater;
     table[@intFromEnum(OpCode.OP_LESS)] = opLess;
     table[@intFromEnum(OpCode.OP_GREATER_EQUAL)] = opGreaterEqual;
@@ -3360,6 +3688,7 @@ const jumpTable = blk: {
     table[@intFromEnum(OpCode.OP_METHOD)] = opMethod;
     table[@intFromEnum(OpCode.OP_LENGTH)] = opLength;
     table[@intFromEnum(OpCode.OP_GET_INDEX)] = opGetIndex;
+    table[@intFromEnum(OpCode.OP_FOREACH_ITEM)] = opForeachItem;
     table[@intFromEnum(OpCode.OP_SLICE)] = opSlice;
     table[@intFromEnum(OpCode.OP_RANGE)] = opRange;
     table[@intFromEnum(OpCode.OP_RANGE_INCLUSIVE)] = opRangeInclusive;
@@ -3368,6 +3697,9 @@ const jumpTable = blk: {
     table[@intFromEnum(OpCode.OP_IS_RANGE)] = opIsRange;
     table[@intFromEnum(OpCode.OP_GET_RANGE_LENGTH)] = opGetRangeLength;
     table[@intFromEnum(OpCode.OP_SET_INDEX)] = opSetIndex;
+    table[@intFromEnum(OpCode.OP_PREPARE_MULTI_INDEX)] = opPrepareMultiIndex;
+    table[@intFromEnum(OpCode.OP_GET_MULTI_INDEX)] = opGetMultiIndex;
+    table[@intFromEnum(OpCode.OP_SET_MULTI_INDEX)] = opSetMultiIndex;
     table[@intFromEnum(OpCode.OP_DUP)] = opDup;
     table[@intFromEnum(OpCode.OP_INT)] = opInt;
     table[@intFromEnum(OpCode.OP_HASH_TABLE)] = opHashTable;

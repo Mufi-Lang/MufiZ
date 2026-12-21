@@ -1,0 +1,66 @@
+import array as nd;
+import matrix as linear;
+import math as numbers;
+
+fun test_pivoted_solve() {
+    var a = nd.reshape(nd.from_vector({0, 2, 1, 3}), {2, 2});
+    var rhs = nd.from_vector({6, 11});
+    var x = nd.solve(a, rhs);
+    assert(nd.shape(x), {2});
+    assert(nd.get(x, {0}), 2);
+    assert(nd.get(x, {1}), 3);
+    assert(nd.get(a, {0, 0}), 0);
+    assert(nd.get(rhs, {0}), 6);
+
+    var multi_rhs = nd.reshape(nd.from_vector({6, 8, 11, 11}), {2, 2});
+    var solutions = nd.solve(a, multi_rhs);
+    assert(nd.shape(solutions), {2, 2});
+    assert(nd.get(solutions, {0, 0}), 2);
+    assert(nd.get(solutions, {0, 1}), -1);
+    assert(nd.get(solutions, {1, 0}), 3);
+    assert(nd.get(solutions, {1, 1}), 4);
+    var residual = nd.subtract(nd.matmul(a, solutions), multi_rhs);
+    assert(nd.get(residual, {0, 0}), 0);
+    assert(nd.get(residual, {0, 1}), 0);
+    assert(nd.get(residual, {1, 0}), 0);
+    assert(nd.get(residual, {1, 1}), 0);
+}
+
+fun test_later_pivot() {
+    var a = nd.reshape(nd.from_vector({1, 1, 0, 1, 1, 1, 0, 1, 1}), {3, 3});
+    var x = nd.solve(a, nd.from_vector({-1, 3, 1}));
+    assert(nd.get(x, {0}), 2);
+    assert(nd.get(x, {1}), -3);
+    assert(nd.get(x, {2}), 4);
+}
+
+fun test_scale_and_empty_shapes() {
+    var small = numbers.exp(-100);
+    var a = nd.reshape(nd.from_vector({small}), {1, 1});
+    var x = nd.solve(a, nd.from_vector({small * 2}));
+    assert(nd.get(x, {0}), 2);
+    assert(nd.shape(nd.solve(nd.zeros({0, 0}), nd.zeros({0}))), {0});
+    assert(nd.shape(nd.solve(nd.zeros({0, 0}), nd.zeros({0, 2}))), {0, 2});
+}
+
+fun test_legacy_layout() {
+    var a = linear.zeros(2, 2);
+    a[0][1] = 2;
+    a[1][0] = 1;
+    a[1][1] = 3;
+    var rhs = linear.zeros(2, 2);
+    rhs[0][0] = 6;
+    rhs[0][1] = 8;
+    rhs[1][0] = 11;
+    rhs[1][1] = 11;
+    var solution = nd.from_matrix(linear.solve(a, rhs));
+    assert(nd.get(solution, {0, 0}), 2);
+    assert(nd.get(solution, {0, 1}), -1);
+    assert(nd.get(solution, {1, 0}), 3);
+    assert(nd.get(solution, {1, 1}), 4);
+}
+
+test_pivoted_solve();
+test_later_pivot();
+test_scale_and_empty_shapes();
+test_legacy_layout();

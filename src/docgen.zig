@@ -161,6 +161,7 @@ pub const DocGenerator = struct {
         var lines = std.mem.splitScalar(u8, content, '\n');
         var line_num: usize = 1;
         var pending_doc_comment: ?[]const u8 = null;
+        defer if (pending_doc_comment) |comment| self.allocator.free(comment);
         var module_doc_captured = false;
 
         while (lines.next()) |line| : (line_num += 1) {
@@ -191,8 +192,9 @@ pub const DocGenerator = struct {
             if (std.mem.startsWith(u8, decl_start, "fun ") or std.mem.startsWith(u8, decl_start, "fn ")) {
                 var func_doc = try self.parseFunction(decl_start, line_num, pending_doc_comment);
                 func_doc.is_pub = is_pub;
-                try functions.append(self.allocator, func_doc);
                 pending_doc_comment = null;
+                errdefer func_doc.deinit();
+                try functions.append(self.allocator, func_doc);
                 continue;
             }
 
@@ -200,8 +202,9 @@ pub const DocGenerator = struct {
             if (std.mem.startsWith(u8, decl_start, "class ")) {
                 var class_doc = try self.parseClass(decl_start, line_num, pending_doc_comment);
                 class_doc.is_pub = is_pub;
-                try classes.append(self.allocator, class_doc);
                 pending_doc_comment = null;
+                errdefer class_doc.deinit();
+                try classes.append(self.allocator, class_doc);
                 continue;
             }
 
@@ -220,10 +223,6 @@ pub const DocGenerator = struct {
                     pending_doc_comment = null;
                 }
             }
-        }
-
-        if (pending_doc_comment) |dc| {
-            self.allocator.free(dc);
         }
 
         module.functions = try functions.toOwnedSlice(self.allocator);
@@ -263,7 +262,7 @@ pub const DocGenerator = struct {
             .name = try self.allocator.dupe(u8, name),
             .params = try params.toOwnedSlice(self.allocator),
             .return_type = null,
-            .doc_comment = if (doc_comment) |dc| try self.allocator.dupe(u8, dc) else null,
+            .doc_comment = doc_comment,
             .line = line_num,
             .is_pub = false,
             .allocator = self.allocator,
@@ -285,7 +284,7 @@ pub const DocGenerator = struct {
 
         return ClassDoc{
             .name = try self.allocator.dupe(u8, name),
-            .doc_comment = if (doc_comment) |dc| try self.allocator.dupe(u8, dc) else null,
+            .doc_comment = doc_comment,
             .methods = &[_]FunctionDoc{},
             .line = line_num,
             .is_pub = false,
@@ -310,6 +309,7 @@ pub const DocGenerator = struct {
 
         // Generate stylesheet
         try self.generateStylesheet();
+        try self.generateThemeScript();
 
         // Generate search data (JSON)
         try self.generateSearchData();
@@ -336,12 +336,14 @@ pub const DocGenerator = struct {
         defer self.allocator.free(title);
         try file.writeStreamingAll(system.global_io, title);
         try file.writeStreamingAll(system.global_io, 
+            \\    <script src="theme.js"></script>
             \\    <link rel="stylesheet" href="style.css">
             \\</head>
             \\<body>
             \\    <header class="header">
             \\        <div class="header-content">
             \\            <div class="header-left">
+            \\                <a href="index.html" class="doc-brand" aria-label="Documentation home"></a>
             \\                <h1 class="project-name">
         );
         const h1 = try std.fmt.allocPrint(self.allocator, "{s}</h1>\n", .{self.project_name});
@@ -352,7 +354,10 @@ pub const DocGenerator = struct {
             \\                <span class="header-version">Documentation</span>
             \\            </div>
             \\            <div class="header-right">
-            \\                <input type="text" id="search" class="search-input" placeholder="Search modules..." />
+            \\                <input type="text" id="search" class="search-input" aria-label="Search documentation" placeholder="Search modules..." />
+            \\                <button type="button" class="theme-toggle" aria-label="Dark mode" aria-pressed="false" hidden>
+            \\                    <span aria-hidden="true" class="theme-icon"></span>
+            \\                </button>
             \\            </div>
             \\        </div>
             \\    </header>
@@ -422,6 +427,7 @@ pub const DocGenerator = struct {
             \\            </section>
             \\        </div>
             \\    </main>
+            \\    <footer class="brand-credit"><a href="https://github.com/Mufi-Lang/Branding">Mufi-lang branding</a> by the Mufi-lang project · <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a></footer>
             \\    <script src="search.js"></script>
             \\</body>
             \\</html>
@@ -452,12 +458,14 @@ pub const DocGenerator = struct {
         defer self.allocator.free(mod_title);
         try file.writeStreamingAll(system.global_io, mod_title);
         try file.writeStreamingAll(system.global_io, 
+            \\    <script src="theme.js"></script>
             \\    <link rel="stylesheet" href="style.css">
             \\</head>
             \\<body>
             \\    <header class="header">
             \\        <div class="header-content">
             \\            <div class="header-left">
+            \\                <a href="index.html" class="doc-brand" aria-label="Documentation home"></a>
             \\                <h1 class="project-name">
         );
         const sidebar_h1 = try std.fmt.allocPrint(self.allocator, "{s}</h1>\n", .{self.project_name});
@@ -475,7 +483,10 @@ pub const DocGenerator = struct {
         try file.writeStreamingAll(system.global_io, 
             \\            </div>
             \\            <div class="header-right">
-            \\                <input type="text" id="search" class="search-input" placeholder="Search..." />
+            \\                <input type="text" id="search" class="search-input" aria-label="Search documentation" placeholder="Search..." />
+            \\                <button type="button" class="theme-toggle" aria-label="Dark mode" aria-pressed="false" hidden>
+            \\                    <span aria-hidden="true" class="theme-icon"></span>
+            \\                </button>
             \\            </div>
             \\        </div>
             \\    </header>
@@ -663,6 +674,7 @@ pub const DocGenerator = struct {
         try file.writeStreamingAll(system.global_io, 
             \\        </div>
             \\    </main>
+            \\    <footer class="brand-credit"><a href="https://github.com/Mufi-Lang/Branding">Mufi-lang branding</a> by the Mufi-lang project · <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a></footer>
             \\    <script src="search.js"></script>
             \\</body>
             \\</html>
@@ -677,361 +689,28 @@ pub const DocGenerator = struct {
         const file = try std.Io.Dir.cwd().createFile(system.global_io, css_path, .{});
         defer file.close(system.global_io);
 
-        try file.writeStreamingAll(system.global_io, 
-            \\* {
-            \\    margin: 0;
-            \\    padding: 0;
-            \\    box-sizing: border-box;
-            \\}
-            \\
-            \\:root {
-            \\    --gradient-start: #667eea;
-            \\    --gradient-end: #764ba2;
-            \\    --bg-dark: #0d1117;
-            \\    --bg-secondary: #161b22;
-            \\    --bg-tertiary: #21262d;
-            \\    --text-primary: #c9d1d9;
-            \\    --text-secondary: #8b949e;
-            \\    --text-muted: #6e7681;
-            \\    --border: #30363d;
-            \\    --accent: #58a6ff;
-            \\    --accent-hover: #79c0ff;
-            \\}
-            \\
-            \\body {
-            \\    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-            \\    background: var(--bg-dark);
-            \\    color: var(--text-primary);
-            \\    line-height: 1.6;
-            \\    min-height: 100vh;
-            \\}
-            \\
-            \\/* Header with gradient */
-            \\.header {
-            \\    background: linear-gradient(135deg, var(--gradient-start) 0%, var(--gradient-end) 100%);
-            \\    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-            \\    position: sticky;
-            \\    top: 0;
-            \\    z-index: 100;
-            \\    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
-            \\}
-            \\
-            \\.header-content {
-            \\    max-width: 1400px;
-            \\    margin: 0 auto;
-            \\    padding: 1rem 2rem;
-            \\    display: flex;
-            \\    justify-content: space-between;
-            \\    align-items: center;
-            \\}
-            \\
-            \\.header-left {
-            \\    display: flex;
-            \\    align-items: center;
-            \\    gap: 1rem;
-            \\}
-            \\
-            \\.project-name {
-            \\    font-size: 1.5rem;
-            \\    font-weight: 600;
-            \\    color: white;
-            \\    margin: 0;
-            \\}
-            \\
-            \\.header-divider {
-            \\    color: rgba(255, 255, 255, 0.5);
-            \\    font-weight: 300;
-            \\}
-            \\
-            \\.header-version {
-            \\    color: rgba(255, 255, 255, 0.9);
-            \\    font-size: 1rem;
-            \\}
-            \\
-            \\.breadcrumb {
-            \\    color: rgba(255, 255, 255, 0.9);
-            \\    text-decoration: none;
-            \\    transition: color 0.2s;
-            \\}
-            \\
-            \\.breadcrumb:hover {
-            \\    color: white;
-            \\    text-decoration: underline;
-            \\}
-            \\
-            \\.breadcrumb-sep {
-            \\    color: rgba(255, 255, 255, 0.5);
-            \\    margin: 0 0.5rem;
-            \\}
-            \\
-            \\.breadcrumb-current {
-            \\    color: rgba(255, 255, 255, 0.7);
-            \\}
-            \\
-            \\.search-input {
-            \\    padding: 0.5rem 1rem;
-            \\    border: 1px solid rgba(255, 255, 255, 0.2);
-            \\    background: rgba(255, 255, 255, 0.1);
-            \\    color: white;
-            \\    border-radius: 6px;
-            \\    font-size: 0.9rem;
-            \\    min-width: 300px;
-            \\    transition: all 0.2s;
-            \\}
-            \\
-            \\.search-input::placeholder {
-            \\    color: rgba(255, 255, 255, 0.5);
-            \\}
-            \\
-            \\.search-input:focus {
-            \\    outline: none;
-            \\    background: rgba(255, 255, 255, 0.15);
-            \\    border-color: rgba(255, 255, 255, 0.3);
-            \\}
-            \\
-            \\/* Sidebar */
-            \\.sidebar {
-            \\    position: fixed;
-            \\    top: 73px;
-            \\    left: 0;
-            \\    width: 250px;
-            \\    height: calc(100vh - 73px);
-            \\    background: var(--bg-secondary);
-            \\    border-right: 1px solid var(--border);
-            \\    overflow-y: auto;
-            \\    padding: 1.5rem;
-            \\}
-            \\
-            \\.sidebar-section h3 {
-            \\    font-size: 0.875rem;
-            \\    text-transform: uppercase;
-            \\    letter-spacing: 0.05em;
-            \\    color: var(--text-muted);
-            \\    margin-bottom: 0.75rem;
-            \\    font-weight: 600;
-            \\}
-            \\
-            \\.module-list {
-            \\    list-style: none;
-            \\}
-            \\
-            \\.module-list li {
-            \\    margin-bottom: 0.25rem;
-            \\}
-            \\
-            \\.module-list a {
-            \\    display: block;
-            \\    padding: 0.5rem 0.75rem;
-            \\    color: var(--text-secondary);
-            \\    text-decoration: none;
-            \\    border-radius: 6px;
-            \\    transition: all 0.2s;
-            \\    font-size: 0.95rem;
-            \\}
-            \\
-            \\.module-list a:hover {
-            \\    background: var(--bg-tertiary);
-            \\    color: var(--accent-hover);
-            \\}
-            \\
-            \\.module-list li.active a {
-            \\    background: var(--bg-tertiary);
-            \\    color: var(--accent);
-            \\    font-weight: 600;
-            \\}
-            \\
-            \\.sidebar-section + .sidebar-section {
-            \\    margin-top: 2rem;
-            \\    padding-top: 1.5rem;
-            \\    border-top: 1px solid var(--border);
-            \\}
-            \\
-            \\.sidebar-category {
-            \\    color: var(--text-muted);
-            \\    font-size: 0.8rem;
-            \\    font-weight: 600;
-            \\    text-transform: uppercase;
-            \\    letter-spacing: 0.05em;
-            \\    padding: 0.5rem 0.75rem;
-            \\    margin-top: 0.5rem;
-            \\}
-            \\
-            \\.sidebar-item a {
-            \\    font-size: 0.875rem;
-            \\    padding-left: 1.5rem;
-            \\}
-            \\
-            \\/* Main content */
-            \\.content {
-            \\    margin-left: 250px;
-            \\    padding: 2rem;
-            \\}
-            \\
-            \\.content-full {
-            \\    margin-left: 0;
-            \\    max-width: 1200px;
-            \\    margin: 0 auto;
-            \\}
-            \\
-            \\.main-content {
-            \\    max-width: 1000px;
-            \\}
-            \\
-            \\.page-header {
-            \\    margin-bottom: 2rem;
-            \\    padding-bottom: 1rem;
-            \\    border-bottom: 1px solid var(--border);
-            \\}
-            \\
-            \\.page-header h1 {
-            \\    font-size: 2.5rem;
-            \\    font-weight: 600;
-            \\    margin-bottom: 0.5rem;
-            \\    background: linear-gradient(135deg, var(--gradient-start) 0%, var(--gradient-end) 100%);
-            \\    -webkit-background-clip: text;
-            \\    -webkit-text-fill-color: transparent;
-            \\    background-clip: text;
-            \\}
-            \\
-            \\.page-description {
-            \\    font-size: 1.1rem;
-            \\    color: var(--text-secondary);
-            \\}
-            \\
-            \\.module-doc {
-            \\    margin-top: 1rem;
-            \\    padding: 1rem;
-            \\    background: var(--bg-secondary);
-            \\    border-left: 3px solid var(--gradient-start);
-            \\    border-radius: 4px;
-            \\}
-            \\
-            \\.module-doc p {
-            \\    color: var(--text-primary);
-            \\    line-height: 1.7;
-            \\}
-            \\
-            \\/* Sections */
-            \\.section {
-            \\    margin-bottom: 3rem;
-            \\}
-            \\
-            \\.section-title {
-            \\    font-size: 1.75rem;
-            \\    font-weight: 600;
-            \\    margin-bottom: 1.5rem;
-            \\    color: var(--text-primary);
-            \\}
-            \\
-            \\/* Item table */
-            \\.item-table {
-            \\    border: 1px solid var(--border);
-            \\    border-radius: 8px;
-            \\    overflow: hidden;
-            \\    background: var(--bg-secondary);
-            \\}
-            \\
-            \\.item-row {
-            \\    padding: 1.25rem 1.5rem;
-            \\    border-bottom: 1px solid var(--border);
-            \\    transition: background 0.2s;
-            \\}
-            \\
-            \\.item-row:last-child {
-            \\    border-bottom: none;
-            \\}
-            \\
-            \\.item-row:hover {
-            \\    background: var(--bg-tertiary);
-            \\}
-            \\
-            \\.item-name {
-            \\    margin-bottom: 0.5rem;
-            \\}
-            \\
-            \\.item-name a {
-            \\    font-size: 1.1rem;
-            \\    font-weight: 500;
-            \\    color: var(--accent);
-            \\    text-decoration: none;
-            \\    font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
-            \\}
-            \\
-            \\.item-name a:hover {
-            \\    color: var(--accent-hover);
-            \\    text-decoration: underline;
-            \\}
-            \\
-            \\.item-header {
-            \\    margin-bottom: 0.75rem;
-            \\}
-            \\
-            \\.signature {
-            \\    display: inline-block;
-            \\    padding: 0.5rem 0.75rem;
-            \\    background: var(--bg-tertiary);
-            \\    border: 1px solid var(--border);
-            \\    border-radius: 6px;
-            \\    font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
-            \\    font-size: 1rem;
-            \\    color: var(--accent);
-            \\    font-weight: 500;
-            \\}
-            \\
-            \\.visibility {
-            \\    display: inline-block;
-            \\    padding: 0.2rem 0.5rem;
-            \\    border-radius: 4px;
-            \\    font-size: 0.8rem;
-            \\    font-weight: 600;
-            \\    text-transform: uppercase;
-            \\    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-            \\}
-            \\
-            \\.visibility.public {
-            \\    background: rgba(46, 160, 67, 0.15);
-            \\    color: #3fb950;
-            \\    border: 1px solid rgba(46, 160, 67, 0.4);
-            \\}
-            \\
-            \\.visibility.private {
-            \\    background: rgba(248, 81, 73, 0.15);
-            \\    color: #f85149;
-            \\    border: 1px solid rgba(248, 81, 73, 0.4);
-            \\}
-            \\
-            \\.item-desc {
-            \\    color: var(--text-secondary);
-            \\    font-size: 1rem;
-            \\    line-height: 1.6;
-            \\}
-            \\
-            \\/* Responsive */
-            \\@media (max-width: 768px) {
-            \\    .sidebar {
-            \\        display: none;
-            \\    }
-            \\
-            \\    .content {
-            \\        margin-left: 0;
-            \\    }
-            \\
-            \\    .header-content {
-            \\        flex-direction: column;
-            \\        gap: 1rem;
-            \\        align-items: flex-start;
-            \\    }
-            \\
-            \\    .search-input {
-            \\        width: 100%;
-            \\    }
-            \\
-            \\    .page-header h1 {
-            \\        font-size: 2rem;
-            \\    }
-            \\}
-            \\
-        );
+        try file.writeStreamingAll(system.global_io, @embedFile("docgen/style.css"));
+        try self.writeLogoRule(file, ".doc-brand", @embedFile("docgen/logo-light.svg"));
+        try self.writeLogoRule(file, "[data-theme=\"dark\"] .doc-brand", @embedFile("docgen/logo-dark.svg"));
+    }
+
+    fn writeLogoRule(self: *DocGenerator, file: std.Io.File, selector: []const u8, svg: []const u8) !void {
+        const encoder = std.base64.standard.Encoder;
+        const encoded = try self.allocator.alloc(u8, encoder.calcSize(svg.len));
+        defer self.allocator.free(encoded);
+        _ = encoder.encode(encoded, svg);
+        try file.writeStreamingAll(system.global_io, selector);
+        try file.writeStreamingAll(system.global_io, " { background-image: url(\"data:image/svg+xml;base64,");
+        try file.writeStreamingAll(system.global_io, encoded);
+        try file.writeStreamingAll(system.global_io, "\"); }\n");
+    }
+
+    fn generateThemeScript(self: *DocGenerator) !void {
+        const path = try std.fmt.allocPrint(self.allocator, "{s}/theme.js", .{self.output_dir});
+        defer self.allocator.free(path);
+        const file = try std.Io.Dir.cwd().createFile(system.global_io, path, .{});
+        defer file.close(system.global_io);
+        try file.writeStreamingAll(system.global_io, @embedFile("docgen/theme.js"));
     }
 
     fn generateSearchData(self: *DocGenerator) !void {

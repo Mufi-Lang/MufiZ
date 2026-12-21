@@ -1,0 +1,22 @@
+import array as nd;
+
+var a = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6}), {2, 3});
+var rows = nd.take(a, {1, 0, 1});
+assert(nd.shape(rows), {3, 3});
+assert(rows[0, 0], 4);
+assert(rows[1, 0], 1);
+assert(rows[2, 2], 6);
+
+var columns = nd.take(a, nd.from_vector({-1, 0}), -1);
+assert(nd.shape(columns), {2, 2});
+assert(columns[0, 0], 3);
+assert(columns[1, 1], 4);
+columns[1, 1] = 99;
+assert(a[1, 0], 4);
+
+var flags = nd.take(a > 3, {1, 0});
+assert(flags[0, 1], true);
+assert(flags[1, 1], false);
+assert(nd.shape(nd.take(a, nd.zeros({0}), 1)), {2, 0});
+assert(nd.shape(nd.take(nd.zeros({2, 0}), {0, 1, 0})), {3, 0});
+assert(nd.take(nd.from_vector({4, 5}), {-1})[0], 5);

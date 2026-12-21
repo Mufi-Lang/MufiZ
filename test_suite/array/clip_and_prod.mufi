@@ -1,0 +1,30 @@
+import array as nd;
+
+fun check_clip() {
+    var a = nd.reshape(nd.from_vector({-2, 1, 7, 3, 9, -1}), {2, 3});
+    var clipped = nd.clip(a, 0, 5);
+    assert(nd.all(nd.flatten(clipped) == nd.from_vector({0, 1, 5, 3, 5, 0})), true);
+    var lower = nd.reshape(nd.from_vector({0, 2}), {2, 1});
+    var upper = nd.from_vector({2, 4, 6});
+    var bounds = nd.clip(a, lower, upper);
+    assert(nd.all(nd.flatten(bounds) == nd.from_vector({0, 1, 6, 2, 4, 2})), true);
+    assert(a[0, 0], -2);
+    var nan = nd.ln(nd.from_vector({-1}));
+    assert(nd.isnan(nd.clip(nan, 0, 1))[0], true);
+    assert(nd.isnan(nd.clip(nd.ones({1}), 0, nan))[0], true);
+    assert(nd.shape(nd.clip(nd.zeros({2, 0}), 0, 1)), {2, 0});
+}
+
+fun check_prod() {
+    var a = nd.reshape(nd.arange(1, 7), {2, 3});
+    assert(nd.prod(a), 720);
+    assert(nd.all(nd.prod(a, -1) == nd.from_vector({6, 120})), true);
+    assert(nd.all(nd.prod(a, 0) == nd.from_vector({4, 10, 18})), true);
+    assert(nd.prod(nd.zeros({0})), 1);
+    assert(nd.all(nd.prod(nd.zeros({2, 0}), 1) == 1), true);
+    assert(nd.shape(nd.prod(nd.zeros({2, 0}), 0)), {0});
+    assert(nd.prod(nd.from_vector({-1, 2}), -1), -2);
+}
+
+check_clip();
+check_prod();

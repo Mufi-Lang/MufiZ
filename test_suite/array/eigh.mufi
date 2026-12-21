@@ -1,0 +1,40 @@
+import array as nd;
+import math as numbers;
+
+fun close(actual, expected) {
+    assert(numbers.abs(actual - expected) < 0.0000000001, true);
+}
+
+fun check_eigenpairs(a, expected) {
+    var factors = nd.eigh(a);
+    var values = factors["values"];
+    var vectors = factors["vectors"];
+    assert(nd.shape(values), {expected.len()});
+    assert(nd.shape(vectors), nd.shape(a));
+
+    var av = nd.matmul(a, vectors);
+    var vd = nd.multiply(vectors, values);
+    var gram = nd.matmul(nd.transpose(vectors), vectors);
+    foreach (row in 0..expected.len()) {
+        close(nd.get(values, {row}), expected[row]);
+        foreach (col in 0..expected.len()) {
+            close(nd.get(av, {row, col}), nd.get(vd, {row, col}));
+            close(nd.get(gram, {row, col}), row == col ? 1 : 0);
+        }
+    }
+}
+
+var indefinite = nd.reshape(nd.from_vector({0, 2, 2, 0}), {2, 2});
+check_eigenpairs(indefinite, {-2, 2});
+var repeated = nd.reshape(nd.from_vector({2, 1, 1, 1, 2, 1, 1, 1, 2}), {3, 3});
+check_eigenpairs(repeated, {1, 1, 4});
+var stencil = nd.reshape(nd.from_vector({2, 1, 0, 1, 2, 1, 0, 1, 2}), {3, 3});
+var root = numbers.sqrt(2);
+check_eigenpairs(stencil, {2 - root, 2, 2 + root});
+check_eigenpairs(nd.zeros({2, 2}), {0, 0});
+check_eigenpairs(nd.reshape(nd.from_vector({1, 1, 1, 1}), {2, 2}), {0, 2});
+assert(nd.get(stencil, {0, 1}), 1);
+assert(nd.shape(nd.eigh(nd.zeros({0, 0}))["vectors"]), {0, 0});
+var scale = numbers.exp(-500);
+var small = nd.eigh(nd.multiply(indefinite, scale));
+close(nd.get(small["values"], {0}) / scale, -2);

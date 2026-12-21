@@ -1,0 +1,48 @@
+import array as nd;
+
+fun check_numeric() {
+    var grid = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6}), {2, 3});
+    var mask = nd.greater(grid, 3);
+    var selected = grid[mask];
+    assert(nd.shape(selected), {3});
+    assert(selected[0], 4);
+    assert(selected[-1], 6);
+    selected[0] = 99;
+    assert(grid[1, 0], 4);
+    grid[mask] = -1;
+    assert(grid[0, 2], 3);
+    assert(grid[1, 1], -1);
+    grid[mask] = nd.from_vector({10, 20, 30});
+    assert(grid[1, 0], 10);
+    assert(grid[1, 1], 20);
+    assert(grid[1, 2], 30);
+    grid[mask] = grid[mask] * 2;
+    assert(grid[1, 2], 60);
+
+    var empty_mask = nd.less(grid, 0);
+    assert(nd.shape(grid[empty_mask]), {0});
+    grid[empty_mask] = nd.zeros({0});
+    assert(grid[1, 0], 20);
+}
+
+fun check_boolean() {
+    var source = nd.from_vector({0, 1, 2, 3});
+    var flags = nd.greater(source, 1);
+    var mask = nd.greater_equal(source, 1);
+    assert(flags[mask][0], false);
+    assert(flags[mask][-1], true);
+    flags[mask] = nd.less(nd.from_vector({0, 1, 0}), 1);
+    assert(flags[1], true);
+    assert(flags[2], false);
+    assert(flags[3], true);
+    flags[flags] = false;
+    assert(flags[1], false);
+    assert(flags[3], false);
+
+    var all = nd.greater_equal(source, 0);
+    source[all] = source;
+    assert(source[3], 3);
+}
+
+check_numeric();
+check_boolean();

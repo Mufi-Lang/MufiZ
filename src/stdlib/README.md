@@ -42,12 +42,35 @@ print(nd.get(grid, {0, 2}));
 print(nd.shape(grid));
 ```
 
-`nd.zeros(shape)` creates a zero-filled array. `nd.from_vector(values)` and
+`nd.zeros(shape)` creates a zero-filled array. Use `nd.full(shape, value)`
+for a different numeric fill value or to create a Boolean array.
+`nd.linspace(start, stop, count)` returns a rank-1 array of equally spaced
+samples. Pass `false` as the fourth argument to exclude the stop value.
+A single sample is always the start value. Use `nd.arange(stop)` for a
+grid starting at zero with step 1, or `nd.arange(start, stop, step)` for
+a fixed positive or negative step. The stop is exclusive. A step that
+points away from the stop produces an empty array.
+
+`nd.from_vector(values)` and
 `nd.from_matrix(matrix)` copy existing data into rank-1 and rank-2 arrays,
 respectively. Matrix conversion preserves logical rows and columns.
 `nd.reshape(array, shape)` copies data in row-major order and requires an
 equal element count. `nd.shape(array)` returns a detached vector of dimensions.
 The existing vector, matrix, and tensor APIs remain available during migration.
+
+`nd.expand_dims(a, axis)` inserts a length-one axis. `nd.stack(a, b, axis)`
+joins two arrays with the same shape and dtype along a new length-two
+axis. Stack defaults to axis 0. Both functions return copies and resolve
+negative axes against the result rank, so `-1` adds the new axis at the end.
+`nd.squeeze(a)` removes all length-one axes. Pass an axis to remove just
+that axis, which must have length one. If every axis is removed, the result
+is a scalar. `nd.swapaxes(a, 0, -1)` exchanges the first and last axes.
+
+`nd.broadcast_to(a, shape)` copies values into a compatible target shape
+using trailing-axis broadcasting. `nd.repeat(a, count)` repeats each
+element in flat row-major order. Pass an axis to repeat whole slices and
+preserve the rank. `nd.flip(a, axis)` reverses slice order along an axis
+and defaults to the last axis. All three preserve the input dtype.
 
 `nd.slice(array, axis, range)` copies a contiguous range and preserves rank.
 Axes and endpoints can be negative. Use `start..stop` for an exclusive stop
@@ -60,6 +83,31 @@ vector of axes to choose the order. For a rank-3 array,
 `nd.transpose(cube, {2, 0, 1})` makes the old last axis the new first axis.
 List each axis exactly once. Negative axes count from the end.
 
+Use brackets for scalar reads and writes. Supply one coordinate per axis:
+`a[i]` for rank 1, `a[row, col]` for rank 2, and `a[i, j, k]` for rank 3.
+For example, `grid[0, -1] = 32` sets the last element in the first row.
+A coordinate vector such as `grid[coords]` works when the indices are already
+stored in one. Numeric arrays take real values and Boolean arrays take
+`true` or `false`.
+
+
+Use `a[start:stop]` to slice the first axis, or
+`a[row_start:row_stop, col_start:col_stop]` to slice the first two axes.
+Bounds are explicit, and stops are exclusive. Negative bounds count from
+the end of each axis. The result keeps its rank, including trailing axes,
+and owns its data. Use `nd.slice` to slice a different axis.
+
+`foreach (value in array)` iterates along the first axis. A rank-1 array
+yields numeric or Boolean scalars. Higher-rank arrays yield independent copies
+with one fewer axis, so a matrix yields its rows. Use `nd.flatten(a)` to visit
+all scalar elements in row-major order in a single loop.
+
+Use `+`, `-`, `*`, and `/` for element-wise numeric array arithmetic.
+Either operand can be a real scalar, and array operands use the broadcasting
+rules below. Unary `-` negates every element. Use `nd.matmul(a, b)` for
+matrix products on arrays. Legacy matrix values use `*` for matrix
+multiplication.
+
 Use `nd.add(a, b)`, `nd.subtract(a, b)`, `nd.multiply(a, b)`, and
 `nd.divide(a, b)` for element-wise arithmetic. You can supply a real scalar
 on either side. For two arrays, align dimensions from the right. Each pair
@@ -67,20 +115,217 @@ must match or have a length of one on either side. Missing leading dimensions
 count as one. For example, adding a `{3}` array to a `{2, 3}` array produces
 shape `{2, 3}`. Division by zero reports a typed error.
 
-Use `nd.equal`, `nd.not_equal`, `nd.less`, `nd.less_equal`, `nd.greater`, and
-`nd.greater_equal` to compare numeric elements using the same broadcasting
-rules. These functions return Boolean arrays. Read or set a mask element with
-`nd.get` or `nd.set`. Use `nd.logical_and`, `nd.logical_or`, and
-`nd.logical_not` to combine or invert masks.
+`nd.pow(a, b)`, `nd.minimum(a, b)`, and `nd.maximum(a, b)` work
+element by element and broadcast their operands. Minimum and maximum
+propagate NaN. For example, `nd.maximum(a, 0)` replaces negative values
+with zero. `nd.clip(a, lower, upper)` applies both bounds in one pass.
+The bounds may be scalars or arrays that broadcast with `a`. NaN propagates,
+and a lower bound greater than its upper bound raises an error.
 
-`nd.select(array, mask)` requires the mask to have the source shape and
-copies the selected elements into a rank-1 array in row-major order.
+`nd.abs`, `nd.sqrt`, `nd.exp`, `nd.ln`, `nd.log2`, `nd.log10`,
+`nd.sin`, `nd.cos`, `nd.tan`, `nd.floor`, `nd.ceil`, and `nd.round`
+apply the corresponding math operation to each value and preserve the
+shape. Trigonometric arguments use radians. Results are floating-point,
+including NaN or infinity where appropriate. Use `nd.isnan`, `nd.isinf`,
+and `nd.isfinite` to build same-shape Boolean masks.
+
+Use `==`, `!=`, `<`, `<=`, `>`, and `>=` to compare numeric elements using
+the same broadcasting rules. Each comparison returns a Boolean array when
+either operand is an array. The named comparison functions, such as
+`nd.equal` and `nd.greater`, also remain available. Use `nd.logical_and` and
+`nd.logical_or` to combine masks and `!mask` to invert one. Use `nd.any(mask)`
+or `nd.all(mask)` to get a scalar Boolean for a condition. For an empty mask,
+`nd.any` returns false and `nd.all` returns true. Pass an optional zero-based
+axis to reduce along that axis, with negative axes counting from the end.
+This removes the axis and returns a Boolean array, or a scalar Boolean when
+the input has rank 1. For example, `nd.any(a > 10, 1)` returns one Boolean per row of a matrix.
+
+Use `a[mask]` or `nd.select(a, mask)` to copy selected elements into a
+rank-1 array in row-major order. The Boolean mask must have the same shape
+as `a`. Assign a scalar with `a[mask] = value`, or supply a rank-1 array
+with one value per selected position. The assigned values must match the
+source element type.
 
 ```mufi
 var readings = nd.from_vector({1, 2, 3, 4, 5, 6});
-var mask = nd.logical_and(nd.greater_equal(readings, 2), nd.less_equal(readings, 5));
-print(nd.mean(nd.select(readings, mask)));
+var mask = nd.logical_and(readings >= 2, readings <= 5);
+print(nd.mean(readings[mask]));
 ```
+
+`nd.count_nonzero(a)` counts nonzero numeric elements or true mask elements.
+Pass an axis for one count per slice, such as `nd.count_nonzero(a > 10, 1)`
+for the number of matches in each row. Reducing an empty slice returns zero.
+Use `nd.argwhere(a > 10)` to get the coordinates of the matches. It returns
+a numeric array of shape `{matches, rank}` with one row of zero-based
+coordinates per match, in row-major order. Pass those rows to
+`nd.gather(a, coordinates)` to copy values into a rank-1 array. Gather
+preserves the source dtype and the order of the coordinate rows. Negative
+coordinates count from the end of their axis, as with bracket indexing.
+Use `nd.scatter(a, coordinates, values)` to return a copy of `a` with
+updated values at those coordinates. Supply either a scalar or a rank-1
+array with one value per row. Values must match the source dtype. When
+a coordinate repeats, its last update wins.
+
+Use `nd.take(a, {2, 0}, 1)` to copy columns 2 and 0 of a matrix in that
+order. Take accepts a numeric vector or rank-1 numeric array of indices.
+It defaults to axis 0, preserves the input dtype and rank, and accepts
+repeated and negative indices. Negative axes count from the end.
+
+Use `nd.compress(a, nd.any(a > 10, 1))` to copy matrix rows with at least
+one value above 10. The rank-1 Boolean mask must match the selected axis
+length. The result preserves the input dtype, rank, and slice order. Pass
+an axis to select along a different dimension.
+
+`nd.where(mask, when_true, when_false)` picks a value at each position.
+The mask and both choices broadcast together. Each choice can be an array
+or a scalar, and both choices must be numeric or both must be Boolean.
+For example, `nd.where(readings > 0, readings, 0)` replaces nonpositive
+readings with zero while preserving the input shape.
+
+`nd.sort(a)` returns an ascending copy along the last axis. Use
+`nd.sort(a, 0)` to sort along the first axis instead. `nd.argsort(a)`
+returns zero-based positions along the same axis in sorted order. Both
+preserve the input shape, preserve the original order of ties, and place
+NaNs after all numeric values.
+
+Use `nd.take_along_axis(a, nd.argsort(a))` to apply those positions to each
+slice. Pass the same axis to both functions when sorting along an axis
+other than the last. The source and indices must have the same rank, and
+dimensions outside the selected axis broadcast. The length along the
+selected axis comes from the indices. Negative indices count from the
+end of the axis.
+
+`nd.min(a)` and `nd.max(a)` return the smallest and largest values.
+`nd.argmin(a)` and `nd.argmax(a)` return zero-based indices in flattened
+row-major order. Pass an axis to reduce each slice and get indices
+relative to that axis. Ties use the first occurrence. If a slice contains
+NaN, the value reduction returns NaN and the index reduction returns the
+first NaN's index. Reducing a slice with no elements raises an error.
+
+`nd.nansum`, `nd.nanmean`, `nd.nanmin`, and `nd.nanmax` skip NaN values.
+They support whole-array and axis reductions. A slice containing only NaN
+returns zero for `nansum` and NaN for the other three functions. An empty
+slice returns zero for `nansum` and NaN for `nanmean`. An empty slice raises
+an error for `nanmin` and `nanmax`. Infinities still participate.
+
+`nd.nanvar` and `nd.nanstd` compute population variance and standard
+deviation over non-NaN observations. A slice with no observations or any
+infinity returns NaN. `nd.nan_to_num(a)` copies an array, replacing NaN
+with zero and infinities with the largest finite magnitudes of the same
+sign. Pass replacements in the order NaN, positive infinity, negative infinity.
+
+`nd.unique(a)` returns sorted distinct values as a rank-1 array.
+`nd.unique_counts(a)` returns a table with `values` and `counts` arrays.
+Both process the whole input, including Boolean arrays, with false before
+true. Numeric results group all NaNs at the end and treat both signed zeros
+as one value.
+
+`nd.isin(a, candidates)` returns a Boolean mask with the shape of `a`.
+It checks for each value anywhere in the candidate array. The two dtypes
+must match, and NaN matches NaN. `nd.searchsorted(sorted, values)` computes
+insertion positions in an ascending rank-1 numeric array with NaNs last.
+A single query returns a scalar, and array queries preserve their shape.
+The default side is `"left"` (before duplicates). Use `"right"` to insert
+after duplicates.
+
+`nd.interp(queries, knots, samples)` linearly interpolates sampled data.
+Knots must be finite and strictly increasing, and samples must be finite.
+Both are rank-1 arrays of equal nonzero length. Queries outside the knot
+range return the nearest endpoint sample. Scalar queries return a scalar,
+and array queries preserve their shape. NaN queries return NaN.
+
+`nd.union1d`, `nd.intersect1d`, `nd.setdiff1d`, and `nd.setxor1d`
+return sorted distinct values from two arrays with matching dtypes.
+They operate on all elements and always return rank-1 arrays. NaNs count
+as one value, and signed zeros compare equal.
+
+`nd.variance(a)` and `nd.stddev(a)` compute population variance and
+standard deviation. Pass an axis for one statistic per slice. A singleton
+slice returns zero, an empty slice raises an error, and a slice containing
+NaN or infinity returns NaN.
+
+`nd.covariance(a, b)` computes population covariance, and
+`nd.correlation(a, b)` computes Pearson correlation for paired
+observations in two equal-length, rank-1 numeric arrays. Empty inputs
+raise an error, and correlation requires variation in both vectors.
+A non-finite observation returns NaN.
+
+`nd.quantile(a, q)` takes a fraction from 0 to 1 and interpolates linearly
+between neighboring sorted values. `nd.median(a)` is the 0.5 quantile.
+Pass an axis to compute a result per slice. A slice containing NaN returns
+NaN, and an empty slice raises an error. `nd.percentile(a, p)` uses the
+same interpolation with a value from 0 to 100. `nd.mode(a)` finds the
+most frequent value and chooses the smallest on ties. It also accepts
+an axis and propagates NaN.
+
+`nd.lerp(a, b, weight)` interpolates element by element. The two endpoints
+and weight broadcast together, and any operand can be a scalar as long
+as at least one is an array. Weights outside 0 to 1 extrapolate.
+
+`nd.histogram(a, bins)` counts all values in equal-width bins spanning
+the array's minimum and maximum. Each bin includes its left edge, and the
+last bin also includes the maximum. If all values are equal, all counts go
+in the first bin. Empty arrays and non-finite values raise an error.
+Use `nd.histogram_edges(a, edges)` for custom, strictly increasing
+edges. It ignores finite values outside the edge range and returns
+zero counts for empty data. `nd.bincount(labels, minlength?)` counts
+nonnegative integer labels by index and optionally pads with zeros.
+
+`nd.cumsum(a)` and `nd.cumprod(a)` return running sums and products as
+rank-1 arrays in row-major order. Pass an axis to compute independently
+along each slice and preserve the input shape. Negative axes count from
+the end.
+
+`nd.moving_average(a, window)` computes one average per complete sliding
+window along the last axis. Pass an axis as the third argument to choose
+another. The window must be positive and fit the selected axis. The
+output axis has length `axis_length - window + 1`. Values must be finite.
+
+`nd.trapezoid(a, grid?, axis?)` integrates sampled values along an axis
+using the trapezoidal rule. The default is unit spacing along the last
+axis. Provide a scalar spacing or a rank-1 array of coordinates matching
+the axis length. Coordinates are used in the given order, so descending
+coordinates reverse the sign. `nd.cumulative_trapezoid` returns one
+running integral per interval. A slice with fewer than two samples has
+integral zero and no cumulative outputs.
+
+`nd.gradient(a, grid?, axis?)` estimates derivatives and keeps the input
+shape. It uses central differences inside the grid and one-sided differences
+at the endpoints. The default is unit spacing along the last axis. The
+selected axis needs at least two samples, and the grid must have nonzero
+spacing or strictly monotonic coordinates.
+
+`nd.diff(a)` subtracts each value from its successor along the last
+axis. Pass a different axis to compute differences along it. The selected
+axis shrinks by one, down to a minimum length of zero.
+
+`nd.dot(a, b)` and `nd.distance(a, b)` compute the dot product and
+Euclidean distance of equal-length numeric vectors. `nd.cross(a, b)`
+returns the cross product of two length-three numeric vectors.
+`nd.magnitude(a)` computes the Euclidean norm, `nd.normalize(a)` copies a
+vector at unit length (or copies a zero vector), and
+`nd.angle_between(a, b)` returns radians between two nonzero vectors.
+These three operations require finite components. Use `nd.project(a, b)`
+and `nd.reject(a, b)` for the parallel and perpendicular components of
+`a` relative to `b`. Both require finite, equal-length vectors and a
+nonzero direction `b`.
+
+`nd.logsumexp(a)` computes the log of the sum of exponentials without
+exponentiating the original values directly. Pass an axis to reduce one
+slice at a time. An empty slice returns negative infinity.
+`nd.softmax(a)` normalizes exponentials along the last axis by default.
+A slice containing NaN returns NaN. Softmax assigns equal weight to
+positive infinities and zero to other entries. A slice containing only
+negative infinities returns NaNs. `nd.log_softmax(a)` follows the same
+axis and infinity rules and computes log probabilities directly, so tiny
+probabilities can still have finite log values.
+
+`nd.sigmoid(a)` applies the logistic sigmoid element by element.
+`nd.softplus(a)` computes `ln(1 + exp(x))` element by element. Both preserve
+the input shape and use formulas that avoid intermediate overflow.
+
+`nd.prod(a)` multiplies all elements. Give it an axis to compute one
+product per slice. An empty slice has product 1.
 
 `nd.sum(array)` and `nd.mean(array)` return a scalar over the whole array.
 Pass a zero-based axis (negative axes count from the end) to remove that axis
@@ -89,11 +334,148 @@ empty sum is zero. Mean reports an error for a slice with no elements.
 When there are no slices to reduce, the result is an empty array with the
 remaining dimensions.
 
-Use `nd.matmul(left, right)` for matrix multiplication. Both operands must
-be rank-2 numeric arrays. Shapes `{m, n}` and `{n, p}` produce a new array
-with shape `{m, p}`. A zero inner dimension produces a zero-filled result.
-To multiply a matrix by a vector, reshape the vector to a column first.
-Use `nd.multiply` for element-wise multiplication.
+Use `nd.matmul(left, right)` to multiply matrices over the last two axes.
+Inner dimensions must match. Leading dimensions broadcast, so a single
+matrix or vector can multiply every matrix in a batch. A rank-1 operand on
+the left acts as a row and one on the right acts as a column. Matrix–vector
+products return vectors, and two vectors return a scalar dot product.
+A zero inner dimension produces zeros.
+
+Use `nd.solve(a, b)` to solve `a * x = b` with partial pivoting. The
+coefficient array must be square. A right-hand side shaped `{n}` produces
+a vector, and `{n, k}` solves for `k` columns and preserves that shape.
+Both inputs are preserved. Non-finite inputs, zero pivots, and non-finite
+results produce typed diagnostics. The solver does not estimate conditioning,
+so check the residual with `nd.subtract(nd.matmul(a, x), b)`.
+
+For square or tall arrays with full column rank, `nd.qr(a)` returns the
+reduced QR factors as a pair. Read `factors[0]` for the orthonormal columns
+of `Q` and `factors[1]` for the upper-triangular `R`. For an `{m, n}` array,
+the factors have shapes `{m, n}` and `{n, n}`.
+
+`nd.least_squares(a, b)` uses Householder QR. A vector of observations
+produces a rank-1 coefficient array. A matrix with one observation vector per
+column produces one coefficient vector per column. The solver reports
+`RankDeficient` when a column's remaining norm is too small relative to the
+largest input magnitude, using machine epsilon times the row count.
+
+```mufi
+import array as nd;
+
+var design = nd.reshape(nd.from_vector({1, 0, 1, 1, 1, 2, 1, 3}), {4, 2});
+var observations = nd.from_vector({2, 2, 4, 4});
+var fit = nd.least_squares(design, observations);
+print(fit);
+```
+
+Use `nd.cholesky(a)` for a symmetric positive-definite square array. It
+returns the lower-triangular factor `l`, so `nd.matmul(l, nd.transpose(l))`
+reconstructs `a` within rounding error. Symmetry is checked to a relative
+tolerance of `1e-12` per mirrored entry. The factorization uses the lower
+triangle when the entries agree within that tolerance. Asymmetric or
+non-positive-definite inputs produce a typed error.
+
+Use `nd.lu(a)` to factor a square numeric array with partial pivoting.
+It returns a map with `"L"` (unit lower-triangular), `"U"` (upper-triangular),
+and `"P"` (row permutation) factors. The factors satisfy
+`nd.matmul(factors["P"], a) = nd.matmul(factors["L"], factors["U"])` within
+rounding error. A zero pivot produces a typed `SingularMatrix` error.
+
+Use `nd.svd(a)` for the reduced singular value decomposition of a rank-2
+numeric array. For shape `{m, n}` and `k = min(m, n)`, the result is a map
+with `"U"` of shape `{m, k}`, `"S"` of shape `{k}`, and `"Vt"` of
+shape `{k, n}`. Singular values are nonnegative and sorted largest first.
+Reconstruct the input with `nd.matmul(nd.multiply(f["U"], f["S"]), f["Vt"])`.
+The routine treats singular values below its dimension-scaled floating-point
+threshold as zero and reports a typed numerical error if it cannot converge.
+
+Use `nd.pinv(a)` for the Moore–Penrose pseudoinverse. An array of shape
+`{m, n}` produces an array of shape `{n, m}`, including rectangular and
+rank-deficient inputs. Multiply the result by a column of observations to
+get the minimum-norm least-squares solution, up to the numerical cutoff.
+
+By default, the pseudoinverse uses all singular values that survive the
+SVD's numerical floor. Supply `nd.pinv(a, rcond)` to also discard values
+at or below `rcond` times the largest singular value. The relative cutoff
+must be finite and between `0` and `1`.
+
+Use `nd.eigh(a)` for a real symmetric square array. It returns
+`"values"` in ascending order and a `"vectors"` array whose columns are
+the corresponding orthonormal eigenvectors. Negative, repeated, and zero
+eigenvalues are supported. Check the result by comparing `nd.matmul(a, v)`
+with `nd.multiply(v, values)`. Symmetry is checked to a relative tolerance
+of `1e-12` per mirrored entry. The solver averages mirrored entries within
+that tolerance and reports a typed numerical error on non-convergence.
+
+Use `nd.eye(n)` to create an identity array and `nd.det(a)` to compute a
+square array's determinant. A singular array has determinant zero, and the
+determinant of a `{0, 0}` array is one. The determinant accumulates diagonal
+magnitudes separately from their binary exponents to avoid premature
+overflow or underflow.
+
+`nd.inv(a)` computes the inverse of a nonsingular square array by solving
+against the identity. It reports a typed error for a singular input. For
+solving `a * x = b`, use `nd.solve(a, b)` directly.
+
+### Matrix inspection and construction
+
+- `nd.rank(a, rcond?)` counts singular values using the same cutoff convention
+  as `pinv`. `nd.cond(a)` returns the 2-norm condition number. It returns
+  infinity for a numerically rank-deficient matrix and reports an error on
+  an empty matrix.
+- `nd.norm_fro(a)` computes the Frobenius norm, and `nd.trace(a)` sums the main
+  diagonal of a rank-2 array, including rectangular arrays.
+- `nd.rref(a)` returns a map with `"matrix"` containing the reduced row-echelon
+  form and `"pivots"` containing the zero-based pivot columns. Row reduction
+  uses partial pivoting and a dimension-scaled floating-point tolerance.
+- `nd.ones(shape)` creates a filled array. `nd.rand(shape, seed)` produces
+  uniform samples in `[0, 1)`, and `nd.randn(shape, seed)` produces standard
+  normal samples. Both take an explicit integer seed for reproducibility.
+- `nd.concatenate(a, b, axis?)` joins two arrays with the same element type
+  and matching dimensions outside the selected axis, which defaults to zero.
+  `nd.flatten(a)` returns a rank-1 copy in row-major order.
+
+Existing matrix literals and `matrix` module functions use array-backed
+storage through a compatibility wrapper. That wrapper preserves legacy
+column-major storage, indexing, flatten order, and the meaning of matrix
+operators. Use `nd.from_matrix` to get an independent row-major array.
+
+Growable float vectors now also use array-backed storage. A vector
+keeps its own logical length separate from the backing capacity, so indexing,
+`len()`, `push()`, and `pop()` work with populated elements. Use
+`nd.from_vector(vector)` to copy those elements into a fixed-shape array and
+`nd.to_vector(array)` to copy a rank-1 numeric array into a growable vector.
+Later changes to either object do not alter the other.
+
+The `tensor` module is a compatibility API over the same array kernels.
+Tensors from either module can be passed between them. Legacy tensor
+arithmetic still requires exactly matching shapes, and legacy transpose
+expects rank 2. Use the `array` module for broadcasting or axis permutations.
+
+### Exporting arrays
+
+`json.json_stringify` and the JSON, YAML, and TOML serializers in `serde`
+write numeric and Boolean arrays as nested sequences in row-major order.
+TOML requires a table at the root, so put the array under a named key.
+JSON and TOML reject non-finite array elements. YAML writes them using
+its existing `.inf` and `.nan` notation.
+
+For an exact array round trip, use `nd.to_json(a)` and `nd.from_json(text)`.
+This separate JSON format stores a version, dtype (`float64` or `bool`),
+the full shape, and flat row-major data. It preserves trailing dimensions
+even after an empty axis. Numeric elements must be finite.
+
+```mufi
+import array as nd;
+
+var mask = nd.greater(nd.zeros({2, 0, 3}), 0);
+var restored = nd.from_json(nd.to_json(mask));
+print(nd.shape(restored)); // [2.00, 0.00, 3.00]
+```
+
+Ordinary JSON, TOML, and YAML sequences can still be read with the
+format-specific deserializers. Those sequences omit the dtype and any
+dimensions that follow an empty axis.
 
 ## Filesystem
 

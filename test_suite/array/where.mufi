@@ -1,0 +1,29 @@
+import array as nd;
+
+var a = nd.from_vector({-2, 3, -1});
+var clipped = nd.where(a > 0, a, 0);
+assert(nd.shape(clipped), {3});
+assert(clipped[0], 0);
+assert(clipped[1], 3);
+assert(clipped[2], 0);
+assert(a[0], -2);
+
+var condition = nd.reshape(nd.from_vector({1, 0}), {2, 1, 1}) > 0;
+var rows = nd.reshape(nd.from_vector({10, 20}), {2, 1});
+var columns = nd.from_vector({30, 40, 50});
+var result = nd.where(condition, rows, columns);
+assert(nd.shape(result), {2, 2, 3});
+var flat = nd.flatten(result);
+assert(flat[0], 10);
+assert(flat[2], 10);
+assert(flat[5], 20);
+assert(flat[6], 30);
+assert(flat[11], 50);
+
+var mask = a > 0;
+var chosen = nd.where(mask, false, !mask);
+assert(chosen[0], true);
+assert(chosen[1], false);
+assert(chosen[2], true);
+assert(nd.all(nd.where(mask, true, true)), true);
+assert(nd.shape(nd.where(nd.zeros({0, 1}) > 0, columns, 0)), {0, 3});

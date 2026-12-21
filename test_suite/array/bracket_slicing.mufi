@@ -1,0 +1,46 @@
+import array as nd;
+
+fun check_vector() {
+    var values = nd.from_vector({10, 20, 30, 40});
+    var suffix = values[-2:4];
+    assert(nd.shape(suffix), {2});
+    assert(suffix[0], 30);
+    assert(suffix[1], 40);
+    suffix[0] = 99;
+    assert(values[2], 30);
+    assert(nd.shape(values[2:2]), {0});
+    assert(nd.shape(values[3:1]), {0});
+}
+
+fun check_matrix() {
+    var grid = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}), {3, 4});
+    var cropped = grid[1:3, -2:4];
+    assert(nd.shape(cropped), {2, 2});
+    assert(cropped[0, 0], 7);
+    assert(cropped[0, 1], 8);
+    assert(cropped[1, 0], 11);
+    assert(cropped[1, 1], 12);
+    var mask = nd.greater(grid, 8);
+    var cropped_mask = mask[1:3, 2:4];
+    assert(nd.shape(cropped_mask), {2, 2});
+    assert(cropped_mask[0, 1], false);
+    assert(cropped_mask[1, 0], true);
+    cropped_mask[1, 0] = false;
+    assert(mask[2, 2], true);
+}
+
+fun check_cube() {
+    var cube = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}), {2, 3, 2});
+    var trailing = cube[0:2, 1:3];
+    assert(nd.shape(trailing), {2, 2, 2});
+    assert(trailing[0, 0, 0], 3);
+    assert(trailing[0, 1, 1], 6);
+    assert(trailing[1, 0, 0], 9);
+    assert(trailing[1, 1, 1], 12);
+    assert(nd.shape(cube[1:2]), {1, 3, 2});
+    assert(nd.shape(nd.zeros({2, 0, 3})[0:2, 0:0]), {2, 0, 3});
+}
+
+check_vector();
+check_matrix();
+check_cube();

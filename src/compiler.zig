@@ -1045,11 +1045,7 @@ fn foldUnary(operatorType: TokenType) bool {
 fn foldBinary(operatorType: TokenType) bool {
     const chunk = currentChunk();
 
-    // Determine how many bytes the operator emitted
-    const op_size: u8 = switch (operatorType) {
-        .TOKEN_BANG_EQUAL, .TOKEN_GREATER_EQUAL, .TOKEN_LESS_EQUAL => 2,
-        else => 1,
-    };
+    const op_size: u8 = 1;
 
     if (chunk.count < 4 + op_size) return false;
 
@@ -1137,12 +1133,12 @@ pub fn binary(canAssign: bool) void {
     parsePrecedence(rule.precedence +% 1);
 
     switch (operatorType) {
-        .TOKEN_BANG_EQUAL => emitBytes(@intFromEnum(OpCode.OP_EQUAL), @intFromEnum(OpCode.OP_NOT)),
-        .TOKEN_EQUAL_EQUAL => emitByte(@intFromEnum(OpCode.OP_EQUAL)),
+        .TOKEN_BANG_EQUAL => emitByte(@intFromEnum(OpCode.OP_NOT_EQUAL)),
+        .TOKEN_EQUAL_EQUAL => emitByte(@intFromEnum(OpCode.OP_COMPARE_EQUAL)),
         .TOKEN_GREATER => emitByte(@intFromEnum(OpCode.OP_GREATER)),
-        .TOKEN_GREATER_EQUAL => emitBytes(@intFromEnum(OpCode.OP_LESS), @intFromEnum(OpCode.OP_NOT)),
+        .TOKEN_GREATER_EQUAL => emitByte(@intFromEnum(OpCode.OP_GREATER_EQUAL)),
         .TOKEN_LESS => emitByte(@intFromEnum(OpCode.OP_LESS)),
-        .TOKEN_LESS_EQUAL => emitBytes(@intFromEnum(OpCode.OP_GREATER), @intFromEnum(OpCode.OP_NOT)),
+        .TOKEN_LESS_EQUAL => emitByte(@intFromEnum(OpCode.OP_LESS_EQUAL)),
         .TOKEN_PLUS => emitByte(@intFromEnum(OpCode.OP_ADD)),
         .TOKEN_MINUS => emitByte(@intFromEnum(OpCode.OP_SUBTRACT)),
         .TOKEN_STAR => emitByte(@intFromEnum(OpCode.OP_MULTIPLY)),
@@ -1838,6 +1834,7 @@ pub fn namedVariable(name: Token, canAssign: bool) void {
             emitGlobalSlot(setOp, @as(u32, @intCast(arg)));
         }
     } else if (canAssign and (match(.TOKEN_PLUS_EQUAL) or match(.TOKEN_MINUS_EQUAL) or match(.TOKEN_STAR_EQUAL) or match(.TOKEN_SLASH_EQUAL))) {
+        const operator_type = parser.previous.type;
         if (checkConstAssignment(name, arg, isLocal)) return;
         if (isLocal or getOp == @intFromEnum(OpCode.OP_GET_GLOBAL)) {
             const argByte = @as(u8, @bitCast(@as(i8, @truncate(arg))));
@@ -1846,7 +1843,7 @@ pub fn namedVariable(name: Token, canAssign: bool) void {
             emitGlobalRead(name, getOp, @as(u32, @intCast(arg)));
         }
         expression();
-        switch (parser.previous.type) {
+        switch (operator_type) {
             .TOKEN_PLUS_EQUAL => emitByte(@intFromEnum(OpCode.OP_ADD)),
             .TOKEN_MINUS_EQUAL => emitByte(@intFromEnum(OpCode.OP_SUBTRACT)),
             .TOKEN_STAR_EQUAL => emitByte(@intFromEnum(OpCode.OP_MULTIPLY)),
@@ -1973,6 +1970,7 @@ fn parseIndexExpression() void {
 pub fn index_(canAssign: bool) void {
     var isSlice = false;
     var is2DSlice = false;
+    var index_count: u8 = 1;
 
     // Parse the first index
     parseIndexExpression();
@@ -1987,20 +1985,18 @@ pub fn index_(canAssign: bool) void {
             is2DSlice = true;
             // Parse column start:end
             parseIndexExpression();
-            if (match(.TOKEN_COLON)) {
-                parseIndexExpression();
-            } else {
-                // If no colon after comma, treat as single column index
-                // Emit a constant for the end (same as start)
-                emitConstant(Value.init_int(0)); // Will be fixed by VM
-            }
+            consume(.TOKEN_COLON, "Expect ':' between column slice bounds.");
+            parseIndexExpression();
         }
-    } else if (match(.TOKEN_COMMA)) {
-        // 2D indexing without slice: m[r, c]
-        // We emit OP_GET_INDEX now to get the row, then the final OP_GET_INDEX
-        // will get the column from that row.
-        emitByte(@intFromEnum(OpCode.OP_GET_INDEX));
-        parseIndexExpression();
+    } else {
+        while (match(.TOKEN_COMMA)) {
+            if (index_count == 255) {
+                errorWithSuggestions(&parser.previous, .TOO_MANY_ARGUMENTS, "Index expressions can contain at most 255 coordinates.", &.{});
+            }
+            emitBytes(@intFromEnum(OpCode.OP_PREPARE_MULTI_INDEX), index_count);
+            parseIndexExpression();
+            index_count +|= 1;
+        }
     }
 
     consume(.TOKEN_RIGHT_SQPAREN, "Expect ']' after index expression.");
@@ -2011,9 +2007,14 @@ pub fn index_(canAssign: bool) void {
         emitByte(@intFromEnum(OpCode.OP_SLICE));
     } else if (canAssign and match(.TOKEN_EQUAL)) {
         expression();
-        emitByte(@intFromEnum(OpCode.OP_SET_INDEX));
-    } else {
+        if (index_count == 1)
+            emitByte(@intFromEnum(OpCode.OP_SET_INDEX))
+        else
+            emitBytes(@intFromEnum(OpCode.OP_SET_MULTI_INDEX), index_count);
+    } else if (index_count == 1) {
         emitByte(@intFromEnum(OpCode.OP_GET_INDEX));
+    } else {
+        emitBytes(@intFromEnum(OpCode.OP_GET_MULTI_INDEX), index_count);
     }
 }
 
@@ -2609,7 +2610,7 @@ pub fn foreachStatement() void {
     // Set item = collection[index]
     emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), @intCast(collectionSlot));
     emitBytes(@intFromEnum(OpCode.OP_GET_LOCAL), @intCast(indexSlot));
-    emitByte(@intFromEnum(OpCode.OP_GET_INDEX));
+    emitByte(@intFromEnum(OpCode.OP_FOREACH_ITEM));
     emitBytes(@intFromEnum(OpCode.OP_SET_LOCAL), @intCast(itemSlot));
     emitByte(@intFromEnum(OpCode.OP_POP));
 

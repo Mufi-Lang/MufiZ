@@ -1,0 +1,25 @@
+import array as nd;
+import math as numbers;
+
+var a = nd.reshape(nd.from_vector({3, 3, 2, 2, 4, 4, 4, 2}), {2, 4});
+assert(nd.mode(a), 2);
+assert(nd.mode(a, -1)[0], 2);
+assert(nd.mode(a, -1)[1], 4);
+assert(nd.mode(nd.from_vector({5, 2, 1})), 1);
+assert(nd.shape(nd.mode(nd.zeros({0, 3}), 1)), {0});
+
+var infinity = nd.cond(nd.zeros({1, 1}));
+assert(numbers.isnan(nd.mode(nd.from_vector({1, infinity - infinity}))), true);
+
+var weights = nd.reshape(nd.from_vector({0, 0.5, 1}), {3, 1});
+var ends = nd.from_vector({4, 8});
+var result = nd.lerp(0, ends, weights);
+assert(nd.shape(result), {3, 2});
+assert(result[0, 1], 0);
+assert(result[1, 1], 4);
+assert(result[2, 0], 4);
+assert(nd.lerp(ends, 0, 2)[1], -8);
+assert(nd.lerp(0, 10, nd.from_vector({0.25}))[0], 2.5);
+assert(nd.shape(nd.lerp(nd.zeros({0, 2}), ends, 0.5)), {0, 2});
+var big = numbers.exp(709) * 2;
+assert(nd.lerp(nd.from_vector({-big}), big, 0.5)[0], 0);

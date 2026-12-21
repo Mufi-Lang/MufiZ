@@ -1,0 +1,37 @@
+import array as nd;
+
+fun check_numeric() {
+    var a = nd.reshape(nd.from_vector({4, -1, 4, 0, -0.0, -1}), {2, 3});
+    var found = nd.unique_counts(a);
+    assert(nd.all(found["values"] == nd.from_vector({-1, 0, 4})), true);
+    assert(nd.all(found["counts"] == nd.from_vector({2, 2, 2})), true);
+    assert(nd.all(nd.unique(a) == found["values"]), true);
+    assert(a[0, 0], 4);
+
+    var infinity = nd.cond(nd.zeros({1, 1}));
+    var nan = infinity - infinity;
+    var special = nd.unique_counts(nd.from_vector({nan, infinity, -infinity, nan, 0}));
+    assert(nd.shape(special["values"]), {4});
+    assert(special["values"][0], -infinity);
+    assert(special["values"][2], infinity);
+    assert(nd.isnan(special["values"])[3], true);
+    assert(special["counts"][3], 2);
+}
+
+fun check_masks() {
+    var flags = nd.from_vector({1, 0, 1, 1}) > 0;
+    var found = nd.unique_counts(flags);
+    assert(found["values"][0], false);
+    assert(found["values"][1], true);
+    assert(found["counts"][0], 1);
+    assert(found["counts"][1], 3);
+    assert(nd.unique(nd.full({3}, true))[0], true);
+    assert(nd.unique(nd.full({3}, false))[0], false);
+    assert(nd.shape(nd.unique(nd.zeros({0, 2}))), {0});
+    var empty = nd.unique_counts(nd.full({0, 2}, false));
+    assert(nd.shape(empty["values"]), {0});
+    assert(nd.shape(empty["counts"]), {0});
+}
+
+check_numeric();
+check_masks();

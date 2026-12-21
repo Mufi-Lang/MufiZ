@@ -865,8 +865,13 @@ pub fn blackenObject(object: *Obj) void {
             markValue(pair.key);
             markValue(pair.value);
         },
+        .OBJ_FVECTOR => {
+            const vector: *object_h.FloatVector = @ptrCast(@alignCast(object));
+            if (vector.storage) |storage| markObject(@ptrCast(storage));
+        },
         .OBJ_MATRIX => {
-            // Matrix has no GC-managed fields to mark (only contains f64 data)
+            const matrix: *object_h.Matrix = @ptrCast(@alignCast(object));
+            if (matrix.storage) |storage| markObject(@ptrCast(storage));
         },
         .OBJ_MATRIX_ROW => {
             const matrix_row: *object_h.MatrixRow = @ptrCast(@alignCast(object));

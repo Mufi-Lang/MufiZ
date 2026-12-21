@@ -1,0 +1,43 @@
+import array as nd;
+
+fun check_numeric() {
+    var data = nd.from_vector({4, 5, 6});
+    assert(data[0], 4);
+    assert(data[-1], 6);
+    assert(data[end - 1], 5);
+    var assigned = (data[-1] = 12);
+    assert(assigned, 12);
+    assert(nd.get(data, {-1}), 12);
+    var plane = nd.reshape(data, {1, 3});
+    assert(plane[0, -1], 12);
+    assert(plane[{0, -1}], 12);
+    plane[0, end - 1] = 18;
+    assert(nd.get(plane, {0, 1}), 18);
+    assert(data[1], 5);
+    var cube = nd.reshape(plane, {1, 1, 3});
+    var coordinates = {0, 0, -2};
+    assert(cube[coordinates], 18);
+    cube[0, 0, -2] = 25;
+    assert(cube[0, 0, 1], 25);
+}
+
+fun check_boolean() {
+    var mask = nd.greater(nd.reshape(nd.from_vector({1, 2, 3, 4}), {2, 2}), 2);
+    assert(mask[{0, 0}], false);
+    assert(mask[{-1, -1}], true);
+    mask[0, 0] = true;
+    assert(nd.get(mask, {0, 0}), true);
+    nd.set(mask, {1, 1}, false);
+    assert(mask[1, 1], false);
+}
+
+fun check_legacy_comma() {
+    var matrix = [[1, 2, 3], [4, 5, 6]];
+    assert(matrix[1, 2], 6);
+    matrix[0, -1] = 15;
+    assert(matrix[0][2], 15);
+}
+
+check_numeric();
+check_boolean();
+check_legacy_comma();

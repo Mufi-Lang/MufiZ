@@ -1,0 +1,31 @@
+import array as nd;
+import math as numbers;
+
+var a = nd.reshape(nd.from_vector({3, 1, 1, -4, 3, 2}), {2, 3});
+assert(nd.min(a), -4);
+assert(nd.max(a), 3);
+assert(nd.argmin(a), 3);
+assert(nd.argmax(a), 0);
+
+var row_min = nd.min(a, -1);
+var row_positions = nd.argmin(a, 1);
+assert(nd.shape(row_min), {2});
+assert(row_min[1], -4);
+assert(row_positions[0], 1);
+assert(row_positions[1], 0);
+
+var column_max = nd.max(a, 0);
+var column_positions = nd.argmax(a, 0);
+assert(column_max[1], 3);
+assert(column_positions[0], 0);
+assert(column_positions[1], 1);
+assert(nd.argmax(nd.from_vector({-2, -1, -1}), -1), 1);
+assert(nd.shape(nd.min(nd.zeros({0, 3}), 1)), {0});
+
+var infinity = nd.cond(nd.zeros({1, 1}));
+var nan = infinity - infinity;
+var special = nd.from_vector({infinity, nan, -infinity, nan});
+assert(numbers.isnan(nd.min(special)), true);
+assert(numbers.isnan(nd.max(special)), true);
+assert(nd.argmin(special), 1);
+assert(nd.argmax(special), 1);

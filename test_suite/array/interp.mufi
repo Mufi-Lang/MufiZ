@@ -1,0 +1,24 @@
+import array as nd;
+import math as numbers;
+
+var knots = nd.from_vector({0, 2, 5});
+var samples = nd.from_vector({0, 8, 2});
+assert(nd.interp(1, knots, samples), 4);
+assert(nd.interp(2, knots, samples), 8);
+assert(nd.interp(3, knots, samples), 6);
+assert(nd.interp(-1, knots, samples), 0);
+assert(nd.interp(10, knots, samples), 2);
+assert(nd.interp(10, nd.from_vector({3}), nd.from_vector({7})), 7);
+
+var queries = nd.reshape(nd.from_vector({-1, 0.5, 2, 3, 5, 9}), {2, 3});
+var values = nd.interp(queries, knots, samples);
+assert(nd.shape(values), {2, 3});
+assert(nd.all(nd.flatten(values) == nd.from_vector({0, 2, 8, 6, 2, 2})), true);
+assert(nd.shape(nd.interp(nd.zeros({0, 2}), knots, samples)), {0, 2});
+
+var huge = numbers.exp(709) * 2;
+var widely_spaced = nd.from_vector({-huge, huge});
+assert(nd.interp(0, widely_spaced, widely_spaced), 0);
+var infinity = nd.cond(nd.zeros({1, 1}));
+assert(nd.interp(infinity, knots, samples), 2);
+assert(numbers.isnan(nd.interp(infinity - infinity, knots, samples)), true);

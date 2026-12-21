@@ -2,7 +2,8 @@ const output = @import("../output.zig");
 const std = @import("std");
 const Random = std.Random;
 const mem_utils = @import("../mem_utils.zig");
-const allocateObject = @import("../object.zig").allocateObject;
+const Tensor = @import("tensor.zig").Tensor;
+const allocateObjectChecked = @import("../object.zig").allocateObjectChecked;
 const obj_h = @import("obj.zig");
 const Obj = obj_h.Obj;
 const value_h = @import("../value.zig");
@@ -14,7 +15,8 @@ pub const Matrix = struct {
     obj: Obj,
     rows: usize, // Number of rows
     cols: usize, // Number of columns
-    data: []f64, // Data stored in column-major order
+    data: []f64, // Alias of storage.data in legacy column-major order
+    storage: ?*Tensor,
 
     const Self = *@This();
 
@@ -26,38 +28,37 @@ pub const Matrix = struct {
             std.process.exit(1);
         }
 
-        const matrix: Self = @ptrCast(@alignCast(allocateObject(@sizeOf(Matrix), .OBJ_MATRIX)));
+        // A row-major tensor of the transposed shape has the legacy layout.
+        const storage = Tensor.init(&.{ cols, rows });
+        return withStorage(rows, cols, storage);
+    }
+
+    fn withStorage(rows: usize, cols: usize, storage: *Tensor) Self {
+        const matrix: Self = @ptrCast(@alignCast(allocateObjectChecked(@sizeOf(Matrix), .OBJ_MATRIX) catch @panic("Failed to allocate matrix object")));
         matrix.rows = rows;
         matrix.cols = cols;
-
-        const total_size = rows * cols;
-        const allocator = mem_utils.getAllocator();
-        const data_slice = mem_utils.alloc(allocator, f64, total_size) catch {
-            std.debug.print("Failed to allocate memory for Matrix data\n", .{});
-            std.process.exit(1);
-        };
-        matrix.data = data_slice;
-
-        // Initialize to zeros
-        for (0..total_size) |i| {
-            matrix.data[i] = 0.0;
-        }
-
+        matrix.storage = storage;
+        matrix.data = storage.data;
         return matrix;
     }
 
-    /// Create matrix from existing data (takes ownership of data)
+    /// Create a matrix from existing column-major data (takes ownership).
     pub fn fromData(rows: usize, cols: usize, data: []f64) Self {
-        if (rows * cols != data.len) {
-            std.debug.print("Matrix data size mismatch\n", .{});
-            std.process.exit(1);
-        }
+        return fromOwnedDataChecked(rows, cols, data) catch @panic("Failed to construct matrix from data");
+    }
 
-        const matrix: Self = @ptrCast(@alignCast(allocateObject(@sizeOf(Matrix), .OBJ_MATRIX)));
+    fn fromOwnedDataChecked(rows: usize, cols: usize, data: []f64) error{OutOfMemory}!Self {
+        const matrix: Self = @ptrCast(@alignCast(try allocateObjectChecked(@sizeOf(Matrix), .OBJ_MATRIX)));
+        matrix.storage = null;
+        matrix.data = &.{};
+        const storage = Tensor.takeFloatsChecked(&.{ cols, rows }, data) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NumberOutOfRange, error.InvalidArgument => @panic("Matrix data size mismatch"),
+        };
         matrix.rows = rows;
         matrix.cols = cols;
-        matrix.data = data;
-
+        matrix.storage = storage;
+        matrix.data = storage.data;
         return matrix;
     }
 
@@ -121,10 +122,12 @@ pub const Matrix = struct {
         return matrix;
     }
 
-    /// Deallocate matrix memory
+    /// Release the facade's reference. The backing array is managed by the VM.
     pub fn deinit(self: Self) void {
-        const allocator = mem_utils.getAllocator();
-        mem_utils.free(allocator, self.data);
+        self.storage = null;
+        self.data = &.{};
+        self.rows = 0;
+        self.cols = 0;
     }
 
     /// Print matrix in Octave format
@@ -426,67 +429,21 @@ pub const Matrix = struct {
         if (self.rows != self.cols) return null;
 
         const n = self.rows;
-        var l = Matrix.eye(n);
-        var u = self.clone();
-        var p = Matrix.eye(n);
-        var swaps: usize = 0;
-
-        for (0..n) |k| {
-            // Find pivot
-            var max_val: f64 = @abs(u.get(k, k));
-            var pivot_row: usize = k;
-
-            for (k + 1..n) |i| {
-                const val = @abs(u.get(i, k));
-                if (val > max_val) {
-                    max_val = val;
-                    pivot_row = i;
-                }
-            }
-
-            // Swap rows if necessary
-            if (pivot_row != k) {
-                u.swapRows(k, pivot_row);
-                p.swapRows(k, pivot_row);
-
-                // Swap rows in L for the ALREADY computed multipliers (columns 0..k)
-                for (0..k) |j| {
-                    const temp = l.get(k, j);
-                    l.set(k, j, l.get(pivot_row, j));
-                    l.set(pivot_row, j, temp);
-                }
-
-                swaps += 1;
-            }
-
-            // Check for singularity
-            if (@abs(u.get(k, k)) < 1e-14) {
-                return null; // Singular matrix
-            }
-
-            // Eliminate column
-            for (k + 1..n) |i| {
-                const factor = u.get(i, k) / u.get(k, k);
-                l.set(i, k, factor);
-
-                for (k..n) |j| {
-                    u.set(i, j, u.get(i, j) - factor * u.get(k, j));
-                }
+        const allocator = mem_utils.getAllocator();
+        const order = allocator.alloc(usize, n) catch return null;
+        defer allocator.free(order);
+        const u = self.clone();
+        const swaps = @import("linear_solve.zig").factorLU(.column_major, u.data, order, 1e-14) catch return null;
+        const l = Matrix.eye(n);
+        const p = Matrix.zeros(n, n);
+        for (order, 0..) |original_row, row| {
+            p.set(row, original_row, 1);
+            for (0..row) |col| {
+                l.set(row, col, u.get(row, col));
+                u.set(row, col, 0);
             }
         }
-
-        return LUResult{ .l = l, .u = u, .p = p, .swaps = swaps };
-    }
-
-    /// Swap two rows in the matrix
-    fn swapRows(self: Self, row1: usize, row2: usize) void {
-        if (row1 == row2) return;
-
-        for (0..self.cols) |j| {
-            const temp = self.get(row1, j);
-            self.set(row1, j, self.get(row2, j));
-            self.set(row2, j, temp);
-        }
+        return .{ .l = l, .u = u, .p = p, .swaps = swaps };
     }
 
     /// Matrix inverse (Octave: inv(A))
@@ -539,44 +496,21 @@ pub const Matrix = struct {
         return result;
     }
 
-    /// Solve linear system Ax = b using LU decomposition (Octave: A \ b)
+    /// Solve linear system Ax = b (Octave: A \ b).
     pub fn solve(self: Self, b: Self) ?Self {
-        if (self.rows != self.cols or self.rows != b.rows) return null;
+        return self.solveChecked(b) catch null;
+    }
 
-        const n = self.rows;
-        const lu_result = self.luDecomposition();
-        if (lu_result == null) return null; // Singular matrix
+    pub fn solveChecked(self: Self, b: Self) !Self {
+        if (self.rows != self.cols or self.rows != b.rows) return error.DimensionMismatch;
 
-        const x = Matrix.zeros(n, b.cols);
-
-        // PAx = Pb => LUx = Pb
-        const Pb = lu_result.?.p.mul(b) orelse return null;
-
-        for (0..b.cols) |col| {
-            // Forward substitution (solve Ly = Pb)
-            var y = Matrix.init(n, 1);
-            for (0..n) |i| {
-                var sum: f64 = 0.0;
-                for (0..i) |j| {
-                    sum += lu_result.?.l.get(i, j) * y.get(j, 0);
-                }
-                y.set(i, 0, (Pb.get(i, col) - sum)); // L has unit diagonal
-            }
-
-            // Backward substitution (solve Ux = y)
-            var idx: usize = n;
-            while (idx > 0) {
-                idx -= 1;
-                var sum: f64 = 0.0;
-                var j: usize = idx + 1;
-                while (j < n) : (j += 1) {
-                    sum += lu_result.?.u.get(idx, j) * x.get(j, col);
-                }
-                x.set(idx, col, (y.get(idx, 0) - sum) / lu_result.?.u.get(idx, idx));
-            }
-        }
-
-        return x;
+        const allocator = mem_utils.getAllocator();
+        const coefficients = try allocator.dupe(f64, self.data);
+        defer allocator.free(coefficients);
+        const solution = try allocator.dupe(f64, b.data);
+        errdefer allocator.free(solution);
+        try @import("linear_solve.zig").solve(.column_major, coefficients, solution, self.rows, b.cols, 1e-14);
+        return fromOwnedDataChecked(b.rows, b.cols, solution);
     }
 
     /// Matrix trace (sum of diagonal elements) (Octave: trace(A))
@@ -1019,35 +953,12 @@ pub const Matrix = struct {
     /// Returns {L: lower triangular matrix}
     /// Returns null if matrix is not symmetric positive definite
     pub fn choleskyDecomposition(self: Self) ?struct { L: Self } {
-        if (!self.isSymmetric()) return null;
-
-        const n = self.rows;
-        var L = Matrix.init(n, n);
-
-        // Perform Cholesky decomposition
-        for (0..n) |i| {
-            for (0..i + 1) |j| {
-                var sum: f64 = 0;
-                for (0..j) |k| {
-                    sum += L.get(i, k) * L.get(j, k);
-                }
-
-                if (i == j) {
-                    const diag_val = self.get(i, i) - sum;
-                    if (diag_val <= 0) {
-                        return null; // Not positive definite
-                    }
-                    L.set(i, j, @sqrt(diag_val));
-                } else {
-                    const L_jj = L.get(j, j);
-                    if (@abs(L_jj) < 1e-15) {
-                        return null; // Singular
-                    }
-                    L.set(i, j, (self.get(i, j) - sum) / L_jj);
-                }
-            }
-        }
-
+        if (self.rows != self.cols) return null;
+        const L = Matrix.init(self.rows, self.cols);
+        @import("linear_solve.zig").cholesky(.column_major, self.data, L.data, self.rows, .{
+            .absolute_symmetry = 1e-10,
+            .minimum_diagonal = 1e-15,
+        }) catch return null;
         return .{ .L = L };
     }
 

@@ -1,0 +1,30 @@
+import array as nd;
+
+var a = nd.reshape(nd.from_vector({1, 2, 3, 4, -2, 0}), {2, 3});
+var sums = nd.cumsum(a);
+var products = nd.cumprod(a);
+assert(nd.shape(sums), {6});
+assert(sums[3], 10);
+assert(sums[5], 8);
+assert(products[4], -48);
+assert(products[5], 0);
+
+var row_sums = nd.cumsum(a, -1);
+var row_products = nd.cumprod(a, 1);
+assert(nd.shape(row_sums), {2, 3});
+assert(row_sums[0, 2], 6);
+assert(row_sums[1, 0], 4);
+assert(row_sums[1, 2], 2);
+assert(row_products[1, 1], -8);
+assert(nd.cumsum(a, 0)[1, 0], 5);
+assert(nd.cumprod(a, 0)[1, 1], -4);
+assert(a[1, 1], -2);
+
+var cube = nd.reshape(nd.from_vector({1, 2, 3, 4, 5, 6, 7, 8}), {2, 2, 2});
+var middle = nd.flatten(nd.cumsum(cube, 1));
+assert(middle[2], 4);
+assert(middle[3], 6);
+assert(middle[6], 12);
+assert(middle[7], 14);
+assert(nd.shape(nd.cumsum(nd.zeros({2, 0}), 0)), {2, 0});
+assert(nd.shape(nd.cumprod(nd.zeros({2, 0}))), {0});

@@ -1,0 +1,53 @@
+import array as nd;
+
+var a = nd.reshape(nd.from_vector({0, -1, -0.0, 2, 0, 3}), {2, 3});
+var coordinates = nd.argwhere(a);
+assert(nd.shape(coordinates), {3, 2});
+assert(coordinates[0, 0], 0);
+assert(coordinates[0, 1], 1);
+assert(coordinates[1, 0], 1);
+assert(coordinates[1, 1], 0);
+assert(coordinates[2, 0], 1);
+assert(coordinates[2, 1], 2);
+
+var matches = nd.argwhere(a > 0);
+assert(nd.shape(matches), {2, 2});
+assert(matches[0, 0], 1);
+assert(matches[0, 1], 0);
+assert(matches[1, 1], 2);
+
+var vector_matches = nd.argwhere(nd.from_vector({0, 1, 0}));
+assert(nd.shape(vector_matches), {1, 1});
+assert(vector_matches[0, 0], 1);
+
+var cube = nd.reshape(nd.from_vector({0, 0, 0, 0, 0, 0, 1, 0}), {2, 2, 2});
+var cube_matches = nd.argwhere(cube);
+assert(nd.shape(cube_matches), {1, 3});
+assert(cube_matches[0, 0], 1);
+assert(cube_matches[0, 1], 1);
+assert(cube_matches[0, 2], 0);
+assert(nd.shape(nd.argwhere(nd.zeros({2, 0, 3}))), {0, 3});
+assert(nd.shape(nd.argwhere(a > 3)), {0, 2});
+
+fun check_gather() {
+    var gathered = nd.gather(a, matches);
+    assert(nd.shape(gathered), {2});
+    assert(gathered[0], 2);
+    assert(gathered[1], 3);
+    gathered[0] = 9;
+    assert(a[1, 0], 2);
+
+    var custom = nd.reshape(nd.from_vector({-1, -1, 0, 0, -1, -1}), {3, 2});
+    var repeated = nd.gather(a, custom);
+    assert(repeated[0], 3);
+    assert(repeated[1], 0);
+    assert(repeated[2], 3);
+    var flags = nd.gather(a > 0, custom);
+    assert(flags[0], true);
+    assert(flags[1], false);
+    assert(flags[2], true);
+    assert(nd.shape(nd.gather(a, nd.argwhere(a > 3))), {0});
+    assert(nd.gather(cube, cube_matches)[0], 1);
+}
+
+check_gather();

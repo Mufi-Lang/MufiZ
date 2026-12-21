@@ -1,0 +1,30 @@
+import array as nd;
+import math as numbers;
+
+fun close(actual, expected) {
+    assert(numbers.abs(actual - expected) < 0.000000001, true);
+}
+
+var a = nd.from_vector({1, 2, 3});
+var b = nd.from_vector({4, 6, 8});
+close(nd.covariance(a, b), 4.0 / 3.0);
+close(nd.covariance(a, a), nd.variance(a));
+close(nd.covariance(b, a), nd.covariance(a, b));
+close(nd.correlation(a, b), 1);
+close(nd.correlation(a, -b), -1);
+close(nd.correlation(a, nd.from_vector({1, 0, 1})), 0);
+assert(nd.covariance(a, nd.ones({3})), 0);
+assert(nd.covariance(nd.ones({1}), nd.ones({1})), 0);
+
+var shifted = nd.from_vector({1000000000000.0, 1000000000002.0});
+close(nd.covariance(shifted, shifted), 1);
+var big = numbers.exp(700);
+var small = numbers.exp(-700);
+var wide = nd.from_vector({-big, big});
+var narrow = nd.from_vector({-small, small});
+close(nd.covariance(wide, narrow), 1);
+close(nd.correlation(wide, wide), 1);
+close(nd.correlation(narrow, -narrow), -1);
+
+var infinity = nd.cond(nd.zeros({1, 1}));
+assert(numbers.isnan(nd.correlation(nd.from_vector({0, infinity, 1}), a)), true);

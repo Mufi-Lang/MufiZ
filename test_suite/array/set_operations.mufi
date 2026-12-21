@@ -1,0 +1,39 @@
+import array as nd;
+
+fun check_numeric_sets() {
+    var a = nd.reshape(nd.from_vector({3, 1, 3, 2}), {2, 2});
+    var b = nd.from_vector({4, 2, 4, 3});
+    assert(nd.all(nd.union1d(a, b) == nd.from_vector({1, 2, 3, 4})), true);
+    assert(nd.all(nd.intersect1d(a, b) == nd.from_vector({2, 3})), true);
+    assert(nd.all(nd.setdiff1d(a, b) == nd.from_vector({1})), true);
+    assert(nd.all(nd.setdiff1d(b, a) == nd.from_vector({4})), true);
+    assert(nd.all(nd.setxor1d(a, b) == nd.from_vector({1, 4})), true);
+    assert(nd.shape(nd.intersect1d(a, nd.zeros({0}))), {0});
+    assert(nd.shape(nd.setdiff1d(nd.zeros({0}), b)), {0});
+    assert(nd.all(nd.setxor1d(a, nd.zeros({0})) == nd.unique(a)), true);
+    assert(a[0, 0], 3);
+}
+
+fun check_special_sets() {
+    var nan = nd.ln(nd.from_vector({-1}))[0];
+    var a = nd.from_vector({nan, -0.0, 1, nan});
+    var b = nd.from_vector({0, nan, 2});
+    var common = nd.intersect1d(a, b);
+    assert(nd.shape(common), {2});
+    assert(common[0], 0);
+    assert(nd.isnan(common)[1], true);
+    assert(nd.all(nd.setxor1d(a, b) == nd.from_vector({1, 2})), true);
+
+    var yes = nd.full({2, 2}, true);
+    var no = nd.full({3}, false);
+    var both = nd.union1d(yes, no);
+    assert(both[0], false);
+    assert(both[1], true);
+    assert(nd.intersect1d(yes, both)[0], true);
+    assert(nd.setdiff1d(both, yes)[0], false);
+    assert(nd.setxor1d(both, no)[0], true);
+    assert(nd.shape(nd.intersect1d(yes, no)), {0});
+}
+
+check_numeric_sets();
+check_special_sets();

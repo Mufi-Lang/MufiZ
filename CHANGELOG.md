@@ -1,272 +1,54 @@
 # Changelog
 
-## Latest Changes (since next-experimental-398)
+## Latest Changes (since next-experimental-518)
 
 ### New Features
-- feat: Add 55+ mathematical functions across 4 phases
-- feat: add public/private visibility tags to generated documentation
-- feat: split release workflow and add metadata generation
+
 ### Bug Fixes
-- fix: update header validator to handle complex return types
-- fix: io reader
+
 ### Other Changes
-- refactor: zig 0.17 and fix(runner): prevent out-of-bounds writes when loading scripts
+- refactor: collections objects use bounded methods instead of stdlib
+- refactor: collections objects use bounded methods instead of stdlib
+- refactor: improved error system and suggestions
 ### All Commits
-- 56508e0 add: benchmarking suite, kept constant folding optimization and removed multiple unused optimizations that didnt bring much benefit
-- 5b70d5e feat(build): unify release builds and add WASI test support
-- 13d11f0 Merge branch 'next' of github.com:Mufi-Lang/MufiZ into next
-- c122ee4 remove test_results.md
-- 492f3a6 refactor: zig 0.17 and fix(runner): prevent out-of-bounds writes when loading scripts
-- 57cb497 Merge branch 'next' of github.com:Mufi-Lang/MufiZ into next
-- eb1127f remove useless stuff
-- 11697cc remove waste
-- e47715e Merge pull request #80 from Mufi-Lang/next-symbolic
-- 5f79fe4 update next-release workflow to 0.16.0
-- 18588f7 remove useless
-- 86cbf1f refactored symbolic arithmetic and initialize to use  keyword
-- 86f9f2f update ignore for new zig-pkg cache directory
-- 1faa0e8 fix all failing matrix tests
-- b16f778 migrate to zig 0.16
-- 902eaa9 migrate to zig 0.16
-- 17ca960 Merge pull request #79 from Mufi-Lang/next-matrix
-- 0ecbfd9 Phase 5: Add SIMD vectorization to element-wise operations
-- 4a35d77 Phase 5: Implement cache-optimized blocked matrix multiplication
-- 5c79856 Phase 5: Create baseline benchmark suite
-- 8557442 Phase 4: Add tensor matrix multiplication (fixed)
-- 8e014bf Phase 4: Add tensor error handling tests
-- 279fcde Phase 4: Add comprehensive tensor tests
-- 54a065f Phase 4: Add tensor element-wise operations
-- 2c263f5 Phase 4: Fix tensor stdlib compilation errors
-- faafc3b Phase 3 Complete: Add condition number, Cholesky decomposition, and numerical stability improvements
-- d0beeb2 Phase 3: Implement SVD (Singular Value Decomposition)
-- d58dfbd Phase 3: Implement QR decomposition and eigenvalue decomposition
-- 33bdd0b Phase 2: Complete range indexing and negative indexing improvements
-- a5fab43 feat(matrix): Implement element-wise operators (.*, ./, .^) and improve matrix experience
-- 3177ee3 merged
-- fee4039 Implement comprehensive mathematical enhancements across 5 phases
-- e024462 added 17 new math functions
-- 44216b2 feat: Add 55+ mathematical functions across 4 phases
-- 02b5f9c Add comprehensive Makefile usage guide
-- 2ab6ff0 Add comprehensive Makefile for build and JSON schema generation
-- 841199c Add comprehensive type reference documentation
-- 6ef777b Fix bytecode validation warnings by disabling optimizer
-- 3ff0f99 Document bytecode validator warning as pre-existing issue
-- e5856ea Fix REPL variable persistence by accumulating source code
-- 2ee7453 Fix REPL segfault with type annotations
-- 8227f3e further work on mufi_neural
-- 56fd645 Add gzip compression support for corpus and fix generate_type_aware.py
-- 75a2673 further optimizations giving 18% gain
-- f86875a fix errors and add benchmarking
-- 864f66e improve mufiz pm
-- 0aa7211 fix dependency management on pm
-- 4ee0a5e added -full-stdlib flag to initialize all std modules, adjusted test_suite to use it
-- 4d9f43e fix errors from zig build test
-- 2247d2c refactor(vm): simplify opcode handlers using shared arithmetic helpers and comptime generation
-- c33b070 feat: add public/private visibility tags to generated documentation
-- 9a198a9 fix: update header validator to handle complex return types
-- a9800a3 feat: split release workflow and add metadata generation
-- cf299c2 public/private scopes added
-- 6139535 simplify compiler logic
-- cd82be4 remove random
-- 6de1d95 make all bytecodes enum u8
-- fbf261c introduce clear, whos and refactor analysis
-- 8bf5a45 conductor(setup): Add conductor setup files
-- 0953568 restored test_gen and test_suite.py
-- 0cee391 update clib export
-- dc40081 improved error suggestion
-- c8556ef improved scanner implementation
-- 2e8d129 added docs support
-- e546fac update wasm compile errors from pm
-- 35742b8 update c header generation
-- 857a06d added dependency management to pm, put formatting and pm to clib as well
-- b38a55d refactored dry build.zig and improved generation/grammar
-- 5703ed9 initial mufiz pm support
-- eb632f6 Merge branch 'next' of github.com:Mufi-Lang/MufiZ into next
-- 4557ad1 fix importing accessing
-- bccc0a8 update
-- 9a94ecb added data generation tools
-- b52db93 chore(conductor): Archive track 'Introduce a formal grammar spec file, and automation tools (fmt, test-gen), and ensure functional Wasm library.'
-- 429692d chore(conductor): Mark track 'Introduce a formal grammar spec file, and automation tools (fmt, test-gen), and ensure functional Wasm library.' as complete
-- 2888c3c conductor(plan): Mark Phase 3 as complete
-- fed0e13 conductor(checkpoint): Checkpoint end of Phase 3: Automation Tools Implementation
-- 5a14de9 feat(tools): Implement MufiZ formatter and synthetic test generator
-- 2889753 conductor(plan): Mark Phase 2 as complete
-- bbf4cf1 stabilize webassembly support
-- dd385e6 fix(wasm): Fix circular dependency in demo and improve logging
-- c69b15e feat(wasm): Fully functional WASM library with browser output capture
-- 5b79e6f feat(wasm): Add interactive input to browser demo and support string passing
-- 16e34f2 fix(wasm): Fix WASM output format and improve demo logging
-- 2e512ff conductor(plan): Mark Phase 2 as complete
-- 903c13b feat(wasm): Add functional WASM build to build.zig and browser demo
-- 58da79c conductor(plan): Mark phase 'Phase 1: Formal Grammar and CLI Infrastructure' as complete
-- fdb8c4d conductor(checkpoint): Checkpoint end of Phase 1: Formal Grammar and CLI Infrastructure
-- 9126063 conductor(plan): Mark Phase 1 as complete
-- f9f232c feat(cli): Add formal PEG grammar and extend CLI with fmt/test-gen stubs
-- 43116b0 chore(conductor): Archive track 'Implement Basic Linear Algebra Module (LU Decomposition and Matrix Inversion)'
-- 64a4120 chore(conductor): Mark track 'Implement Basic Linear Algebra Module (LU Decomposition and Matrix Inversion)' as complete
-- 0741202 conductor(plan): Mark phase 'Phase 3: Refinement and Documentation' as complete
-- f7d3c42 conductor(checkpoint): Checkpoint end of Phase 3: Refinement and Documentation
-- 8ab5252 conductor(plan): Mark documentation and refinement tasks as complete
-- bd56f2c docs(linalg): Add documentation and singular matrix tests
-- 9f4e58f conductor(plan): Mark phase 'Phase 2: Linear System Solver' as complete
-- e1e79f4 conductor(checkpoint): Checkpoint end of Phase 2: Linear System Solver
-- 99ac75b conductor(plan): Mark solver tasks as complete
-- 07c7ea8 feat(linalg): Implement linear system solver and expose to Mufi-Lang
-- c7c443f conductor(plan): Mark phase 'Phase 1: Robust LU Decomposition Exposure' as complete
-- 4e00433 conductor(checkpoint): Checkpoint end of Phase 1: Robust LU Decomposition Exposure
-- d12a6c2 conductor(plan): Mark LU decomposition tasks as complete
-- ac55373 feat(linalg): Implement robust LU decomposition and expose to Mufi-Lang
-- 077ac80 conductor(setup): Add conductor setup files
-- 971bca3 Merge pull request #77 from Mufi-Lang/copilot/add-python-style-import-system
-- 9d95f0f Fix file import return value by emitting POP after OP_IMPORT_FILE
-- eef17de Fix file import execution flow by updating currentFrame
-- acc4372 Fix import system issues: validation, module registration, alias handling, and backward compatibility
-- 998c0b5 Add documentation clarifications and implementation summary
-- 3745e9d Fix debug.zig opcode numbering for import opcodes
-- 410a516 Add test files, documentation, and fix import system bugs
-- 35aa944 Implement Python-style import system infrastructure
-- ff3478b Initial plan
-- 3f4d007 conductor(setup): Add conductor setup files
-- f717b12 analysis on optimizations to work on
-- f7efc88 more webassembly support work
-- 52d5361 Merge pull request #74 from Mufi-Lang/copilot/refactor-compiler-structure
-- db10b54 update incorrect addLibrary function
-- 8cba4e5 Fix inconsistent error handling in getAllocator function
-- 79699df Add initialization guards and improve code safety
-- ffd63d4 Add comprehensive refactoring documentation
-- 02e86d5 Add library usage example and update documentation
-- 2c9c459 Create library module and refactor main.zig to use it
-- 62df1ae Initial plan
-- 5e333b8 Merge pull request #72 from Mufi-Lang/copilot/audit-compiler-todos-and-refactor
-- d228f19 fix issues
-- 8efd0e5 Fix remaining field name issues and uncomment JSON escapes
-- 9666933 Fix API usage: use proper constructors and method names
-- 53631cc Merge branch 'copilot/audit-compiler-todos-and-refactor' of github.com:Mufi-Lang/MufiZ into copilot/audit-compiler-todos-and-refactor
-- e2b5427 fix errors
-- e237602 Address code review feedback: fix allocations and improve efficiency
-- 3670ff4 Improve code quality: better documentation and cleaner code patterns
-- e6c06d5 Implement all TODO items: serde, JSON, YAML, TOML improvements
-- 8ab7460 Initial plan
-- 5cd0e25 Merge pull request #70 from Mufi-Lang/copilot/refactor-object-file-organization
-- afa9d7e Address code review feedback: move Vec16 to top level and remove redundant wrapper
-- c27fd4b Update documentation for new object organization and SIMD integration
-- aef036f Organize function-related objects into separate files
-- b4baba8 Integrate SIMD string operations into String object
-- 43da6df Initial plan
-- 4b060a5 Merge pull request #68 from Mufi-Lang/copilot/refactor-src-dry-naming
-- fc6bee7 added serde implementation, an interface to handle json, toml and yaml serialize/deserialize
-- ac72c28 Complete DRY refactoring: remove duplicate imports and add summary
-- 78267e1 Changes before error encountered
-- e48875e Standardize object.zig import naming: use object_h consistently
-- 583aea2 Initial plan
-- bb67f9e Merge pull request #66 from Mufi-Lang/copilot/optimize-value-types-system
-- d88dfb2 Merge branch 'next' of github.com:Mufi-Lang/MufiZ into next
-- 9802727 improved json implementation and added tail-call optimization for better recursion
-- eb29a59 Add comprehensive optimization documentation
-- d8fd53f Replace unreachable with fallback logic for safety
-- 585db3a Add test files for value operations and type checking
-- 4a1e253 Fix circular dependency by inlining helper functions
-- 9492fb9 Add inline optimizations and value_ops helper module
-- c74db7e Initial plan
-- 23c0e74 Merge pull request #64 from Mufi-Lang/copilot/code-cleanup-remove-redundant-imports
-- 369861f fixed improper memcpy import
-- e7e0f18 improved on json implementation and double free issues
-- 5b1c221 Address code review feedback: improve naming consistency and remove unnecessary exports
-- 3cf26a3 Add comprehensive module documentation to core files
-- 1530ec7 Remove unused files, redundant imports, and improve documentation
-- 5df4057 Initial plan
-- 345a410 added support for ternary operator
-- 5209d3f added initial support for json
-- 2d2da66 remove curl from the language
-- 22c27bb added optimized scanner using simd
-- 78322a1 refactored stdlib
-- bbcd69f initial commit for dusk release
-- 15f4fd7 Merge branch 'main' into next
-- e4c0115 update release note
-- cb88254 add foreach and fix indexing support in matrix
-- a6ee9e6 remove debug files
-- 63ec6a5 remove import statement, will rework on it on v0.11.0
-- b45226b update safety to true
-- 154f81c improved compiler allocation and token column reporting
-- 9703a80 refactored objects to use new memory allocator
-- 15ba931 refactored string hashing algorithm
-- e31b54e refactor next release to replace older next-release
-- 68f3918 refactored vm allocations to use either gpa or arena
-- ede6432 remove test allocator file
-- bcebd9b refactored memory model to use zig Allocator type
-- 223a262 refactor hashtable implementation to use std
-- 7ea65dc fix depreceated upload
-- 86d466e removed failing workflows and integrated test_suite.py into next-release
-- 81c1e34 added additional workflows
-- 02b8b88 added matrix support
-- c8dad06 code cleanup
-- 5067db0 implemented vm jump table optimization
-- b4cf916 remove useless
-- 1872519 remove useless
-- 3e60aa3 refactored repl
-- ac19d4e update workflow
-- 0cfaae7 fix: io reader
-- 444219b remove useless
-- fa4e6b9 simd overhaul
-- 03fd13c merge cstd into stdlib
-- 5e7d238 proper zeroing preventing memory corruption in debug mode
-- 3f56607 Merge pull request #60 from Mufi-Lang/copilot/optimize-memory-layout
-- a2f7c94 fix errors from build_multi
-- e4176b7 Fix documentation reference placeholder
-- fd23c18 Add documentation for memory layout optimization
-- 8ac3795 Optimize Obj structure memory layout - 50% size reduction
-- 60fdd7b Initial plan
-- 4e5f6e9 Merge pull request #58 from Mufi-Lang/copilot/add-import-statement-expression
-- b92d601 stabilized import feature
-- 7298127 Fix critical const assignment bug in compiler
-- 9416976 Apply fixes from next branch merge
-- 40edd80 Merge branch 'next' into copilot/add-import-statement-expression
-- 354e2e2 Fix import functionality - all import tests now passing
-- 1bcde3a moved other tests to test_suite - have 2 tests expected to fail const assignment
-- c6f297b Add comprehensive feature summary document
-- 936cec0 Use Value helper methods for cleaner code
-- 3a6919e Add technical implementation documentation
-- 19dabf8 Add comprehensive edge case tests and test documentation
-- b6c53e6 fix formatting - all tests passing
-- 1e43669 Add advanced test cases for import feature
-- 80afa5b Add documentation and fix module implementation
-- fcfae92 Add import statement implementation
-- a6e5aae Initial plan
-- 8d1c950 fixed const assignment for global vars
-- 26dea4a migrate to zig 0.15
-- 249a881 update clap to 0.11 and build.zig to v0.15.1 spec
-- bfa1b99 remove useless
-- 3ee9047 refactored linked list
-- f02ee84 added pair type and break/continue support
-- bdd0c90 feature: range implementation
-- 5a94df9 feature: added slice syntax support
-- ef31312 fixed switch implementation, and string format
-- 73b678b introduced support for switch, and fixed hashtable syntax with #{}
-- 0e38d9f feature: better hashmap syntax
-- 5f5da79 feature: formatted strings via format() or f()
-- 53ec45e refactor
-- 682e178 remove sparc64-linux support
-- 511e492 added const support
-- 1f7bc23 add end keyword support
-- 5d15d75 remove unnecessary files
-- 1af86a3 add multiline support
-- af55a7e remove input will not be displayed message
-- c5160aa improved repl system
-- ab6669a change fvec to dynamic
-- 4d6062c revamped builtin system, added new cli option --docs
-- 18b6966 refactored error messaging with more helpful system
-- b5205e3 remove wrong arch
-- 4e07e20 Merge branch 'next' of github.com:Mufi-Lang/MufiZ into next
-- e3a57ad removed core as file no longer useful
-- ce4c286 Update release.yml
-- de0732a update zig toolchain to v0.14.0
-- 31fb165 update zig toolchain to v0.14.0
-- fa49cd1 remove tree-sitter from main repo, will make seperate one
-- 9cca1e8 add complex number support and tree-sitter
-- f5b1cdf improved hashtable
-- e6fb2f8 added foreach loop support
+- 5faa51a feat(array): introduce shared N-dimensional arrays
+- 5c15ca1 improved lsp symbols and linked lists over foreach loops
+- 9c77edd update url for fpm
+- bf808c8 first commit of hawk release
+- b1b5b1f Merge branch 'next' of github.com:Mufi-Lang/MufiZ into next
+- 01bcf5a fix on build error
+- 241a5b2 Merge branch 'main' into next
+- 95b6a00 update cli, added lsp, final changes for rose release
+- 4b34c79 update build.zig.zon to have correct version num
+- 8163dc5 feat(stdlib): expand built-in modules and retire legacy CLI modes
+- 368725e include pm into cli and help
+- 4be420c added explicit return contract types in stdlib
+- 5f3b6e9 refactor: collections objects use bounded methods instead of stdlib
+- 247f7fe refactor: collections objects use bounded methods instead of stdlib
+- 42469a6 refactor: improved error system and suggestions
+- e17d249 change to 0.12.0 rose
 ## Full History
 
+- **5faa51a** *feat(array): introduce shared N-dimensional arrays* (Sun Dec 20 12:59:30 2026 -0500)
+- **5c15ca1** *improved lsp symbols and linked lists over foreach loops* (Sun Dec 20 12:11:40 2026 -0500)
+- **9c77edd** *update url for fpm* (Sun Dec 20 11:28:48 2026 -0500)
+- **bf808c8** *first commit of hawk release* (Sun Dec 20 11:11:40 2026 -0500)
+- **b1b5b1f** *Merge branch 'next' of github.com:Mufi-Lang/MufiZ into next* (Sat Dec 19 19:30:50 2026 -0500)
+- **01bcf5a** *fix on build error* (Sat Dec 19 19:30:43 2026 -0500)
+- **241a5b2** *Merge branch 'main' into next* (Sat Dec 19 19:21:33 2026 -0500)
+- **95b6a00** *update cli, added lsp, final changes for rose release* (Sat Dec 19 19:20:12 2026 -0500)
+- **4b34c79** *update build.zig.zon to have correct version num* (Fri Dec 18 15:07:43 2026 -0500)
+- **8163dc5** *feat(stdlib): expand built-in modules and retire legacy CLI modes* (Fri Dec 18 15:01:39 2026 -0500)
+- **368725e** *include pm into cli and help* (Thu Dec 17 21:00:15 2026 -0500)
+- **4be420c** *added explicit return contract types in stdlib* (Wed Dec 16 21:28:18 2026 -0500)
+- **5f3b6e9** *refactor: collections objects use bounded methods instead of stdlib* (Wed Dec 16 21:23:29 2026 -0500)
+- **247f7fe** *refactor: collections objects use bounded methods instead of stdlib* (Wed Dec 16 21:15:51 2026 -0500)
+- **42469a6** *refactor: improved error system and suggestions* (Wed Dec 16 14:04:43 2026 -0500)
+- **e17d249** *change to 0.12.0 rose* (Tue Dec 15 14:23:33 2026 -0500)
+- **f31db53** *Update release codename and version in workflow* (Sat Dec 12 23:00:06 2026 -0500)
+- **282fb1c** *Merge pull request #81 from Mufi-Lang/next* (Sat Dec 12 22:40:36 2026 -0500)
+- **ce019cc** *Merge branch 'main' into next* (Sat Dec 12 22:39:53 2026 -0500)
+- **02559e0** *update for dusk release* (Sat Dec 12 22:26:31 2026 -0500)
 - **56508e0** *add: benchmarking suite, kept constant folding optimization and removed multiple unused optimizations that didnt bring much benefit* (Sat Dec 12 22:09:35 2026 -0500)
 - **5b70d5e** *feat(build): unify release builds and add WASI test support* (Sat Dec 12 20:37:46 2026 -0500)
 - **13d11f0** *Merge branch 'next' of github.com:Mufi-Lang/MufiZ into next* (Sat Dec 12 19:54:18 2026 -0500)
@@ -436,6 +218,8 @@
 - **22c27bb** *added optimized scanner using simd* (Sat Jan 3 10:38:14 2026 -0500)
 - **78322a1** *refactored stdlib* (Sat Jan 3 09:22:31 2026 -0500)
 - **bbcd69f** *initial commit for dusk release* (Thu Jan 1 14:43:16 2026 -0500)
+- **877126d** *Update Zig version from v0.14.0 to v0.15.2* (Thu Jan 1 13:06:46 2026 -0500)
+- **41b517f** *Merge pull request #62 from Mufi-Lang/next* (Wed Dec 31 20:23:40 2025 -0500)
 - **15f4fd7** *Merge branch 'main' into next* (Wed Dec 31 20:23:13 2025 -0500)
 - **e4c0115** *update release note* (Wed Dec 31 20:21:03 2025 -0500)
 - **cb88254** *add foreach and fix indexing support in matrix* (Wed Dec 31 20:10:32 2025 -0500)

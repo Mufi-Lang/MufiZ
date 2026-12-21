@@ -1,0 +1,24 @@
+import array as nd;
+import math as numbers;
+
+var a = nd.from_vector({0, 1, 4, 9});
+assert(nd.all(nd.gradient(a) == nd.from_vector({1, 2, 4, 5})), true);
+assert(nd.all(nd.gradient(a, 0.5) == nd.from_vector({2, 4, 8, 10})), true);
+var grid = nd.from_vector({0, 1, 3, 6});
+var quadratic = nd.pow(grid, 2);
+var irregular = nd.gradient(quadratic, grid);
+assert(irregular[0], 1);
+assert(numbers.abs(irregular[1] - 2) < 0.000000001, true);
+assert(numbers.abs(irregular[2] - 6) < 0.000000001, true);
+assert(irregular[3], 9);
+assert(nd.max(nd.abs(nd.gradient(nd.flip(quadratic), nd.flip(grid)) - nd.flip(irregular))) < 0.000000001, true);
+
+var matrix = nd.reshape(nd.arange(1, 7), {2, 3});
+assert(nd.all(nd.gradient(matrix) == 1), true);
+assert(nd.all(nd.gradient(matrix, 1, 0) == 3), true);
+assert(nd.shape(nd.gradient(nd.zeros({0, 3}))), {0, 3});
+
+var big = numbers.exp(709) * 2;
+var wide = nd.from_vector({-big, big});
+assert(nd.all(nd.gradient(wide, wide) == 1), true);
+assert(nd.all(nd.gradient(wide, big) == 2), true);

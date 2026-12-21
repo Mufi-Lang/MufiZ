@@ -1,3 +1,4 @@
+const array_sequence = @import("array_sequence.zig");
 const execution = @import("../execution.zig");
 const serde = @import("../serde.zig");
 const serde_stdlib = @import("serde.zig");
@@ -351,6 +352,11 @@ const JsonStringifier = struct {
                 } else if (value.is_obj_type(.OBJ_FVECTOR)) {
                     const vector = @as(*FloatVector, @ptrCast(@alignCast(value.as.obj)));
                     try self.stringifyArray(vector);
+                } else if (value.is_obj_type(.OBJ_TENSOR)) {
+                    try array_sequence.append(&self.buffer, self.allocator, value.as_tensor(), .{
+                        .depth = self.depth - 1,
+                        .nonfinite = if (execution.active != null) .reject else .json_null,
+                    });
                 } else {
                     if (execution.active != null) return error.UnsupportedType;
                     // Historically unsupported objects became null.
