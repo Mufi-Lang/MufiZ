@@ -1,0 +1,18 @@
+import array as nd;
+
+var a = nd.reshape(nd.from_vector({1, 0, 1, 1, 1, 2, 1, 3}), {4, 2});
+var factors = nd.qr(a);
+var rhs = nd.from_vector({1, 3, 2, 5});
+var fit = nd.qr_solve(factors, rhs);
+assert(nd.shape(fit), {2});
+assert(nd.max(nd.abs(fit - nd.least_squares(a, rhs))) < 0.000000001, true);
+var residual = nd.matmul(a, fit) - rhs;
+assert(nd.max(nd.abs(nd.matmul(nd.transpose(a), residual))) < 0.000000001, true);
+
+var targets = nd.reshape(nd.arange(1, 7), {2, 3});
+var equations = nd.matmul(a, targets);
+var solved = nd.qr_solve(factors, equations);
+assert(nd.shape(solved), {2, 3});
+assert(nd.max(nd.abs(solved - targets)) < 0.000000001, true);
+assert(nd.all(equations == nd.matmul(a, targets)), true);
+assert(nd.shape(nd.qr_solve(nd.qr(nd.zeros({4, 0})), rhs)), {0});

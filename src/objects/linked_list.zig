@@ -2,7 +2,7 @@ const output = @import("../output.zig");
 const std = @import("std");
 
 const mem_utils = @import("../mem_utils.zig");
-const allocateObject = @import("../object.zig").allocateObject;
+const allocateObjectChecked = @import("../object.zig").allocateObjectChecked;
 const Value = @import("../value.zig").Value;
 const printValue = @import("../value.zig").printValue;
 const valuesEqual = @import("../value.zig").valuesEqual;
@@ -30,7 +30,11 @@ pub const LinkedList = struct {
 
     /// Creates a new empty linked list
     pub fn init() Self {
-        const list: Self = @ptrCast(@alignCast(allocateObject(@sizeOf(LinkedList), .OBJ_LINKED_LIST)));
+        return initChecked() catch @panic("Failed to allocate LinkedList");
+    }
+
+    pub fn initChecked() error{OutOfMemory}!Self {
+        const list: Self = @ptrCast(@alignCast(try allocateObjectChecked(@sizeOf(LinkedList), .OBJ_LINKED_LIST)));
         list.head = null;
         list.tail = null;
         list.count = 0;
@@ -96,10 +100,12 @@ pub const LinkedList = struct {
 
     /// Adds a value to the back of the list
     pub fn push(self: Self, value: Value) void {
+        self.pushChecked(value) catch @panic("Failed to allocate memory for LinkedList node");
+    }
+
+    pub fn pushChecked(self: Self, value: Value) error{OutOfMemory}!void {
         const allocator = mem_utils.getAllocator();
-        const node_slice = mem_utils.alloc(allocator, u8, @sizeOf(Node)) catch {
-            @panic("Failed to allocate memory for LinkedList node");
-        };
+        const node_slice = try mem_utils.alloc(allocator, u8, @sizeOf(Node));
         const node: *Node = @as(*Node, @ptrCast(@alignCast(node_slice.ptr)));
         node.data = value;
         node.prev = self.tail;

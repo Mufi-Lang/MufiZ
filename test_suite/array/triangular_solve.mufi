@@ -1,0 +1,15 @@
+import array as nd;
+
+var upper = nd.reshape(nd.from_vector({2, 3, 100, 4}), {2, 2});
+var rhs = nd.from_vector({8, 8});
+assert(nd.all(nd.solve_triangular(upper, rhs) == nd.from_vector({1, 2})), true);
+assert(upper[1, 0], 100);
+assert(rhs[0], 8);
+
+var lower = nd.reshape(nd.from_vector({2, 100, 3, 4}), {2, 2});
+var targets = nd.reshape(nd.from_vector({1, 2, 3, 4}), {2, 2});
+var equations = nd.matmul(nd.tril(lower), targets);
+assert(nd.all(nd.solve_triangular(lower, equations, true) == targets), true);
+var implicit = nd.reshape(nd.from_vector({0, 100, 2, 0}), {2, 2});
+assert(nd.all(nd.solve_triangular(implicit, nd.from_vector({3, 10}), true, true) == nd.from_vector({3, 4})), true);
+assert(nd.shape(nd.solve_triangular(nd.eye(0), nd.zeros({0}))), {0});

@@ -51,6 +51,11 @@ grid starting at zero with step 1, or `nd.arange(start, stop, step)` for
 a fixed positive or negative step. The stop is exclusive. A step that
 points away from the stop produces an empty array.
 
+`nd.meshgrid(x, y)` returns a pair of numeric coordinate arrays with
+shape `{length(y), length(x)}` using Cartesian indexing. Pass `"ij"` to
+use shape `{length(x), length(y)}`, where the first axis follows `x`.
+The pair contains the X grid first in either mode.
+
 `nd.from_vector(values)` and
 `nd.from_matrix(matrix)` copy existing data into rank-1 and rank-2 arrays,
 respectively. Matrix conversion preserves logical rows and columns.
@@ -60,11 +65,35 @@ The existing vector, matrix, and tensor APIs remain available during migration.
 
 `nd.expand_dims(a, axis)` inserts a length-one axis. `nd.stack(a, b, axis)`
 joins two arrays with the same shape and dtype along a new length-two
-axis. Stack defaults to axis 0. Both functions return copies and resolve
-negative axes against the result rank, so `-1` adds the new axis at the end.
+axis. Use `nd.stack_all(parts, axis?)` to stack a nonempty linked list
+of equal-shaped arrays. Both stack operations return copies and default
+to axis 0. Negative axes count from the result rank, so `-1` adds the
+new axis at the end.
 `nd.squeeze(a)` removes all length-one axes. Pass an axis to remove just
 that axis, which must have length one. If every axis is removed, the result
 is a scalar. `nd.swapaxes(a, 0, -1)` exchanges the first and last axes.
+
+`nd.moveaxis(a, from, to)` repositions one axis and keeps the others in
+order. `nd.roll(a, shift, axis?)` shifts slices cyclically along the
+selected axis, defaulting to the last. Positive shifts move slices toward
+higher indices. Both functions return copies.
+
+`nd.tile(a, repetitions)` repeats the array pattern along each axis.
+Repetition counts align from the last axis. Extra leading counts add
+axes, and a zero count makes that output axis empty.
+
+`nd.split(a, sections, axis?)` returns a list of equal-sized array copies.
+The axis defaults to the first axis and its length must be divisible by
+the number of sections. `nd.array_split` distributes any remainder by
+giving the first sections one extra slice each. Use
+`nd.concatenate_all(parts, axis?)` to join a nonempty list of arrays
+along one axis. The arrays must have the same dtype and match outside
+that axis. The default is axis 0.
+
+`nd.pad(a, before, after, axis?, value?)` adds constant slices before and
+after an axis. It defaults to the last axis and fills added entries with
+zero or false. Supply an axis and a value of the input dtype to choose a
+different fill.
 
 `nd.broadcast_to(a, shape)` copies values into a compatible target shape
 using trailing-axis broadcasting. `nd.repeat(a, count)` repeats each
@@ -276,6 +305,22 @@ rank-1 arrays in row-major order. Pass an axis to compute independently
 along each slice and preserve the input shape. Negative axes count from
 the end.
 
+`nd.convolve(a, b, mode?)` computes discrete linear convolution of
+two nonempty numeric vectors. The default `"full"` includes every overlap.
+`"same"` returns the centered portion with the length of the larger input,
+starting at index `floor((shorter_length - 1) / 2)` in the full result.
+`"valid"` includes only positions where the shorter input fits entirely.
+
+`nd.correlate(a, b, mode?)` computes lagged cross-correlation. In
+`"full"` mode, lags run from `-(length(b) - 1)` through `length(a) - 1`.
+`"same"` takes a centered slice with the length of the **first** input.
+`"valid"` includes only complete overlaps.
+
+`nd.sliding_window(a, window, axis?)` copies each complete overlapping
+window onto a new trailing axis. The selected axis, which defaults to
+the last, shrinks to `axis_length - window + 1`. For example,
+`nd.sliding_window(nd.arange(5), 3)` has shape `{3, 3}`.
+
 `nd.moving_average(a, window)` computes one average per complete sliding
 window along the last axis. Pass an axis as the third argument to choose
 another. The window must be positive and fit the selected axis. The
@@ -341,12 +386,57 @@ the left acts as a row and one on the right acts as a column. Matrix–vector
 products return vectors, and two vectors return a scalar dot product.
 A zero inner dimension produces zeros.
 
+`nd.tensordot(a, b, axes?)` contracts the last axes of `a` against
+the first axes of `b`, with two axes by default. Contracted axes must
+match in length and order. The result lists the remaining axes of `a`
+followed by those of `b`. Contracting every axis returns a scalar.
+An axis count of zero forms the outer product without flattening either input.
+Use `nd.tensordot(a, b, {2, 0}, {1, 0})` to pair axes explicitly. Negative
+axes count from the end, and uncontracted axes keep their original order.
+
+`nd.inner(a, b)` computes a dot product for every pairing of slices along
+the last axes, which must have equal lengths. The result keeps the leading
+axes of `a` followed by those of `b`. Two vectors return a scalar.
+`nd.vdot(a, b)` flattens both numeric inputs in row-major order and
+returns a scalar dot product. The shapes can differ if their element counts match.
+
+`nd.kron(a, b)` computes a Kronecker product. It aligns axes from the
+end, treating missing leading axes as length one, and multiplies the two
+lengths on each axis to get the result shape.
+
+`nd.outer(a, b)` returns a matrix of pairwise products from two numeric
+vectors. `nd.diagonal(a, offset?)` copies a diagonal from the last two
+axes and preserves any leading batch axes. Positive offsets select above
+the main diagonal, negative offsets select below it, and offsets beyond
+the matrix return a diagonal of length zero. `nd.diag(v, offset?)`
+builds a square matrix with the vector on the selected diagonal and zeros
+(or false for Boolean vectors) elsewhere. `nd.tril(a, offset?)` and
+`nd.triu(a, offset?)` keep entries on or below or above the selected
+diagonal, respectively. They operate over the last two axes and fill
+discarded entries with zero or false.
+
 Use `nd.solve(a, b)` to solve `a * x = b` with partial pivoting. The
 coefficient array must be square. A right-hand side shaped `{n}` produces
 a vector, and `{n, k}` solves for `k` columns and preserves that shape.
 Both inputs are preserved. Non-finite inputs, zero pivots, and non-finite
 results produce typed diagnostics. The solver does not estimate conditioning,
 so check the residual with `nd.subtract(nd.matmul(a, x), b)`.
+
+Use `nd.solve_triangular(a, b, lower?, unit_diagonal?)` when the
+coefficient matrix is triangular. It reads the upper triangle by default.
+Pass `true` for `lower` to use the lower triangle, and `true` for
+`unit_diagonal` to treat diagonal entries as ones. It supports both
+vector and matrix right-hand sides.
+
+Use `nd.cho_solve(l, b)` to solve a system with coefficient matrix
+`l * transpose(l)` from the lower factor returned by `nd.cholesky`.
+The same factor can be reused for vector or matrix right-hand sides.
+`nd.lu_solve(factors, b)` reuses the table returned by `nd.lu(a)`.
+It applies the stored permutation to the right-hand side, then solves
+with the lower and upper factors. `nd.qr_solve(factors, b)` reuses
+the reduced `(Q, R)` pair returned by `nd.qr(a)`. It computes
+`transpose(Q) * b`, then solves with `R`. For tall matrices, the
+result is a least-squares solution.
 
 For square or tall arrays with full column rank, `nd.qr(a)` returns the
 reduced QR factors as a pair. Read `factors[0]` for the orthonormal columns
@@ -407,6 +497,15 @@ with `nd.multiply(v, values)`. Symmetry is checked to a relative tolerance
 of `1e-12` per mirrored entry. The solver averages mirrored entries within
 that tolerance and reports a typed numerical error on non-convergence.
 
+`nd.matrix_power(a, exponent)` raises a square matrix to an integer
+power using matrix multiplication. A zero exponent returns the identity.
+Negative exponents require an invertible matrix.
+
+`nd.slogdet(a)` returns a pair containing the determinant sign and
+the natural log of its absolute value. For a singular matrix, the pair
+is `(0, -infinity)`. This works even when the determinant itself would
+overflow or underflow.
+
 Use `nd.eye(n)` to create an identity array and `nd.det(a)` to compute a
 square array's determinant. A singular array has determinant zero, and the
 determinant of a `{0, 0}` array is one. The determinant accumulates diagonal
@@ -423,8 +522,9 @@ solving `a * x = b`, use `nd.solve(a, b)` directly.
   as `pinv`. `nd.cond(a)` returns the 2-norm condition number. It returns
   infinity for a numerically rank-deficient matrix and reports an error on
   an empty matrix.
-- `nd.norm_fro(a)` computes the Frobenius norm, and `nd.trace(a)` sums the main
-  diagonal of a rank-2 array, including rectangular arrays.
+- `nd.norm_fro(a)` computes the Frobenius norm. `nd.trace(a, offset?)`
+  sums a diagonal over the last two axes. It returns a scalar for a matrix
+  and one sum per batch for higher-rank inputs.
 - `nd.rref(a)` returns a map with `"matrix"` containing the reduced row-echelon
   form and `"pivots"` containing the zero-based pivot columns. Row reduction
   uses partial pivoting and a dimension-scaled floating-point tolerance.

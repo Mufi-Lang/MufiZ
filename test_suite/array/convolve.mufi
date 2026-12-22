@@ -1,0 +1,32 @@
+import array as nd;
+
+var a = nd.from_vector({1, 2, 3});
+var b = nd.from_vector({4, 5});
+var full = nd.from_vector({4, 13, 22, 15});
+assert(nd.all(nd.convolve(a, b) == full), true);
+assert(nd.all(nd.convolve(b, a) == full), true);
+assert(nd.all(nd.convolve(a, b, "same") == nd.from_vector({4, 13, 22})), true);
+assert(nd.all(nd.convolve(a, b, "valid") == nd.from_vector({13, 22})), true);
+assert(nd.all(nd.convolve(a, nd.from_vector({2}), "valid") == a * 2), true);
+assert(nd.all(nd.convolve(a, nd.ones({3}), "same") == nd.from_vector({3, 6, 5})), true);
+assert(nd.convolve(a, a, "valid")[0], 10);
+
+var impulse = nd.from_vector({1, 0});
+assert(nd.all(nd.convolve(a, impulse) == nd.from_vector({1, 2, 3, 0})), true);
+var smoothed = nd.convolve(a, nd.full({2}, 0.5), "valid");
+assert(nd.all(smoothed == nd.moving_average(a, 2)), true);
+
+fun check_correlation() {
+    var a = nd.from_vector({1, 2, 3});
+    var b = nd.from_vector({4, 5});
+    var full = nd.correlate(a, b);
+    assert(nd.all(full == nd.from_vector({5, 14, 23, 12})), true);
+    assert(nd.all(nd.correlate(b, a) == nd.flip(full)), true);
+    assert(nd.all(nd.correlate(a, b, "same") == nd.from_vector({5, 14, 23})), true);
+    assert(nd.all(nd.correlate(b, a, "same") == nd.from_vector({23, 14})), true);
+    assert(nd.all(nd.correlate(a, b, "valid") == nd.from_vector({14, 23})), true);
+    assert(nd.all(nd.correlate(b, a, "valid") == nd.from_vector({23, 14})), true);
+    assert(nd.correlate(a, a)[2], nd.dot(a, a));
+}
+
+check_correlation();

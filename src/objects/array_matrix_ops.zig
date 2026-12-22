@@ -70,17 +70,3 @@ pub fn frobenius(source: *Tensor) !f64 {
     if (!std.math.isFinite(result)) return error.NumericalFailure;
     return result;
 }
-
-pub fn trace(source: *Tensor) !f64 {
-    if (source.rank != 2) return error.DimensionMismatch;
-    const rows = source.shape[0];
-    const cols = source.shape[1];
-    var result: f64 = 0;
-    for (0..@min(rows, cols)) |i| {
-        const value = source.data[i * cols + i];
-        if (!std.math.isFinite(value)) return error.InvalidArgument;
-        result += value;
-    }
-    if (!std.math.isFinite(result)) return error.NumericalFailure;
-    return result;
-}

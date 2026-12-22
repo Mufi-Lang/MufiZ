@@ -689,6 +689,97 @@ pub const Tensor = struct {
         return result;
     }
 
+    const DiagonalLayout = struct {
+        length: usize,
+        start: usize = 0,
+        stride: usize = 0,
+        matrix_size: usize = 0,
+    };
+
+    fn diagonalLayout(self: Self, offset: i32) DiagonalLayout {
+        const rows = self.shape[self.rank - 2];
+        const columns = self.shape[self.rank - 1];
+        const row: usize = if (offset < 0) @intCast(@abs(offset)) else 0;
+        const column: usize = if (offset > 0) @intCast(offset) else 0;
+        const length = @min(rows -| row, columns -| column);
+        if (length == 0 or self.size() == 0) return .{ .length = length };
+        return .{ .length = length, .start = row * columns + column, .stride = columns + 1, .matrix_size = rows * columns };
+    }
+
+    pub fn diagonalChecked(self: Self, offset: i32) !Self {
+        if (self.rank < 2) return error.DimensionMismatch;
+        const layout = self.diagonalLayout(offset);
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.dupe(usize, self.shape[0 .. self.rank - 1]);
+        defer allocator.free(shape);
+        shape[shape.len - 1] = layout.length;
+        const result = try initTyped(shape, self.dtype);
+        if (result.size() == 0) return result;
+
+        for (0..result.size() / layout.length) |batch| {
+            const start = batch * layout.matrix_size + layout.start;
+            for (0..layout.length) |index| {
+                self.copyElements(result, batch * layout.length + index, start + index * layout.stride, 1);
+            }
+        }
+        return result;
+    }
+
+    pub fn diagChecked(self: Self, offset: i32) !Self {
+        if (self.rank != 1) return error.DimensionMismatch;
+        const extent = std.math.add(usize, self.size(), @abs(offset)) catch return error.NumberOutOfRange;
+        const result = try initTyped(&.{ extent, extent }, self.dtype);
+        const layout = result.diagonalLayout(offset);
+        for (0..layout.length) |index| {
+            self.copyElements(result, layout.start + index * layout.stride, index, 1);
+        }
+        return result;
+    }
+
+    pub fn triangularChecked(self: Self, offset: i32, comptime upper: bool) !Self {
+        if (self.rank < 2) return error.DimensionMismatch;
+        const result = try initTyped(self.shape, self.dtype);
+        if (result.size() == 0) return result;
+
+        const rows = self.shape[self.rank - 2];
+        const columns = self.shape[self.rank - 1];
+        for (0..self.size() / columns) |row_index| {
+            const row = row_index % rows;
+            const boundary = @as(i128, row) + offset + @as(i128, @intFromBool(!upper));
+            const split: usize = @intCast(std.math.clamp(boundary, 0, @as(i128, columns)));
+            const start = row_index * columns + if (upper) split else 0;
+            const count = if (upper) columns - split else split;
+            if (count != 0) self.copyElements(result, start, start, count);
+        }
+        return result;
+    }
+
+    fn traceMatrix(self: Self, layout: DiagonalLayout, batch: usize) !f64 {
+        var total: f64 = 0;
+        const start = batch * layout.matrix_size + layout.start;
+        for (0..layout.length) |index| {
+            const value = self.data[start + index * layout.stride];
+            if (!std.math.isFinite(value)) return error.InvalidArgument;
+            total += value;
+        }
+        if (!std.math.isFinite(total)) return error.NumericalFailure;
+        return total;
+    }
+
+    pub fn traceChecked(self: Self, offset: i32) !f64 {
+        if (self.rank != 2) return error.DimensionMismatch;
+        return self.traceMatrix(self.diagonalLayout(offset), 0);
+    }
+
+    pub fn batchTraceChecked(self: Self, offset: i32) !Self {
+        if (self.rank < 3) return error.DimensionMismatch;
+        const result = try initChecked(self.shape[0 .. self.rank - 2]);
+        const layout = self.diagonalLayout(offset);
+        if (layout.length == 0) return result;
+        for (result.data, 0..) |*element, batch| element.* = try self.traceMatrix(layout, batch);
+        return result;
+    }
+
     fn matrixBatchOffset(source: Self, result: Self, index: usize, batch_rank: usize) usize {
         const source_batch_rank = source.rank -| 2;
         const leading = batch_rank - source_batch_rank;
@@ -742,6 +833,101 @@ pub const Tensor = struct {
         return result;
     }
 
+    pub fn kronChecked(self: Self, other: Self) !Self {
+        if (self.dtype != .float or other.dtype != .float) return error.TypeMismatch;
+
+        const rank = @max(self.rank, other.rank);
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.alloc(usize, rank);
+        defer allocator.free(shape);
+        const left_start = rank - self.rank;
+        const right_start = rank - other.rank;
+        for (shape, 0..) |*extent, axis| {
+            const left = if (axis < left_start) 1 else self.shape[axis - left_start];
+            const right = if (axis < right_start) 1 else other.shape[axis - right_start];
+            extent.* = std.math.mul(usize, left, right) catch return error.NumberOutOfRange;
+        }
+
+        const result = try initChecked(shape);
+        for (result.data, 0..) |*element, index| {
+            var left_offset: usize = 0;
+            var right_offset: usize = 0;
+            for (shape, result.stride, 0..) |extent, stride, axis| {
+                const coordinate = (index / stride) % extent;
+                const right = if (axis < right_start) 1 else other.shape[axis - right_start];
+                if (axis >= left_start) left_offset += (coordinate / right) * self.stride[axis - left_start];
+                if (axis >= right_start) right_offset += (coordinate % right) * other.stride[axis - right_start];
+            }
+            element.* = self.data[left_offset] * other.data[right_offset];
+        }
+        return result;
+    }
+
+    pub const Contraction = union(enum) { array: Self, scalar: f64 };
+
+    pub fn tensordotChecked(self: Self, other: Self, axes: usize) !Contraction {
+        if (self.dtype != .float or other.dtype != .float) return error.TypeMismatch;
+        if (axes > self.rank or axes > other.rank) return error.IndexOutOfBounds;
+        const left_rank = self.rank - axes;
+        const contracted = self.shape[left_rank..];
+        if (!std.mem.eql(usize, contracted, other.shape[0..axes])) return error.DimensionMismatch;
+
+        const left_shape = self.shape[0..left_rank];
+        const right_shape = other.shape[axes..];
+        const rank = left_shape.len + right_shape.len;
+        if (rank == 0) return .{ .scalar = dotSlices(self.data, other.data) };
+
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.alloc(usize, rank);
+        defer allocator.free(shape);
+        @memcpy(shape[0..left_rank], left_shape);
+        @memcpy(shape[left_rank..], right_shape);
+        const result = try initChecked(shape);
+        if (result.data.len == 0 or self.data.len == 0 or other.data.len == 0) return .{ .array = result };
+
+        const inner = if (contracted.len == 0) 1 else try checkedSize(contracted);
+        multiplyMatrices(self.data, other.data, result.data, self.data.len / inner, inner, other.data.len / inner);
+        return .{ .array = result };
+    }
+
+    pub fn flatDotChecked(self: Self, other: Self) !f64 {
+        if (self.dtype != .float or other.dtype != .float) return error.TypeMismatch;
+        if (self.data.len != other.data.len) return error.DimensionMismatch;
+        return dotSlices(self.data, other.data);
+    }
+
+    fn dotSlices(left: []const f64, right: []const f64) f64 {
+        var total: f64 = 0;
+        for (left, right) |a, b| total += a * b;
+        return total;
+    }
+
+    pub fn innerChecked(self: Self, other: Self) !Contraction {
+        if (self.dtype != .float or other.dtype != .float) return error.TypeMismatch;
+        const width = self.shape[self.rank - 1];
+        if (width != other.shape[other.rank - 1]) return error.DimensionMismatch;
+        const left_shape = self.shape[0 .. self.rank - 1];
+        const right_shape = other.shape[0 .. other.rank - 1];
+        const rank = left_shape.len + right_shape.len;
+        if (rank == 0) return .{ .scalar = dotSlices(self.data, other.data) };
+
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.alloc(usize, rank);
+        defer allocator.free(shape);
+        @memcpy(shape[0..left_shape.len], left_shape);
+        @memcpy(shape[left_shape.len..], right_shape);
+        const result = try initChecked(shape);
+        if (result.size() == 0 or width == 0) return .{ .array = result };
+
+        const right_rows = other.data.len / width;
+        for (result.data, 0..) |*element, index| {
+            const a = (index / right_rows) * width;
+            const b = (index % right_rows) * width;
+            element.* = dotSlices(self.data[a..][0..width], other.data[b..][0..width]);
+        }
+        return .{ .array = result };
+    }
+
     fn multiplyMatrices(left: []const f64, right: []const f64, result: []f64, m: usize, n: usize, p: usize) void {
         const block_size = 64;
         if (m < block_size or n < block_size or p < block_size) {
@@ -793,6 +979,28 @@ pub const Tensor = struct {
         return result;
     }
 
+    pub fn solveTriangularChecked(self: Self, rhs: Self, lower: bool, unit_diagonal: bool) !Self {
+        if (self.dtype != .float or rhs.dtype != .float) return error.TypeMismatch;
+        if (self.rank != 2 or self.shape[0] != self.shape[1] or rhs.rank > 2 or rhs.shape[0] != self.shape[0])
+            return error.DimensionMismatch;
+
+        const result = try rhs.reshapeChecked(rhs.shape);
+        const columns = if (rhs.rank == 1) 1 else rhs.shape[1];
+        try @import("linear_solve.zig").solveTriangular(.row_major, self.data, result.data, self.shape[0], columns, lower, unit_diagonal);
+        return result;
+    }
+
+    pub fn choSolveChecked(self: Self, rhs: Self) !Self {
+        if (self.dtype != .float or rhs.dtype != .float) return error.TypeMismatch;
+        if (self.rank != 2 or self.shape[0] != self.shape[1] or rhs.rank > 2 or rhs.shape[0] != self.shape[0])
+            return error.DimensionMismatch;
+
+        const result = try rhs.reshapeChecked(rhs.shape);
+        const columns = if (rhs.rank == 1) 1 else rhs.shape[1];
+        try @import("linear_solve.zig").solveCholesky(self.data, result.data, self.shape[0], columns);
+        return result;
+    }
+
     pub fn luChecked(self: Self) !struct { lower: Self, upper: Self, permutation: Self } {
         if (self.dtype != .float) return error.TypeMismatch;
         if (self.rank != 2 or self.shape[0] != self.shape[1]) return error.DimensionMismatch;
@@ -819,6 +1027,37 @@ pub const Tensor = struct {
         return .{ .lower = lower, .upper = upper, .permutation = permutation };
     }
 
+    pub fn luSolveChecked(lower: Self, upper: Self, permutation: Self, rhs: Self) !Self {
+        const rows = try lower.squareSize();
+        if (try upper.squareSize() != rows or try permutation.squareSize() != rows or rhs.rank > 2 or rhs.shape[0] != rows)
+            return error.DimensionMismatch;
+        if (rhs.dtype != .float) return error.TypeMismatch;
+
+        const allocator = mem_utils.getAllocator();
+        const seen = try allocator.alloc(bool, rows);
+        defer allocator.free(seen);
+        @memset(seen, false);
+
+        const columns = if (rhs.rank == 1) 1 else rhs.shape[1];
+        const result = try initChecked(rhs.shape);
+        for (0..rows) |row| {
+            var original: ?usize = null;
+            for (permutation.data[row * rows ..][0..rows], 0..) |entry, column| {
+                if (entry == 0) continue;
+                if (entry != 1 or original != null or seen[column]) return error.InvalidPermutation;
+                original = column;
+                seen[column] = true;
+            }
+            const source = original orelse return error.InvalidPermutation;
+            @memcpy(result.data[row * columns ..][0..columns], rhs.data[source * columns ..][0..columns]);
+        }
+
+        const solve = @import("linear_solve.zig").solveTriangular;
+        try solve(.row_major, lower.data, result.data, rows, columns, true, true);
+        try solve(.row_major, upper.data, result.data, rows, columns, false, false);
+        return result;
+    }
+
     pub fn identityChecked(n: usize) !Self {
         const identity = try initChecked(&.{ n, n });
         for (0..n) |index| identity.data[index * n + index] = 1;
@@ -841,7 +1080,9 @@ pub const Tensor = struct {
         return result;
     }
 
-    pub fn determinantChecked(self: Self) !f64 {
+    const ScaledDeterminant = struct { mantissa: f64, exponent: i64 };
+
+    fn scaledDeterminant(self: Self) !ScaledDeterminant {
         const n = try self.squareSize();
         const allocator = mem_utils.getAllocator();
         const packed_data = try allocator.dupe(f64, self.data);
@@ -849,7 +1090,7 @@ pub const Tensor = struct {
         const permutation = try allocator.alloc(usize, n);
         defer allocator.free(permutation);
         const swaps = @import("linear_solve.zig").factorLU(.row_major, packed_data, permutation, 0) catch |err| switch (err) {
-            error.SingularMatrix => return 0,
+            error.SingularMatrix => return .{ .mantissa = 0, .exponent = 0 },
             else => return err,
         };
         var mantissa: f64 = if (swaps % 2 == 0) 1 else -1;
@@ -862,9 +1103,26 @@ pub const Tensor = struct {
             mantissa = product.significand;
             exponent += @as(i64, diagonal.exponent) + product.exponent;
         }
-        const result = std.math.ldexp(mantissa, @intCast(std.math.clamp(exponent, -2048, 2048)));
+        return .{ .mantissa = mantissa, .exponent = exponent };
+    }
+
+    pub fn determinantChecked(self: Self) !f64 {
+        const scaled = try self.scaledDeterminant();
+        const result = std.math.ldexp(scaled.mantissa, @intCast(std.math.clamp(scaled.exponent, -2048, 2048)));
         if (!std.math.isFinite(result)) return error.NumericalFailure;
         return result;
+    }
+
+    pub fn signedLogDeterminantChecked(self: Self) !struct { sign: i32, log_abs: f64 } {
+        const scaled = try self.scaledDeterminant();
+        if (scaled.mantissa == 0) return .{ .sign = 0, .log_abs = -std.math.inf(f64) };
+
+        const absolute = @abs(scaled.mantissa);
+        const log_abs = if (scaled.exponent == 0 or scaled.exponent == 1)
+            @log(std.math.ldexp(absolute, @intCast(scaled.exponent)))
+        else
+            @mulAdd(f64, @floatFromInt(scaled.exponent), std.math.ln2, @log(absolute));
+        return .{ .sign = if (scaled.mantissa < 0) -1 else 1, .log_abs = log_abs };
     }
 
     pub fn choleskyChecked(self: Self) !Self {
@@ -990,6 +1248,37 @@ pub const Tensor = struct {
         return result;
     }
 
+    pub fn tileChecked(self: Self, repetitions: []const usize) !Self {
+        const rank = @max(self.rank, repetitions.len);
+        const allocator = mem_utils.getAllocator();
+        const shape = try allocator.alloc(usize, rank);
+        defer allocator.free(shape);
+
+        const source_start = rank - self.rank;
+        const repetitions_start = rank - repetitions.len;
+        for (shape, 0..) |*extent, axis| {
+            const source = if (axis < source_start) 1 else self.shape[axis - source_start];
+            const count = if (axis < repetitions_start) 1 else repetitions[axis - repetitions_start];
+            extent.* = std.math.mul(usize, source, count) catch return error.NumberOutOfRange;
+        }
+        const result = try initTyped(shape, self.dtype);
+        if (result.size() == 0) return result;
+
+        // The last source axis tiles in contiguous blocks.
+        const width = self.shape[self.rank - 1];
+        var destination: usize = 0;
+        while (destination < result.size()) : (destination += width) {
+            var source_offset: usize = 0;
+            for (0..self.rank - 1) |axis| {
+                const output_axis = source_start + axis;
+                const coordinate = (destination / result.stride[output_axis]) % self.shape[axis];
+                source_offset += coordinate * self.stride[axis];
+            }
+            self.copyElements(result, destination, source_offset, width);
+        }
+        return result;
+    }
+
     pub fn repeatChecked(self: Self, count: usize, axis: ?usize) !Self {
         const selected = axis orelse 0;
         if (selected >= self.rank) return error.IndexOutOfBounds;
@@ -1009,6 +1298,48 @@ pub const Tensor = struct {
                 self.copyElements(result, destination, source, width);
                 destination += width;
             }
+        }
+        return result;
+    }
+
+    pub const PaddingValue = union(enum) { number: f64, boolean: bool };
+
+    pub fn padAxisChecked(self: Self, axis: usize, before: usize, after: usize, fill: PaddingValue) !Self {
+        if (axis >= self.rank) return error.IndexOutOfBounds;
+        if ((self.dtype == .boolean) != (fill == .boolean)) return error.TypeMismatch;
+        const extent = self.shape[axis];
+        const left_padded = std.math.add(usize, extent, before) catch return error.NumberOutOfRange;
+        const length = std.math.add(usize, left_padded, after) catch return error.NumberOutOfRange;
+        const result = try self.initAxisSelection(axis, length);
+        switch (fill) {
+            .number => |value| @memset(result.data, value),
+            .boolean => |value| @memset(result.mask_data, value),
+        }
+        if (self.size() == 0) return result;
+
+        const inner = self.stride[axis];
+        const input_block = extent * inner;
+        const output_block = length * inner;
+        for (0..self.size() / input_block) |block| {
+            self.copyElements(result, block * output_block + before * inner, block * input_block, input_block);
+        }
+        return result;
+    }
+
+    pub fn rollAxisChecked(self: Self, axis: usize, shift: i32) !Self {
+        if (axis >= self.rank) return error.IndexOutOfBounds;
+        const result = try initTyped(self.shape, self.dtype);
+        if (result.size() == 0) return result;
+
+        const extent = self.shape[axis];
+        const width = self.stride[axis];
+        const block = extent * width;
+        const tail = @as(usize, @intCast(@mod(@as(i128, shift), @as(i128, extent)))) * width;
+        const head = block - tail;
+        for (0..self.size() / block) |slice_index| {
+            const start = slice_index * block;
+            if (tail != 0) self.copyElements(result, start, start + head, tail);
+            self.copyElements(result, start + tail, start, head);
         }
         return result;
     }
@@ -1636,6 +1967,35 @@ pub const Tensor = struct {
         return result;
     }
 
+    pub fn slidingWindowChecked(self: Self, window: usize, axis: usize) !Self {
+        if (axis >= self.rank) return error.IndexOutOfBounds;
+        const extent = self.shape[axis];
+        if (window == 0 or window > extent) return error.InvalidArgument;
+
+        const shape = try self.shapeWithAxis(self.rank, window);
+        defer mem_utils.getAllocator().free(shape);
+        const positions = extent - window + 1;
+        shape[axis] = positions;
+        const result = try initTyped(shape, self.dtype);
+        if (result.size() == 0) return result;
+
+        const inner = self.stride[axis];
+        for (0..result.size() / window) |index| {
+            const block = index / (positions * inner);
+            const within_block = index % (positions * inner);
+            const source = block * extent * inner + within_block;
+            const destination = index * window;
+            if (inner == 1) {
+                self.copyElements(result, destination, source, window);
+            } else {
+                for (0..window) |step| {
+                    self.copyElements(result, destination + step, source + step * inner, 1);
+                }
+            }
+        }
+        return result;
+    }
+
     const CompensatedSum = struct {
         sum: f64 = 0,
         correction: f64 = 0,
@@ -1823,46 +2183,68 @@ pub const Tensor = struct {
     }
 
     pub fn stackChecked(self: Self, other: Self, axis: usize) !Self {
-        if (self.dtype != other.dtype) return error.TypeMismatch;
-        if (!std.mem.eql(usize, self.shape, other.shape)) return error.DimensionMismatch;
+        return stackAllChecked(&.{ self, other }, axis);
+    }
 
-        const shape = try self.shapeWithAxis(axis, 2);
+    pub fn stackAllChecked(parts: []const Self, axis: usize) !Self {
+        if (parts.len == 0) return error.EmptyCollection;
+        const first = parts[0];
+        for (parts[1..]) |part| {
+            if (part.dtype != first.dtype) return error.TypeMismatch;
+            if (!std.mem.eql(usize, first.shape, part.shape)) return error.DimensionMismatch;
+        }
+
+        const shape = try first.shapeWithAxis(axis, parts.len);
         defer mem_utils.getAllocator().free(shape);
-        const result = try initTyped(shape, self.dtype);
+        const result = try initTyped(shape, first.dtype);
         if (result.size() == 0) return result;
 
         const block_width = result.stride[axis];
-        for (0..self.size() / block_width) |block| {
-            const source = block * block_width;
-            const destination = 2 * source;
-            self.copyElements(result, destination, source, block_width);
-            other.copyElements(result, destination + block_width, source, block_width);
+        var destination: usize = 0;
+        for (0..first.size() / block_width) |block| {
+            const offset = block * block_width;
+            for (parts) |part| {
+                part.copyElements(result, destination, offset, block_width);
+                destination += block_width;
+            }
         }
         return result;
     }
 
     pub fn concatenateChecked(self: Self, other: Self, axis: usize) !Self {
-        if (self.dtype != other.dtype) return error.TypeMismatch;
-        if (self.rank != other.rank or axis >= self.rank) return error.DimensionMismatch;
+        return concatenateAllChecked(&.{ self, other }, axis);
+    }
+
+    pub fn concatenateAllChecked(parts: []const Self, axis: usize) !Self {
+        if (parts.len == 0) return error.EmptyCollection;
+        const first = parts[0];
+        if (axis >= first.rank) return error.DimensionMismatch;
+
         const allocator = mem_utils.getAllocator();
-        const shape = try allocator.dupe(usize, self.shape);
+        const shape = try allocator.dupe(usize, first.shape);
         defer allocator.free(shape);
-        for (shape, other.shape, 0..) |left, right, index| {
-            if (index != axis and left != right) return error.DimensionMismatch;
+        for (parts[1..]) |part| {
+            if (part.dtype != first.dtype) return error.TypeMismatch;
+            if (part.rank != first.rank) return error.DimensionMismatch;
+            for (first.shape, part.shape, 0..) |left, right, index| {
+                if (index != axis and left != right) return error.DimensionMismatch;
+            }
+            shape[axis] = std.math.add(usize, shape[axis], part.shape[axis]) catch return error.NumberOutOfRange;
         }
-        shape[axis] = std.math.add(usize, self.shape[axis], other.shape[axis]) catch return error.NumberOutOfRange;
-        const result = try initTyped(shape, self.dtype);
+
+        const result = try initTyped(shape, first.dtype);
         if (result.size() == 0) return result;
 
-        const left_width = self.shape[axis] * result.stride[axis];
-        const right_width = other.shape[axis] * result.stride[axis];
+        const stride = result.stride[axis];
         var destination: usize = 0;
         var block: usize = 0;
         while (destination < result.size()) : (block += 1) {
-            self.copyElements(result, destination, block * left_width, left_width);
-            destination += left_width;
-            other.copyElements(result, destination, block * right_width, right_width);
-            destination += right_width;
+            for (parts) |part| {
+                const width = part.shape[axis] * stride;
+                if (width == 0) continue;
+                part.copyElements(result, destination, block * width, width);
+                destination += width;
+            }
         }
         return result;
     }

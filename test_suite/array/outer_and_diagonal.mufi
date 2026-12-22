@@ -1,0 +1,45 @@
+import array as nd;
+
+var product = nd.outer(nd.from_vector({2, -1}), nd.from_vector({3, 4, 5}));
+assert(nd.shape(product), {2, 3});
+assert(nd.all(nd.flatten(product) == nd.from_vector({6, 8, 10, -3, -4, -5})), true);
+assert(nd.shape(nd.outer(nd.zeros({0}), nd.ones({3}))), {0, 3});
+
+var matrix = nd.reshape(nd.arange(1, 13), {3, 4});
+var main = nd.diagonal(matrix);
+assert(nd.all(main == nd.from_vector({1, 6, 11})), true);
+assert(nd.all(nd.diagonal(matrix, 1) == nd.from_vector({2, 7, 12})), true);
+assert(nd.all(nd.diagonal(matrix, -1) == nd.from_vector({5, 10})), true);
+assert(nd.shape(nd.diagonal(matrix, 4)), {0});
+assert(nd.shape(nd.diagonal(matrix, -2147483647 - 1)), {0});
+main[0] = 99;
+assert(matrix[0, 0], 1);
+
+var batches = nd.stack(matrix, matrix * 10);
+var diagonals = nd.diagonal(batches, -1);
+assert(nd.shape(diagonals), {2, 2});
+assert(diagonals[1, 0], 50);
+assert(diagonals[1, 1], 100);
+assert(nd.all(nd.diagonal(matrix > 0)), true);
+assert(nd.shape(nd.diagonal(nd.zeros({2, 0, 3}))), {2, 0});
+
+fun check_diag_and_trace() {
+    var values = nd.from_vector({2, 3, 4});
+    var matrix = nd.diag(values, -1);
+    assert(nd.shape(matrix), {4, 4});
+    assert(nd.all(nd.diagonal(matrix, -1) == values), true);
+    assert(nd.trace(matrix, -1), 9);
+    assert(nd.trace(matrix), 0);
+    assert(nd.trace(nd.diag(values, 1), 1), 9);
+    assert(nd.trace(matrix, 8), 0);
+    var batches = nd.stack(matrix, matrix * 2);
+    assert(nd.all(nd.trace(batches, -1) == nd.from_vector({9, 18})), true);
+    assert(nd.shape(nd.trace(nd.zeros({0, 4, 4}))), {0});
+    assert(nd.all(nd.trace(nd.zeros({2, 0, 4})) == 0), true);
+    var flags = nd.diag(nd.full({2}, true), 1);
+    assert(flags[0, 0], false);
+    assert(flags[0, 1], true);
+    assert(nd.shape(nd.diag(nd.zeros({0}))), {0, 0});
+}
+
+check_diag_and_trace();

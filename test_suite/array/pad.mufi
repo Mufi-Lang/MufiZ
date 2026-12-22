@@ -1,0 +1,21 @@
+import array as nd;
+
+var a = nd.reshape(nd.arange(1, 7), {2, 3});
+var columns = nd.pad(a, 1, 2);
+assert(nd.shape(columns), {2, 6});
+assert(nd.all(nd.flatten(columns) == nd.from_vector({0, 1, 2, 3, 0, 0, 0, 4, 5, 6, 0, 0})), true);
+var rows = nd.pad(a, 1, 1, -2, -1);
+assert(nd.shape(rows), {4, 3});
+assert(rows[0, 1], -1);
+assert(rows[2, 2], 6);
+assert(rows[3, 0], -1);
+rows[1, 0] = 8;
+assert(a[0, 0], 1);
+
+var flags = nd.pad(nd.full({2}, false), 1, 2, -1, true);
+assert(flags[0], true);
+assert(flags[1], false);
+assert(flags[4], true);
+assert(nd.pad(nd.full({2}, true), 1, 0)[0], false);
+assert(nd.all(nd.pad(nd.zeros({2, 0}), 1, 1, -1, 7) == 7), true);
+assert(nd.shape(nd.pad(nd.zeros({0, 2}), 1, 1)), {0, 4});

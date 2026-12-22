@@ -1,0 +1,13 @@
+import array as nd;
+
+var a = nd.reshape(nd.from_vector({0, 2, 1, 4, 5, 6, 7, 8, 10}), {3, 3});
+var factors = nd.lu(a);
+var x = nd.from_vector({1, -2, 3});
+assert(nd.max(nd.abs(nd.lu_solve(factors, nd.matmul(a, x)) - x)) < 0.000000001, true);
+var targets = nd.reshape(nd.arange(1, 7), {3, 2});
+var rhs = nd.matmul(a, targets);
+var solved = nd.lu_solve(factors, rhs);
+assert(nd.shape(solved), {3, 2});
+assert(nd.max(nd.abs(solved - targets)) < 0.000000001, true);
+assert(nd.all(rhs == nd.matmul(a, targets)), true);
+assert(nd.shape(nd.lu_solve(nd.lu(nd.eye(0)), nd.zeros({0}))), {0});

@@ -1,0 +1,25 @@
+import array as nd;
+
+var a = nd.arange(5);
+var windows = nd.sliding_window(a, 3);
+assert(nd.shape(windows), {3, 3});
+assert(nd.all(nd.flatten(windows) == nd.from_vector({0, 1, 2, 1, 2, 3, 2, 3, 4})), true);
+windows[0, 1] = 8;
+assert(windows[1, 0], 1);
+assert(a[1], 1);
+assert(nd.all(nd.mean(nd.sliding_window(a, 3), -1) == nd.moving_average(a, 3)), true);
+
+var matrix = nd.reshape(nd.arange(1, 7), {2, 3});
+var rows = nd.sliding_window(matrix, 2);
+assert(nd.shape(rows), {2, 2, 2});
+assert(rows[{1, 1, 0}], 5);
+assert(rows[{1, 1, 1}], 6);
+var columns = nd.sliding_window(matrix, 2, 0);
+assert(nd.shape(columns), {1, 3, 2});
+assert(columns[{0, 2, 0}], 3);
+assert(columns[{0, 2, 1}], 6);
+assert(nd.shape(nd.sliding_window(nd.zeros({0, 3}), 2)), {0, 2, 2});
+
+var flags = nd.sliding_window(a > 2, 2);
+assert(flags[2, 0], false);
+assert(flags[2, 1], true);

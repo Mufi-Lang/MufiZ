@@ -364,6 +364,26 @@ fn solveImpl(_: i32, args: [*]Value) Value {
     return Value.init_obj(@ptrCast(result));
 }
 
+fn solveTriangularImpl(argc: i32, args: [*]Value) Value {
+    const lower = argc >= 3 and args[2].as_bool();
+    const unit_diagonal = argc >= 4 and args[3].as_bool();
+    const result = args[0].as_tensor().solveTriangularChecked(args[1].as_tensor(), lower, unit_diagonal) catch |err| switch (err) {
+        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Triangular solve needs a square coefficient matrix and a vector or matrix right-hand side with matching rows.", .{}),
+        error.SingularMatrix => return core.diagnosticError(error.SingularMatrix, "SINGULAR_MATRIX", "Triangular solve encountered a zero diagonal.", .{}),
+        else => return squareFailure(err, "solve_triangular"),
+    };
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn choSolveImpl(_: i32, args: [*]Value) Value {
+    const result = args[0].as_tensor().choSolveChecked(args[1].as_tensor()) catch |err| switch (err) {
+        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Cholesky solve needs a square lower factor and a vector or matrix right-hand side with matching rows.", .{}),
+        error.SingularMatrix => return core.diagnosticError(error.SingularMatrix, "SINGULAR_MATRIX", "The Cholesky factor has a zero diagonal.", .{}),
+        else => return squareFailure(err, "cho_solve"),
+    };
+    return Value.init_obj(@ptrCast(result));
+}
+
 fn qrFailure(err: anyerror, operation: []const u8) Value {
     return switch (err) {
         error.TypeMismatch => core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "{s}() requires numeric arrays.", .{operation}),
@@ -378,6 +398,19 @@ fn qrFailure(err: anyerror, operation: []const u8) Value {
 fn qrImpl(_: i32, args: [*]Value) Value {
     const factors = array_qr.decompose(args[0].as_tensor()) catch |err| return qrFailure(err, "qr");
     const result = objects.ObjPair.createChecked(Value.init_obj(@ptrCast(factors.q)), Value.init_obj(@ptrCast(factors.r))) catch |err| return failure(err);
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn qrSolveImpl(_: i32, args: [*]Value) Value {
+    if (!args[0].is_obj_type(.OBJ_PAIR))
+        return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "QR solve requires the factor pair returned by array.qr().", .{});
+    const factors = args[0].as_pair();
+    const q = factors.first();
+    const r = factors.second();
+    if (!q.is_obj_type(.OBJ_TENSOR) or !r.is_obj_type(.OBJ_TENSOR))
+        return qrFailure(error.TypeMismatch, "qr_solve");
+
+    const result = array_qr.solveFactors(q.as_tensor(), r.as_tensor(), args[1].as_tensor()) catch |err| return qrFailure(err, "qr_solve");
     return Value.init_obj(@ptrCast(result));
 }
 
@@ -412,6 +445,32 @@ fn luImpl(_: i32, args: [*]Value) Value {
         .{ .key = "U", .value = factors.upper },
         .{ .key = "P", .value = factors.permutation },
     });
+}
+
+fn luSolveImpl(_: i32, args: [*]Value) Value {
+    if (!args[0].is_obj_type(.OBJ_HASH_TABLE))
+        return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "LU solve requires the factor table returned by array.lu().", .{});
+    const factors = args[0].as_hash_table();
+    const lower = numericLUFactor(factors, "L") orelse return invalidLUFactors();
+    const upper = numericLUFactor(factors, "U") orelse return invalidLUFactors();
+    const permutation = numericLUFactor(factors, "P") orelse return invalidLUFactors();
+    const result = Tensor.luSolveChecked(lower, upper, permutation, args[1].as_tensor()) catch |err| switch (err) {
+        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "LU solve needs equally sized square factors and a vector or matrix right-hand side with matching rows.", .{}),
+        error.InvalidPermutation => return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "LU solve needs a permutation matrix with exactly one 1 in each row and column, and zeros elsewhere.", .{}),
+        error.SingularMatrix => return core.diagnosticError(error.SingularMatrix, "SINGULAR_MATRIX", "The upper LU factor has a zero diagonal.", .{}),
+        else => return squareFailure(err, "lu_solve"),
+    };
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn numericLUFactor(factors: *objects.ObjHashTable, key: []const u8) ?*Tensor {
+    const value = factors.get(objects.copyString(key.ptr, key.len)) orelse return null;
+    if (!value.is_obj_type(.OBJ_TENSOR) or value.as_tensor().dtype != .float) return null;
+    return value.as_tensor();
+}
+
+fn invalidLUFactors() Value {
+    return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "The LU table must contain numeric arrays under L, U, and P.", .{});
 }
 
 fn svdImpl(_: i32, args: [*]Value) Value {
@@ -470,6 +529,12 @@ fn determinantImpl(_: i32, args: [*]Value) Value {
     return Value.init_double(value);
 }
 
+fn slogdetImpl(_: i32, args: [*]Value) Value {
+    const determinant = args[0].as_tensor().signedLogDeterminantChecked() catch |err| return squareFailure(err, "slogdet");
+    const result = objects.ObjPair.createChecked(Value.init_int(determinant.sign), Value.init_double(determinant.log_abs)) catch |err| return failure(err);
+    return Value.init_obj(@ptrCast(result));
+}
+
 fn inverseImpl(_: i32, args: [*]Value) Value {
     const result = args[0].as_tensor().inverseChecked() catch |err| return squareFailure(err, "inv");
     return Value.init_obj(@ptrCast(result));
@@ -504,7 +569,244 @@ fn vectorOperation(comptime operation: enum { dot, cross, distance }) type {
     };
 }
 
+fn multiplyPowerFactors(left: *Tensor, right: *Tensor) !*Tensor {
+    vm.push(Value.init_obj(@ptrCast(left)));
+    vm.push(Value.init_obj(@ptrCast(right)));
+    defer {
+        _ = vm.pop();
+        _ = vm.pop();
+    }
+    return left.matmulChecked(right);
+}
+
+fn matrixPower(source: *Tensor, exponent: i32) !*Tensor {
+    if (source.rank != 2 or source.shape[0] != source.shape[1]) return error.DimensionMismatch;
+    if (exponent == 0) return Tensor.identityChecked(source.shape[0]);
+    if (exponent == 1) return source.reshapeChecked(source.shape);
+
+    var base = if (exponent < 0) try source.inverseChecked() else source;
+    var remaining = @abs(exponent);
+    var power: ?*Tensor = null;
+    while (remaining != 0) {
+        if (remaining & 1 != 0) {
+            power = if (power) |previous| try multiplyPowerFactors(previous, base) else base;
+        }
+        remaining >>= 1;
+        if (remaining != 0) {
+            // The accumulator may not be one of the operands being squared.
+            if (power) |previous| vm.push(Value.init_obj(@ptrCast(previous)));
+            defer if (power != null) {
+                _ = vm.pop();
+            };
+            base = try multiplyPowerFactors(base, base);
+        }
+    }
+    return power.?;
+}
+
+fn matrixPowerImpl(_: i32, args: [*]Value) Value {
+    const result = matrixPower(args[0].as_tensor(), args[1].as_int()) catch |err| return squareFailure(err, "matrix_power");
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn meshgridImpl(argc: i32, args: [*]Value) Value {
+    const x = args[0].as_tensor();
+    const y = args[1].as_tensor();
+    if (x.rank != 1 or y.rank != 1)
+        return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Meshgrid requires two rank-1 coordinate arrays.", .{});
+
+    const indexing = if (argc == 3) args[2].as_zstring() else "xy";
+    const cartesian = std.mem.eql(u8, indexing, "xy");
+    if (!cartesian and !std.mem.eql(u8, indexing, "ij"))
+        return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Meshgrid indexing must be xy or ij.", .{});
+
+    const rows = if (cartesian) y.data else x.data;
+    const columns = if (cartesian) x.data else y.data;
+    const shape = [_]usize{ rows.len, columns.len };
+    const x_grid = Tensor.initChecked(&shape) catch |err| return failure(err);
+    const x_value = Value.init_obj(@ptrCast(x_grid));
+    vm.push(x_value);
+    defer _ = vm.pop();
+    const y_grid = Tensor.initChecked(&shape) catch |err| return failure(err);
+    const y_value = Value.init_obj(@ptrCast(y_grid));
+    vm.push(y_value);
+    defer _ = vm.pop();
+
+    if (x_grid.size() != 0) {
+        const row_grid = if (cartesian) y_grid else x_grid;
+        const column_grid = if (cartesian) x_grid else y_grid;
+        for (rows, 0..) |value, row| {
+            const start = row * columns.len;
+            @memset(row_grid.data[start..][0..columns.len], value);
+            @memcpy(column_grid.data[start..][0..columns.len], columns);
+        }
+    }
+    const pair = objects.ObjPair.createChecked(x_value, y_value) catch |err| return failure(err);
+    return Value.init_obj(@ptrCast(pair));
+}
+
+fn outerImpl(_: i32, args: [*]Value) Value {
+    const left = args[0].as_tensor();
+    const right = args[1].as_tensor();
+    if (left.rank != 1 or right.rank != 1)
+        return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Outer product requires two rank-1 arrays.", .{});
+
+    const result = Tensor.initChecked(&.{ left.size(), right.size() }) catch |err| return failure(err);
+    if (result.size() == 0) return Value.init_obj(@ptrCast(result));
+    for (left.data, 0..) |a, row| {
+        for (right.data, result.data[row * right.size() ..][0..right.size()]) |b, *element| {
+            element.* = a * b;
+        }
+    }
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn diagonalImpl(argc: i32, args: [*]Value) Value {
+    const source = args[0].as_tensor();
+    const offset = if (argc == 2) args[1].as_int() else 0;
+    const result = source.diagonalChecked(offset) catch |err| switch (err) {
+        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Diagonal requires an array of rank 2 or higher.", .{}),
+        else => return failure(err),
+    };
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn diagImpl(argc: i32, args: [*]Value) Value {
+    const offset = if (argc == 2) args[1].as_int() else 0;
+    const result = args[0].as_tensor().diagChecked(offset) catch |err| switch (err) {
+        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Diag requires a rank-1 array.", .{}),
+        else => return failure(err),
+    };
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn triangular(comptime upper: bool) type {
+    return struct {
+        fn call(argc: i32, args: [*]Value) Value {
+            const offset = if (argc == 2) args[1].as_int() else 0;
+            const result = args[0].as_tensor().triangularChecked(offset, upper) catch |err| switch (err) {
+                error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Triangular extraction requires an array of rank 2 or higher.", .{}),
+                else => return failure(err),
+            };
+            return Value.init_obj(@ptrCast(result));
+        }
+    };
+}
+
+const triangular_params = &[_]ParamSpec{ array, .{ .name = "offset", .type = .int, .optional = true } };
+const tril = core.DefineFunction("tril", "array", "Keep values on or below the selected diagonal over the last two axes.", triangular_params, .array, &.{"array.tril(a, -1)"}, triangular(false).call);
+const triu = core.DefineFunction("triu", "array", "Keep values on or above the selected diagonal over the last two axes.", triangular_params, .array, &.{"array.triu(a, 1)"}, triangular(true).call);
+
+fn contractionOrder(source: *Tensor, axes: *FloatVector, contracted_first: bool) ![]usize {
+    if (axes.count > source.rank) return error.InvalidArgument;
+    const order = try allocator().alloc(usize, source.rank);
+    errdefer allocator().free(order);
+    const free_count = source.rank - axes.count;
+    const start = if (contracted_first) 0 else free_count;
+    const contracted = order[start..][0..axes.count];
+    for (axes.data[0..axes.count], 0..) |requested, index| {
+        const axis = normalizeAxis(requested, source.rank) orelse return error.InvalidArgument;
+        if (std.mem.indexOfScalar(usize, contracted[0..index], axis) != null) return error.InvalidArgument;
+        contracted[index] = axis;
+    }
+
+    var index = if (contracted_first) axes.count else 0;
+    for (0..source.rank) |axis| {
+        if (std.mem.indexOfScalar(usize, contracted, axis) != null) continue;
+        order[index] = axis;
+        index += 1;
+    }
+    return order;
+}
+
+fn contractionTranspose(source: *Tensor, order: []const usize) !*Tensor {
+    for (order, 0..) |axis, index| {
+        if (axis != index) return source.transposeAxesChecked(order);
+    }
+    return source;
+}
+
+fn tensordotAxes(left: *Tensor, right: *Tensor, left_axes: *FloatVector, right_axes: *FloatVector) !Tensor.Contraction {
+    if (left_axes.count != right_axes.count) return error.DimensionMismatch;
+
+    const left_order = try contractionOrder(left, left_axes, false);
+    defer allocator().free(left_order);
+    const right_order = try contractionOrder(right, right_axes, true);
+    defer allocator().free(right_order);
+
+    const count = left_axes.count;
+    for (left_order[left.rank - count ..], right_order[0..count]) |a, b| {
+        if (left.shape[a] != right.shape[b]) return error.DimensionMismatch;
+    }
+
+    const ordered_left = try contractionTranspose(left, left_order);
+    vm.push(Value.init_obj(@ptrCast(ordered_left)));
+    defer _ = vm.pop();
+    const ordered_right = try contractionTranspose(right, right_order);
+    vm.push(Value.init_obj(@ptrCast(ordered_right)));
+    defer _ = vm.pop();
+    return ordered_left.tensordotChecked(ordered_right, count);
+}
+
+fn tensordotImpl(argc: i32, args: [*]Value) Value {
+    const left = args[0].as_tensor();
+    const right = args[1].as_tensor();
+    const contraction = if (argc == 4) blk: {
+        if (!args[2].is_fvec())
+            return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Explicit contraction requires two axis vectors.", .{});
+        break :blk tensordotAxes(left, right, args[2].as_fvec(), args[3].as_fvec());
+    } else blk: {
+        if (argc == 3 and !args[2].is_int())
+            return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Contraction requires an integer axis count or two axis vectors.", .{});
+        const axes = if (argc == 3) args[2].as_int() else 2;
+        if (axes < 0 or @as(usize, @intCast(axes)) > @min(left.rank, right.rank))
+            return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "The number of contraction axes must be between zero and the smaller rank.", .{});
+        break :blk left.tensordotChecked(right, @intCast(axes));
+    };
+    const result = contraction catch |err| switch (err) {
+        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Contraction axis lists must have equal lengths, and each paired axis must have the same extent.", .{}),
+        error.InvalidArgument => return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Contraction axes must be distinct integers within the respective array ranks.", .{}),
+        else => return squareFailure(err, "tensordot"),
+    };
+    return switch (result) {
+        .scalar => |value| Value.init_double(value),
+        .array => |value| Value.init_obj(@ptrCast(value)),
+    };
+}
+
+fn innerImpl(_: i32, args: [*]Value) Value {
+    const result = args[0].as_tensor().innerChecked(args[1].as_tensor()) catch |err| switch (err) {
+        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Inner product requires matching lengths on the last axes.", .{}),
+        else => return squareFailure(err, "inner"),
+    };
+    return switch (result) {
+        .scalar => |value| Value.init_double(value),
+        .array => |value| Value.init_obj(@ptrCast(value)),
+    };
+}
+
+fn vdotImpl(_: i32, args: [*]Value) Value {
+    const value = args[0].as_tensor().flatDotChecked(args[1].as_tensor()) catch |err| switch (err) {
+        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Vdot requires the same number of elements in each array.", .{}),
+        else => return squareFailure(err, "vdot"),
+    };
+    return Value.init_double(value);
+}
+
+fn kronImpl(_: i32, args: [*]Value) Value {
+    const result = args[0].as_tensor().kronChecked(args[1].as_tensor()) catch |err| return squareFailure(err, "kron");
+    return Value.init_obj(@ptrCast(result));
+}
+
 const vector_operands = &[_]ParamSpec{ .{ .name = "left", .type = .tensor }, .{ .name = "right", .type = .tensor } };
+const meshgrid = core.DefineFunction("meshgrid", "array", "Return X and Y coordinate grids as a pair using xy or ij indexing.", &.{ .{ .name = "x", .type = .tensor }, .{ .name = "y", .type = .tensor }, .{ .name = "indexing", .type = .string, .optional = true } }, .object, &.{"array.meshgrid(x, y)"}, meshgridImpl);
+const outer = core.DefineFunction("outer", "array", "Return the outer product of two numeric vectors.", vector_operands, .tensor, &.{"array.outer(a, b)"}, outerImpl);
+const diag = core.DefineFunction("diag", "array", "Build a square matrix with a vector on the selected diagonal.", &.{ array, .{ .name = "offset", .type = .int, .optional = true } }, .array, &.{"array.diag(a, -1)"}, diagImpl);
+const tensordot = core.DefineFunction("tensordot", "array", "Contract two arrays using an axis count or two explicit axis vectors.", &.{ .{ .name = "left", .type = .tensor }, .{ .name = "right", .type = .tensor }, .{ .name = "axes", .type = .any, .optional = true }, .{ .name = "right_axes", .type = .float_vector, .optional = true } }, .any, &.{ "array.tensordot(a, b, 1)", "array.tensordot(a, b, {2, 0}, {1, 0})" }, tensordotImpl);
+const inner = core.DefineFunction("inner", "array", "Pair slices from both arrays and take their dot products along the last axes.", vector_operands, .any, &.{"array.inner(a, b)"}, innerImpl);
+const vdot = core.DefineFunction("vdot", "array", "Return the dot product of two numeric arrays flattened in row-major order.", vector_operands, .double, &.{"array.vdot(a, b)"}, vdotImpl);
+const kron = core.DefineFunction("kron", "array", "Compute a Kronecker product, aligning axes from the end for operands of different ranks.", vector_operands, .tensor, &.{"array.kron(a, b)"}, kronImpl);
+const diagonal = core.DefineFunction("diagonal", "array", "Copy a diagonal from the last two axes, preserving leading batch axes.", &.{ array, .{ .name = "offset", .type = .int, .optional = true } }, .array, &.{"array.diagonal(a, 1)"}, diagonalImpl);
 const dot = core.DefineFunction("dot", "array", "Compute the dot product of two rank-1 arrays of equal length.", vector_operands, .double, &.{"array.dot(a, b)"}, vectorOperation(.dot).call);
 const cross = core.DefineFunction("cross", "array", "Compute the cross product of two rank-1 arrays of length 3.", vector_operands, .tensor, &.{"array.cross(a, b)"}, vectorOperation(.cross).call);
 const distance = core.DefineFunction("distance", "array", "Compute Euclidean distance between two rank-1 arrays of equal length.", vector_operands, .double, &.{"array.distance(a, b)"}, vectorOperation(.distance).call);
@@ -786,12 +1088,16 @@ fn stackImpl(argc: i32, args: [*]Value) Value {
     const left = args[0].as_tensor();
     const requested = if (argc == 3) args[2].as_int() else 0;
     const axis = insertedAxis(left, requested) orelse return Value.init_nil();
-    const result = left.stackChecked(args[1].as_tensor(), axis) catch |err| switch (err) {
+    const result = left.stackChecked(args[1].as_tensor(), axis) catch |err| return stackFailure(err);
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn stackFailure(err: anyerror) Value {
+    return switch (err) {
         error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Stack requires arrays with identical shapes.", .{}),
         error.TypeMismatch => return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Stack requires arrays with matching element types.", .{}),
         else => return failure(err),
     };
-    return Value.init_obj(@ptrCast(result));
 }
 
 fn squeezeImpl(argc: i32, args: [*]Value) Value {
@@ -839,6 +1145,73 @@ fn swapAxesImpl(_: i32, args: [*]Value) Value {
     return Value.init_obj(@ptrCast(result));
 }
 
+fn moveAxisImpl(_: i32, args: [*]Value) Value {
+    const source = args[0].as_tensor();
+    const from = args[1].as_int();
+    const to = args[2].as_int();
+    const origin = normalizeAxis(@floatFromInt(from), source.rank);
+    const destination = normalizeAxis(@floatFromInt(to), source.rank);
+    if (origin == null or destination == null)
+        return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ if (origin == null) from else to, source.rank });
+
+    const order = allocator().alloc(usize, source.rank) catch |err| return failure(err);
+    defer allocator().free(order);
+    var next: usize = 0;
+    for (order, 0..) |*entry, axis| {
+        if (axis == destination.?) {
+            entry.* = origin.?;
+        } else {
+            if (next == origin.?) next += 1;
+            entry.* = next;
+            next += 1;
+        }
+    }
+    const result = source.transposeAxesChecked(order) catch |err| return failure(err);
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn rollImpl(argc: i32, args: [*]Value) Value {
+    const source = args[0].as_tensor();
+    const requested = if (argc == 3) args[2].as_int() else -1;
+    const axis = normalizeAxis(@floatFromInt(requested), source.rank) orelse
+        return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, source.rank });
+    const result = source.rollAxisChecked(axis, args[1].as_int()) catch |err| return failure(err);
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn padImpl(argc: i32, args: [*]Value) Value {
+    const source = args[0].as_tensor();
+    const before = args[1].as_int();
+    const after = args[2].as_int();
+    if (before < 0 or after < 0)
+        return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Padding sizes must be nonnegative.", .{});
+    const requested = if (argc >= 4) args[3].as_int() else -1;
+    const axis = normalizeAxis(@floatFromInt(requested), source.rank) orelse
+        return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, source.rank });
+
+    const value = if (argc == 5) args[4] else if (source.dtype == .boolean) Value.init_bool(false) else Value.init_double(0);
+    const padding: Tensor.PaddingValue = if (value.is_bool())
+        .{ .boolean = value.as_bool() }
+    else if (value.is_prim_num())
+        .{ .number = value.as_num_double() }
+    else
+        return paddingTypeError();
+    const result = source.padAxisChecked(axis, @intCast(before), @intCast(after), padding) catch |err| switch (err) {
+        error.TypeMismatch => return paddingTypeError(),
+        else => return failure(err),
+    };
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn paddingTypeError() Value {
+    return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Padding value must match the array element type.", .{});
+}
+
+const pad = core.DefineFunction("pad", "array", "Pad one axis with a constant, defaulting to zero or false along the last axis.", &.{ array, .{ .name = "before", .type = .int }, .{ .name = "after", .type = .int }, .{ .name = "axis", .type = .int, .optional = true }, .{ .name = "value", .type = .any, .optional = true } }, .array, &.{"array.pad(a, 1, 2, 0, -1)"}, padImpl);
+
+const moveaxis = core.DefineFunction("moveaxis", "array", "Move one axis to a new position while keeping other axes in order.", &.{ array, .{ .name = "from", .type = .int }, .{ .name = "to", .type = .int } }, .array, &.{"array.moveaxis(a, 0, -1)"}, moveAxisImpl);
+const roll = core.DefineFunction("roll", "array", "Shift values cyclically along one axis, defaulting to the last axis.", &.{ array, .{ .name = "shift", .type = .int }, .{ .name = "axis", .type = .int, .optional = true } }, .array, &.{"array.roll(a, 1, 0)"}, rollImpl);
+
 fn broadcastToImpl(_: i32, args: [*]Value) Value {
     const source = args[0].as_tensor();
     const shape = readShape(args[1].as_fvec()) catch |err| return failure(err);
@@ -849,6 +1222,58 @@ fn broadcastToImpl(_: i32, args: [*]Value) Value {
     };
     return Value.init_obj(@ptrCast(result));
 }
+
+fn tileImpl(_: i32, args: [*]Value) Value {
+    const repetitions = readShape(args[1].as_fvec()) catch |err| switch (err) {
+        error.InvalidArgument => return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Tile requires a nonempty vector of nonnegative integer repetition counts.", .{}),
+        else => return failure(err),
+    };
+    defer allocator().free(repetitions);
+    const result = args[0].as_tensor().tileChecked(repetitions) catch |err| return failure(err);
+    return Value.init_obj(@ptrCast(result));
+}
+
+const tile = core.DefineFunction("tile", "array", "Repeat an array pattern using repetition counts aligned from the last axis.", &.{ array, .{ .name = "repetitions", .type = .float_vector } }, .array, &.{"array.tile(a, {2, 3})"}, tileImpl);
+
+fn splitArray(comptime even_only: bool) type {
+    return struct {
+        fn call(argc: i32, args: [*]Value) Value {
+            const source = args[0].as_tensor();
+            const requested = if (argc == 3) args[2].as_int() else 0;
+            const axis = normalizeAxis(@floatFromInt(requested), source.rank) orelse
+                return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, source.rank });
+            const sections = args[1].as_int();
+            if (sections <= 0)
+                return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "The number of sections must be positive.", .{});
+            const count: usize = @intCast(sections);
+            const extent = source.shape[axis];
+            const length = extent / count;
+            const remainder = extent % count;
+            if (even_only and remainder != 0)
+                return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "The axis length {d} is not divisible into {d} equal sections.", .{ extent, count });
+
+            const list = objects.LinkedList.initChecked() catch |err| return failure(err);
+            const result = Value.init_obj(@ptrCast(list));
+            vm.push(result);
+            defer _ = vm.pop();
+            var start: usize = 0;
+            for (0..count) |index| {
+                const end = start + length + @intFromBool(index < remainder);
+                const chunk = source.sliceAxisChecked(axis, start, end) catch |err| return failure(err);
+                const child = Value.init_obj(@ptrCast(chunk));
+                vm.push(child);
+                defer _ = vm.pop();
+                list.pushChecked(child) catch |err| return failure(err);
+                start = end;
+            }
+            return result;
+        }
+    };
+}
+
+const split_params = &[_]ParamSpec{ array, .{ .name = "sections", .type = .int }, .{ .name = "axis", .type = .int, .optional = true } };
+const split = core.DefineFunction("split", "array", "Return a list of equally sized array copies along one axis.", split_params, .object, &.{"array.split(a, 2, 0)"}, splitArray(true).call);
+const array_split = core.DefineFunction("array_split", "array", "Return a list of array copies split as evenly as possible along one axis.", split_params, .object, &.{"array.array_split(a, 3)"}, splitArray(false).call);
 
 fn repeatImpl(argc: i32, args: [*]Value) Value {
     const source = args[0].as_tensor();
@@ -879,12 +1304,61 @@ fn concatenateImpl(argc: i32, args: [*]Value) Value {
     const requested = if (argc == 3) args[2].as_int() else 0;
     const axis = normalizeAxis(@floatFromInt(requested), left.rank) orelse
         return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, left.rank });
-    const result = left.concatenateChecked(args[1].as_tensor(), axis) catch |err| switch (err) {
-        error.TypeMismatch => return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Concatenation requires arrays of the same element type.", .{}),
-        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Concatenation requires matching dimensions outside the selected axis.", .{}),
-        else => return failure(err),
-    };
+    const result = left.concatenateChecked(args[1].as_tensor(), axis) catch |err| return concatenationFailure(err);
     return Value.init_obj(@ptrCast(result));
+}
+
+fn arrayList(value: Value) ![]*Tensor {
+    if (!value.is_obj_type(.OBJ_LINKED_LIST)) return error.TypeMismatch;
+    const list = value.as_linked_list();
+    if (list.count == 0) return error.EmptyCollection;
+    const parts = try allocator().alloc(*Tensor, @intCast(list.count));
+    errdefer allocator().free(parts);
+    var node = list.head;
+    for (parts) |*part| {
+        const entry = node.?;
+        if (!entry.data.is_obj_type(.OBJ_TENSOR)) return error.TypeMismatch;
+        part.* = entry.data.as_tensor();
+        node = entry.next;
+    }
+    return parts;
+}
+
+fn arrayListFailure(err: anyerror) Value {
+    return switch (err) {
+        error.EmptyCollection => core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "Expected at least one array in the list.", .{}),
+        error.TypeMismatch => core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Expected a linked list containing only arrays.", .{}),
+        else => failure(err),
+    };
+}
+
+fn concatenateAllImpl(argc: i32, args: [*]Value) Value {
+    const parts = arrayList(args[0]) catch |err| return arrayListFailure(err);
+    defer allocator().free(parts);
+    const requested = if (argc == 2) args[1].as_int() else 0;
+    const axis = normalizeAxis(@floatFromInt(requested), parts[0].rank) orelse
+        return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, parts[0].rank });
+
+    const result = Tensor.concatenateAllChecked(parts, axis) catch |err| return concatenationFailure(err);
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn stackAllImpl(argc: i32, args: [*]Value) Value {
+    const parts = arrayList(args[0]) catch |err| return arrayListFailure(err);
+    defer allocator().free(parts);
+    const requested = if (argc == 2) args[1].as_int() else 0;
+    const axis = insertedAxis(parts[0], requested) orelse return Value.init_nil();
+    const result = Tensor.stackAllChecked(parts, axis) catch |err| return stackFailure(err);
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn concatenationFailure(err: anyerror) Value {
+    return switch (err) {
+        error.EmptyCollection => core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "Concatenation requires at least one array.", .{}),
+        error.TypeMismatch => core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Concatenation requires arrays of the same element type.", .{}),
+        error.DimensionMismatch => core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Concatenation requires matching dimensions outside the selected axis.", .{}),
+        else => failure(err),
+    };
 }
 
 fn rankImpl(argc: i32, args: [*]Value) Value {
@@ -909,13 +1383,17 @@ fn frobeniusImpl(_: i32, args: [*]Value) Value {
     return Value.init_double(value);
 }
 
-fn traceImpl(_: i32, args: [*]Value) Value {
-    const value = matrix_ops.trace(args[0].as_tensor()) catch |err| {
-        if (err == error.DimensionMismatch)
-            return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "trace() requires a rank-2 array.", .{});
-        return squareFailure(err, "trace");
-    };
-    return Value.init_double(value);
+fn traceImpl(argc: i32, args: [*]Value) Value {
+    const source = args[0].as_tensor();
+    const offset = if (argc == 2) args[1].as_int() else 0;
+    if (source.rank < 2)
+        return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Trace requires an array of rank 2 or higher.", .{});
+    if (source.rank == 2) {
+        const value = source.traceChecked(offset) catch |err| return squareFailure(err, "trace");
+        return Value.init_double(value);
+    }
+    const result = source.batchTraceChecked(offset) catch |err| return squareFailure(err, "trace");
+    return Value.init_obj(@ptrCast(result));
 }
 
 fn rrefImpl(_: i32, args: [*]Value) Value {
@@ -1297,15 +1775,19 @@ const logical_not = core.DefineFunction("logical_not", "array", "Invert the elem
 
 const matmul = core.DefineFunction("matmul", "array", "Multiply matrices and vectors, broadcasting leading batch dimensions.", vector_operands, .any, &.{"array.matmul(a, b)"}, matmulImpl);
 
+const solve_triangular = core.DefineFunction("solve_triangular", "array", "Solve a triangular system with optional lower-triangle and unit-diagonal flags.", &.{ .{ .name = "coefficients", .type = .tensor }, .{ .name = "rhs", .type = .tensor }, .{ .name = "lower", .type = .bool, .optional = true }, .{ .name = "unit_diagonal", .type = .bool, .optional = true } }, .tensor, &.{"array.solve_triangular(a, b, true)"}, solveTriangularImpl);
 const solve = core.DefineFunction("solve", "array", "Solve a square linear system with a vector or matrix right-hand side.", &.{ .{ .name = "coefficients", .type = .tensor }, .{ .name = "rhs", .type = .tensor } }, .tensor, &.{"array.solve(a, b)"}, solveImpl);
 
+const qr_solve = core.DefineFunction("qr_solve", "array", "Solve a system or least-squares problem using the reduced factors returned by array.qr().", &.{ .{ .name = "factors", .type = .object }, .{ .name = "rhs", .type = .tensor } }, .tensor, &.{"array.qr_solve(array.qr(a), b)"}, qrSolveImpl);
 const qr = core.DefineFunction("qr", "array", "Return the reduced QR factors as a pair (Q, R).", &.{numeric_array}, .object, &.{"array.qr(a)"}, qrImpl);
 const least_squares = core.DefineFunction("least_squares", "array", "Fit a full-column-rank square or tall system using QR.", &.{ .{ .name = "coefficients", .type = .tensor }, .{ .name = "rhs", .type = .tensor } }, .tensor, &.{"array.least_squares(a, b)"}, leastSquaresImpl);
 
+const cho_solve = core.DefineFunction("cho_solve", "array", "Solve a linear system using a previously computed lower Cholesky factor.", &.{ .{ .name = "lower", .type = .tensor }, .{ .name = "rhs", .type = .tensor } }, .tensor, &.{"array.cho_solve(array.cholesky(a), b)"}, choSolveImpl);
 const cholesky = core.DefineFunction("cholesky", "array", "Return the lower Cholesky factor of a symmetric positive-definite array.", &.{numeric_array}, .tensor, &.{"array.cholesky(a)"}, choleskyImpl);
 
 const lu = core.DefineFunction("lu", "array", "Return the named L, U, and P factors of a square array using partial pivoting.", &.{numeric_array}, .object, &.{"array.lu(a)"}, luImpl);
 
+const lu_solve = core.DefineFunction("lu_solve", "array", "Solve a linear system using the L, U, and P factors returned by array.lu().", &.{ .{ .name = "factors", .type = .object }, .{ .name = "rhs", .type = .tensor } }, .tensor, &.{"array.lu_solve(array.lu(a), b)"}, luSolveImpl);
 const svd = core.DefineFunction("svd", "array", "Return the reduced singular value decomposition as named U, S, and Vt factors.", &.{numeric_array}, .object, &.{"array.svd(a)"}, svdImpl);
 
 const pinv = core.DefineFunction("pinv", "array", "Compute the Moore–Penrose pseudoinverse with an optional relative singular-value cutoff.", &.{ numeric_array, .{ .name = "rcond", .type = .number, .optional = true } }, .tensor, &.{"array.pinv(a)"}, pinvImpl);
@@ -1313,7 +1795,9 @@ const pinv = core.DefineFunction("pinv", "array", "Compute the Moore–Penrose p
 const eigh = core.DefineFunction("eigh", "array", "Return the eigenvalues and orthonormal eigenvectors of a real symmetric array.", &.{numeric_array}, .object, &.{"array.eigh(a)"}, eighImpl);
 
 const eye = core.DefineFunction("eye", "array", "Create a square identity array.", &.{.{ .name = "size", .type = .int }}, .tensor, &.{"array.eye(3)"}, eyeImpl);
+const slogdet = core.DefineFunction("slogdet", "array", "Return the determinant sign and natural log of its absolute value as a pair.", &.{numeric_array}, .object, &.{"array.slogdet(a)"}, slogdetImpl);
 const det = core.DefineFunction("det", "array", "Compute the determinant of a square numeric array.", &.{numeric_array}, .double, &.{"array.det(a)"}, determinantImpl);
+const matrix_power = core.DefineFunction("matrix_power", "array", "Raise a square numeric matrix to an integer power using matrix multiplication.", &.{ numeric_array, .{ .name = "exponent", .type = .int } }, .tensor, &.{"array.matrix_power(a, -2)"}, matrixPowerImpl);
 const inv = core.DefineFunction("inv", "array", "Invert a nonsingular square numeric array using partial pivoting.", &.{numeric_array}, .tensor, &.{"array.inv(a)"}, inverseImpl);
 
 const full = core.DefineFunction("full", "array", "Create an array filled with a number or Boolean value, preserving its element type.", &.{ dimensions, .{ .name = "value", .type = .any } }, .array, &.{"array.full({2, 3}, false)"}, fullImpl);
@@ -1325,17 +1809,19 @@ const rand = core.DefineFunction("rand", "array", "Create an array of uniform ra
 const randn = core.DefineFunction("randn", "array", "Create an array of standard normal values with an explicit seed.", random_params, .tensor, &.{"array.randn({2, 3}, 42)"}, fill(.normal).call);
 const flatten = core.DefineFunction("flatten", "array", "Copy an array into a rank-1 array in row-major order.", &.{array}, .array, &.{}, flattenImpl);
 const expand_dims = core.DefineFunction("expand_dims", "array", "Copy an array with a new axis of length 1.", &.{ array, .{ .name = "axis", .type = .int } }, .array, &.{"array.expand_dims(a, -1)"}, expandDimsImpl);
+const stack_all = core.DefineFunction("stack_all", "array", "Stack a nonempty linked list of equal-shaped arrays along a new axis.", &.{ .{ .name = "parts", .type = .object }, .{ .name = "axis", .type = .int, .optional = true } }, .array, &.{"array.stack_all(parts, -1)"}, stackAllImpl);
 const stack = core.DefineFunction("stack", "array", "Join two equally shaped arrays along a new axis. The default axis is 0.", &.{ .{ .name = "left", .type = .array }, .{ .name = "right", .type = .array }, .{ .name = "axis", .type = .int, .optional = true } }, .array, &.{"array.stack(a, b, -1)"}, stackImpl);
 const squeeze = core.DefineFunction("squeeze", "array", "Remove all length-one axes or one chosen axis. Return a scalar if none remain.", &.{ array, .{ .name = "axis", .type = .int, .optional = true } }, .any, &.{"array.squeeze(a, -1)"}, squeezeImpl);
 const swapaxes = core.DefineFunction("swapaxes", "array", "Copy an array with two axes exchanged.", &.{ array, .{ .name = "axis_a", .type = .int }, .{ .name = "axis_b", .type = .int } }, .array, &.{"array.swapaxes(a, 0, -1)"}, swapAxesImpl);
 const broadcast_to = core.DefineFunction("broadcast_to", "array", "Copy an array into a compatible shape using trailing-axis broadcasting.", &.{ array, dimensions }, .array, &.{"array.broadcast_to(a, {2, 3})"}, broadcastToImpl);
 const repeat = core.DefineFunction("repeat", "array", "Repeat each element in flat order or each slice along one axis.", &.{ array, .{ .name = "count", .type = .int }, .{ .name = "axis", .type = .int, .optional = true } }, .array, &.{"array.repeat(a, 2, 0)"}, repeatImpl);
 const flip = core.DefineFunction("flip", "array", "Reverse an axis. The default is the last axis.", &.{ array, .{ .name = "axis", .type = .int, .optional = true } }, .array, &.{"array.flip(a, 0)"}, flipImpl);
+const concatenate_all = core.DefineFunction("concatenate_all", "array", "Join a nonempty linked list of arrays along one axis, defaulting to the first axis.", &.{ .{ .name = "parts", .type = .object }, .{ .name = "axis", .type = .int, .optional = true } }, .array, &.{"array.concatenate_all(parts, 1)"}, concatenateAllImpl);
 const concatenate = core.DefineFunction("concatenate", "array", "Join two same-type arrays along one axis, defaulting to the first axis.", &.{ .{ .name = "left", .type = .array }, .{ .name = "right", .type = .array }, .{ .name = "axis", .type = .int, .optional = true } }, .array, &.{"array.concatenate(a, b, 1)"}, concatenateImpl);
 const rank_export = core.DefineFunction("rank", "array", "Count singular values above the numerical floor and optional relative cutoff.", &.{ numeric_array, .{ .name = "rcond", .type = .number, .optional = true } }, .int, &.{}, rankImpl);
 const cond = core.DefineFunction("cond", "array", "Return the 2-norm condition number of a numeric matrix.", &.{numeric_array}, .double, &.{}, conditionImpl);
 const norm_fro = core.DefineFunction("norm_fro", "array", "Return the Frobenius norm of a numeric array.", &.{numeric_array}, .double, &.{}, frobeniusImpl);
-const trace = core.DefineFunction("trace", "array", "Sum the main diagonal of a rank-2 array.", &.{numeric_array}, .double, &.{}, traceImpl);
+const trace = core.DefineFunction("trace", "array", "Sum a diagonal over the last two axes, preserving any leading batch axes.", &.{ numeric_array, .{ .name = "offset", .type = .int, .optional = true } }, .any, &.{"array.trace(a, 1)"}, traceImpl);
 const rref = core.DefineFunction("rref", "array", "Return the reduced row-echelon matrix and its zero-based pivot columns.", &.{numeric_array}, .object, &.{}, rrefImpl);
 
 const to_vector = core.DefineFunction("to_vector", "array", "Copy a rank-1 numeric array into a growable float vector.", &.{numeric_array}, .float_vector, &.{"array.to_vector(a)"}, toVectorImpl);
@@ -1690,6 +2176,65 @@ fn histogramEdgesImpl(_: i32, args: [*]Value) Value {
 const bincount = core.DefineFunction("bincount", "array", "Count nonnegative integer labels, with an optional minimum output length.", &.{ numeric_array, .{ .name = "minlength", .type = .int, .optional = true } }, .tensor, &.{"array.bincount(a, 5)"}, bincountImpl);
 const histogram_edges = core.DefineFunction("histogram_edges", "array", "Count array values in bins defined by strictly increasing edges.", &.{ numeric_array, .{ .name = "edges", .type = .tensor } }, .tensor, &.{"array.histogram_edges(a, array.from_vector({0, 1, 3, 10}))"}, histogramEdgesImpl);
 
+fn signalOverlap(comptime cross_correlation: bool) type {
+    return struct {
+        fn call(argc: i32, args: [*]Value) Value {
+            const left = args[0].as_tensor();
+            const right = args[1].as_tensor();
+            const operation = if (cross_correlation) "Cross-correlation" else "Convolution";
+            if (left.rank != 1 or right.rank != 1)
+                return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "{s} requires two rank-1 arrays.", .{operation});
+            if (left.size() == 0 or right.size() == 0)
+                return core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "{s} requires two nonempty arrays.", .{operation});
+
+            const output_mode = if (argc == 3) args[2].as_zstring() else "full";
+            const keep_order = cross_correlation or left.size() >= right.size();
+            const signal = if (keep_order) left.data else right.data;
+            const kernel = if (keep_order) right.data else left.data;
+            const tail = kernel.len - 1;
+            const shorter = @min(signal.len, kernel.len);
+            const longer = @max(signal.len, kernel.len);
+            const start, const length = if (std.mem.eql(u8, output_mode, "full"))
+                .{ @as(usize, 0), std.math.add(usize, signal.len, tail) catch return failure(error.NumberOutOfRange) }
+            else if (std.mem.eql(u8, output_mode, "same"))
+                .{ tail / 2, signal.len }
+            else if (std.mem.eql(u8, output_mode, "valid"))
+                .{ shorter - 1, longer - shorter + 1 }
+            else
+                return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "{s} mode must be full, same, or valid.", .{operation});
+
+            const result = Tensor.initChecked(&.{length}) catch |err| return failure(err);
+            for (result.data, start..) |*element, index| {
+                const begin = index -| (signal.len - 1);
+                const end = @min(index, tail) + 1;
+                var total: f64 = 0;
+                for (begin..end) |k| total += signal[index - k] * kernel[if (cross_correlation) tail - k else k];
+                element.* = total;
+            }
+            return Value.init_obj(@ptrCast(result));
+        }
+    };
+}
+
+const signal_params = &[_]ParamSpec{ .{ .name = "signal", .type = .tensor }, .{ .name = "kernel", .type = .tensor }, .{ .name = "mode", .type = .string, .optional = true } };
+const convolve = core.DefineFunction("convolve", "array", "Compute discrete linear convolution of two numeric vectors in full, same, or valid mode.", signal_params, .tensor, &.{"array.convolve(a, b)"}, signalOverlap(false).call);
+const correlate = core.DefineFunction("correlate", "array", "Compute lagged cross-correlation of two numeric vectors in full, same, or valid mode.", signal_params, .tensor, &.{"array.correlate(a, b)"}, signalOverlap(true).call);
+
+fn slidingWindowImpl(argc: i32, args: [*]Value) Value {
+    const source = args[0].as_tensor();
+    const requested = if (argc == 3) args[2].as_int() else -1;
+    const axis = normalizeAxis(@floatFromInt(requested), source.rank) orelse
+        return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, source.rank });
+    const window = args[1].as_int();
+    if (window <= 0 or @as(usize, @intCast(window)) > source.shape[axis])
+        return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Window length must be between 1 and the axis length {d}.", .{source.shape[axis]});
+
+    const result = source.slidingWindowChecked(@intCast(window), axis) catch |err| return failure(err);
+    return Value.init_obj(@ptrCast(result));
+}
+
+const sliding_window = core.DefineFunction("sliding_window", "array", "Copy overlapping windows along an axis, storing window contents on a new last axis.", &.{ array, .{ .name = "window", .type = .int }, .{ .name = "axis", .type = .int, .optional = true } }, .array, &.{"array.sliding_window(a, 3)"}, slidingWindowImpl);
+
 fn movingAverageImpl(argc: i32, args: [*]Value) Value {
     const source = args[0].as_tensor();
     const requested = if (argc == 3) args[2].as_int() else -1;
@@ -1833,5 +2378,5 @@ const any = core.DefineFunction("any", "array", "Check whether any Boolean eleme
 const all = core.DefineFunction("all", "array", "Check whether all Boolean elements are true, across the whole array or along one axis.", mask_reduction_params, .any, &.{"array.all(a > 0, -1)"}, logicalReduction(true).call);
 
 pub fn register() !void {
-    try core.getGlobalRegistry().registerExports("array", .{ zeros, from_vector, from_matrix, shape_export, get, set, reshape, slice, transpose, add, subtract, multiply, divide, pow, minimum, maximum, clip, lerp, abs, sqrt, exp, sigmoid, softplus, ln, log2, log10, sin, cos, tan, floor, ceil, round, isnan, isinf, isfinite, sum, prod, mean, equal, not_equal, less, less_equal, greater, greater_equal, select, where, logical_and, logical_or, logical_not, dot, cross, distance, magnitude, normalize, angle_between, project, reject, covariance, correlation, matmul, solve, qr, least_squares, cholesky, lu, svd, pinv, eigh, eye, det, inv, full, arange, linspace, ones, rand, randn, flatten, concatenate, expand_dims, stack, squeeze, swapaxes, broadcast_to, repeat, flip, rank_export, cond, norm_fro, trace, rref, to_vector, to_json, from_json, any, all, count_nonzero, argwhere, gather, scatter, take, compress, sort, argsort, take_along_axis, min_export, max_export, argmin, argmax, nansum, nanmean, nanmin, nanmax, nanvar, nanstd, nan_to_num, unique, unique_counts, isin, searchsorted, interp, union1d, intersect1d, setdiff1d, setxor1d, variance, stddev, logsumexp, softmax, log_softmax, mode, median, quantile, percentile, histogram, histogram_edges, bincount, moving_average, cumsum, cumprod, diff, trapezoid, cumulative_trapezoid, gradient });
+    try core.getGlobalRegistry().registerExports("array", .{ zeros, from_vector, from_matrix, shape_export, get, set, reshape, slice, transpose, add, subtract, multiply, divide, pow, minimum, maximum, clip, lerp, abs, sqrt, exp, sigmoid, softplus, ln, log2, log10, sin, cos, tan, floor, ceil, round, isnan, isinf, isfinite, sum, prod, mean, equal, not_equal, less, less_equal, greater, greater_equal, select, where, logical_and, logical_or, logical_not, outer, inner, vdot, kron, tensordot, diagonal, diag, tril, triu, dot, cross, distance, magnitude, normalize, angle_between, project, reject, covariance, correlation, matmul, solve, solve_triangular, qr, qr_solve, least_squares, cholesky, cho_solve, lu, lu_solve, svd, pinv, eigh, eye, det, slogdet, inv, matrix_power, full, arange, linspace, meshgrid, ones, rand, randn, flatten, concatenate, concatenate_all, expand_dims, stack, stack_all, squeeze, swapaxes, moveaxis, roll, pad, broadcast_to, tile, split, array_split, repeat, flip, rank_export, cond, norm_fro, trace, rref, to_vector, to_json, from_json, any, all, count_nonzero, argwhere, gather, scatter, take, compress, sort, argsort, take_along_axis, min_export, max_export, argmin, argmax, nansum, nanmean, nanmin, nanmax, nanvar, nanstd, nan_to_num, unique, unique_counts, isin, searchsorted, interp, union1d, intersect1d, setdiff1d, setxor1d, variance, stddev, logsumexp, softmax, log_softmax, mode, median, quantile, percentile, histogram, histogram_edges, bincount, convolve, correlate, sliding_window, moving_average, cumsum, cumprod, diff, trapezoid, cumulative_trapezoid, gradient });
 }

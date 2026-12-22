@@ -28,15 +28,66 @@ pub fn solve(
 
     _ = try eliminate(layout, coefficients, rhs, rows, columns, pivot_tolerance, null);
 
-    var row = rows;
-    while (row > 0) {
-        row -= 1;
-        const diagonal = coefficients[layout.index(row, row, rows, rows)];
+    try substitute(layout, layout, coefficients, rhs, rows, columns, false, false);
+}
+
+/// Only the selected triangle is read. An implicit unit diagonal is ignored.
+pub fn solveTriangular(
+    comptime layout: Layout,
+    coefficients: []const f64,
+    rhs: []f64,
+    rows: usize,
+    columns: usize,
+    lower: bool,
+    unit_diagonal: bool,
+) error{ InvalidArgument, SingularMatrix, NumericalFailure }!void {
+    for (rhs) |value| {
+        if (!std.math.isFinite(value)) return error.InvalidArgument;
+    }
+    for (0..rows) |row| {
+        const begin = if (lower) 0 else row;
+        const end = if (lower) row + 1 else rows;
+        for (begin..end) |col| {
+            if (unit_diagonal and row == col) continue;
+            if (!std.math.isFinite(coefficients[layout.index(row, col, rows, rows)])) return error.InvalidArgument;
+        }
+    }
+    return substitute(layout, layout, coefficients, rhs, rows, columns, lower, unit_diagonal);
+}
+
+/// Solve L Lᵀ X = B with a row-major lower factor and right-hand side.
+pub fn solveCholesky(
+    lower: []const f64,
+    rhs: []f64,
+    rows: usize,
+    columns: usize,
+) error{ InvalidArgument, SingularMatrix, NumericalFailure }!void {
+    try solveTriangular(.row_major, lower, rhs, rows, columns, true, false);
+    // Column-major indexing reads the same square buffer as its transpose.
+    try substitute(.column_major, .row_major, lower, rhs, rows, columns, false, false);
+}
+
+fn substitute(
+    comptime coefficient_layout: Layout,
+    comptime rhs_layout: Layout,
+    coefficients: []const f64,
+    rhs: []f64,
+    rows: usize,
+    columns: usize,
+    lower: bool,
+    unit_diagonal: bool,
+) error{ SingularMatrix, NumericalFailure }!void {
+    for (0..rows) |step| {
+        const row = if (lower) step else rows - 1 - step;
+        const diagonal = if (unit_diagonal) 1 else coefficients[coefficient_layout.index(row, row, rows, rows)];
+        if (diagonal == 0) return error.SingularMatrix;
+        const begin = if (lower) 0 else row + 1;
+        const end = if (lower) row else rows;
         for (0..columns) |col| {
-            const offset = layout.index(row, col, rows, columns);
+            const offset = rhs_layout.index(row, col, rows, columns);
             var total = rhs[offset];
-            for (row + 1..rows) |j| {
-                total -= coefficients[layout.index(row, j, rows, rows)] * rhs[layout.index(j, col, rows, columns)];
+            for (begin..end) |j| {
+                total -= coefficients[coefficient_layout.index(row, j, rows, rows)] * rhs[rhs_layout.index(j, col, rows, columns)];
             }
             rhs[offset] = total / diagonal;
             if (!std.math.isFinite(rhs[offset])) return error.NumericalFailure;

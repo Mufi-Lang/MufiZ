@@ -27,3 +27,21 @@ assert(nd.shape(paired), {1, 3, 2});
 assert(nd.flatten(paired)[1], true);
 assert(nd.shape(nd.expand_dims(a, 1)), {3, 1});
 assert(nd.shape(nd.expand_dims(nd.zeros({0, 3}), 1)), {0, 1, 3});
+
+fun check_stack_all() {
+    var matrix = nd.reshape(nd.arange(1, 7), {3, 2});
+    var slices = nd.split(matrix, 3);
+    var stacked = nd.stack_all(slices);
+    assert(nd.shape(stacked), {3, 1, 2});
+    assert(stacked[{2, 0, 1}], 6);
+    var last = nd.stack_all(slices, -1);
+    assert(nd.shape(last), {1, 2, 3});
+    assert(last[{0, 1, 2}], 6);
+    last[{0, 1, 2}] = 99;
+    assert(slices[2][0, 1], 6);
+    var bool_parts = nd.split(matrix > 3, 3);
+    assert(nd.count_nonzero(nd.stack_all(bool_parts, 1)), 3);
+    assert(nd.shape(nd.stack_all(nd.split(nd.zeros({2, 0}), 2))), {2, 1, 0});
+}
+
+check_stack_all();

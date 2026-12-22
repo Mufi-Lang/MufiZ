@@ -1,0 +1,25 @@
+import array as nd;
+import math as numbers;
+
+var swapped = nd.reshape(nd.from_vector({0, 2, 3, 0}), {2, 2});
+var pair = nd.slogdet(swapped);
+assert(pair[0], -1);
+assert(numbers.abs(pair[1] - numbers.ln(6)) < 0.000000001, true);
+
+var big = numbers.exp(700);
+var small = numbers.exp(-700);
+var large = nd.slogdet(nd.diag(nd.from_vector({-big, big})));
+var tiny = nd.slogdet(nd.diag(nd.from_vector({small, small})));
+assert(large[0], -1);
+assert(numbers.abs(large[1] - 1400) < 0.000000001, true);
+assert(tiny[0], 1);
+assert(numbers.abs(tiny[1] + 1400) < 0.000000001, true);
+assert(nd.slogdet(nd.diag(nd.from_vector({1.0000000000000002})))[1] > 0, true);
+
+var singular = nd.slogdet(nd.zeros({2, 2}));
+assert(singular[0], 0);
+assert(numbers.isinf(singular[1]), true);
+assert(singular[1] < 0, true);
+var empty = nd.slogdet(nd.eye(0));
+assert(empty[0], 1);
+assert(empty[1], 0);

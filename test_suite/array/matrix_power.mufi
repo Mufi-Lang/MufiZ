@@ -1,0 +1,12 @@
+import array as nd;
+
+var a = nd.reshape(nd.from_vector({1, 1, 1, 0}), {2, 2});
+var fifth = nd.matrix_power(a, 5);
+assert(nd.all(nd.flatten(fifth) == nd.from_vector({8, 5, 5, 3})), true);
+assert(nd.all(nd.matrix_power(a, 0) == nd.eye(2)), true);
+assert(nd.all(nd.matmul(nd.matrix_power(a, -5), fifth) == nd.eye(2)), true);
+var copy = nd.matrix_power(a, 1);
+copy[0, 0] = 7;
+assert(a[0, 0], 1);
+assert(nd.all(nd.matrix_power(nd.eye(2), -2147483647 - 1) == nd.eye(2)), true);
+assert(nd.shape(nd.matrix_power(nd.eye(0), -2)), {0, 0});

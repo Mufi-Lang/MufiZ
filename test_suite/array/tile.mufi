@@ -1,0 +1,21 @@
+import array as nd;
+
+var a = nd.reshape(nd.arange(1, 7), {2, 3});
+var tiled = nd.tile(a, {2, 2});
+assert(nd.shape(tiled), {4, 6});
+assert(tiled[0, 3], 1);
+assert(tiled[1, 5], 6);
+assert(tiled[2, 0], 1);
+assert(tiled[3, 4], 5);
+tiled[0, 0] = 99;
+assert(a[0, 0], 1);
+assert(nd.shape(nd.tile(a, {2})), {2, 6});
+
+var promoted = nd.tile(nd.from_vector({1, 2}), {2, 3, 2});
+assert(nd.shape(promoted), {2, 3, 4});
+assert(promoted[{1, 2, 3}], 2);
+var flags = nd.tile(a > 4, {2, 2});
+assert(flags[0, 5], false);
+assert(flags[3, 5], true);
+assert(nd.shape(nd.tile(a, {2, 0})), {4, 0});
+assert(nd.shape(nd.tile(nd.zeros({0, 2}), {2, 3})), {0, 6});

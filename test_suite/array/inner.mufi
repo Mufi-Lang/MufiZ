@@ -1,0 +1,15 @@
+import array as nd;
+
+var a = nd.reshape(nd.arange(1, 7), {2, 3});
+var b = nd.from_vector({2, 1, 0});
+assert(nd.all(nd.inner(a, b) == nd.from_vector({4, 13})), true);
+assert(nd.inner(b, b), 5);
+assert(nd.all(nd.inner(a, a) == nd.matmul(a, nd.transpose(a))), true);
+assert(nd.vdot(a, nd.arange(1, 7)), 91);
+assert(nd.vdot(nd.zeros({0, 2}), nd.zeros({0})), 0);
+var batch = nd.stack(a, a * 2);
+var result = nd.inner(batch, a);
+assert(nd.shape(result), {2, 2, 2});
+assert(result[{1, 1, 1}], 154);
+assert(nd.all(nd.inner(nd.zeros({2, 0}), nd.zeros({3, 0})) == 0), true);
+assert(nd.shape(nd.inner(nd.zeros({0, 3}), a)), {0, 2});

@@ -121,3 +121,40 @@ pub fn leastSquares(source: *Tensor, rhs: *Tensor) !*Tensor {
     @memcpy(result.data, transformed[0..result.size()]);
     return result;
 }
+
+/// Solve the least-squares problem from a previously computed reduced QR.
+pub fn solveFactors(q: *Tensor, r: *Tensor, rhs: *Tensor) !*Tensor {
+    if (q.dtype != .float or r.dtype != .float or rhs.dtype != .float) return error.TypeMismatch;
+    if (q.rank != 2 or r.rank != 2 or rhs.rank > 2) return error.DimensionMismatch;
+    const rows = q.shape[0];
+    const cols = q.shape[1];
+    if (rows < cols or r.shape[0] != cols or r.shape[1] != cols or rhs.shape[0] != rows)
+        return error.DimensionMismatch;
+
+    for (q.data) |value| {
+        if (!std.math.isFinite(value)) return error.InvalidArgument;
+    }
+    for (rhs.data) |value| {
+        if (!std.math.isFinite(value)) return error.InvalidArgument;
+    }
+
+    const columns = if (rhs.rank == 1) 1 else rhs.shape[1];
+    const shape = [_]usize{ cols, columns };
+    const result = try Tensor.initChecked(shape[0..rhs.rank]);
+    for (0..cols) |row| {
+        for (0..columns) |column| {
+            var total: f64 = 0;
+            for (0..rows) |sample| {
+                total += q.data[sample * cols + row] * rhs.data[sample * columns + column];
+            }
+            if (!std.math.isFinite(total)) return error.NumericalFailure;
+            result.data[row * columns + column] = total;
+        }
+    }
+
+    @import("linear_solve.zig").solveTriangular(.row_major, r.data, result.data, cols, columns, false, false) catch |err| switch (err) {
+        error.SingularMatrix => return error.RankDeficient,
+        else => return err,
+    };
+    return result;
+}

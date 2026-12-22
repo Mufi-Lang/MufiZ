@@ -1,0 +1,16 @@
+import array as nd;
+
+var a = nd.reshape(nd.from_vector({4, 2, 2, 5}), {2, 2});
+var l = nd.cholesky(a);
+var target = nd.from_vector({3, 4});
+var rhs = nd.matmul(a, target);
+assert(nd.max(nd.abs(nd.cho_solve(l, rhs) - target)) < 0.000000001, true);
+
+var targets = nd.reshape(nd.from_vector({1, 3, 5, 2, 4, 6}), {2, 3});
+var equations = nd.matmul(a, targets);
+var solution = nd.cho_solve(l, equations);
+assert(nd.shape(solution), {2, 3});
+assert(nd.max(nd.abs(solution - targets)) < 0.000000001, true);
+assert(nd.all(equations == nd.matmul(a, targets)), true);
+assert(l[0, 0], 2);
+assert(nd.shape(nd.cho_solve(nd.zeros({0, 0}), nd.zeros({0, 2}))), {0, 2});

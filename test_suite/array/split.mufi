@@ -1,0 +1,42 @@
+import array as nd;
+
+var a = nd.reshape(nd.arange(1, 13), {3, 4});
+var columns = nd.split(a, 2, -1);
+assert(nd.shape(columns[0]), {3, 2});
+assert(columns[0][2, 1], 10);
+assert(columns[1][2, 0], 11);
+var first = columns[0];
+first[0, 0] = 99;
+assert(a[0, 0], 1);
+
+var rows = nd.array_split(a, 2);
+assert(nd.shape(rows[0]), {2, 4});
+assert(nd.shape(rows[1]), {1, 4});
+assert(rows[1][0, 0], 9);
+
+var flags = nd.array_split(nd.from_vector({0, 1}) > 0, 4);
+assert(flags[0][0], false);
+assert(flags[1][0], true);
+assert(nd.shape(flags[2]), {0});
+assert(nd.shape(flags[3]), {0});
+var empty = nd.split(nd.zeros({0, 3}), 2);
+assert(nd.shape(empty[0]), {0, 3});
+assert(nd.shape(empty[1]), {0, 3});
+
+fun check_join() {
+    var matrix = nd.reshape(nd.arange(1, 13), {3, 4});
+    assert(nd.all(nd.concatenate_all(nd.split(matrix, 2, 1), 1) == matrix), true);
+    assert(nd.all(nd.concatenate_all(nd.array_split(matrix, 5)) == matrix), true);
+    var mask = matrix > 4;
+    var joined = nd.concatenate_all(nd.array_split(mask, 6, -1), -1);
+    assert(nd.shape(joined), {3, 4});
+    assert(nd.count_nonzero(joined), 8);
+    assert(joined[0, 0], false);
+    assert(joined[2, 3], true);
+    assert(nd.shape(nd.concatenate_all(nd.split(nd.zeros({2, 0}), 2))), {2, 0});
+    var copy = nd.concatenate_all(nd.split(matrix, 1));
+    copy[0, 0] = 99;
+    assert(matrix[0, 0], 1);
+}
+
+check_join();

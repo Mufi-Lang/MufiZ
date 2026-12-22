@@ -1,0 +1,36 @@
+import array as nd;
+
+var a = nd.reshape(nd.arange(1, 7), {2, 3});
+var b = nd.reshape(nd.arange(1, 7), {3, 2});
+assert(nd.all(nd.tensordot(a, b, 1) == nd.matmul(a, b)), true);
+assert(nd.tensordot(a, a), 91);
+assert(nd.tensordot(nd.ones({3}), nd.from_vector({2, 3, 4}), 1), 9);
+
+var left = nd.ones({2, 3, 4});
+var right = nd.ones({3, 4, 5, 2});
+var contracted = nd.tensordot(left, right);
+assert(nd.shape(contracted), {2, 5, 2});
+assert(nd.all(contracted == 12), true);
+
+var outer = nd.tensordot(a, nd.from_vector({2, 3}), 0);
+assert(nd.shape(outer), {2, 3, 2});
+assert(outer[{1, 2, 1}], 18);
+assert(nd.shape(nd.tensordot(nd.zeros({0, 2}), nd.ones({2, 3}), 1)), {0, 3});
+assert(nd.all(nd.tensordot(nd.zeros({2, 0}), nd.zeros({0, 3}), 1) == 0), true);
+assert(nd.tensordot(nd.zeros({0}), nd.zeros({0}), 1), 0);
+
+fun check_explicit_axes() {
+    var a = nd.reshape(nd.arange(1, 25), {2, 3, 4});
+    var b = nd.reshape(nd.arange(1, 41), {2, 4, 5});
+    var expected = nd.tensordot(nd.transpose(a, {1, 2, 0}), nd.transpose(b, {1, 0, 2}));
+    var matched = nd.tensordot(a, b, {-1, 0}, {1, 0});
+    assert(nd.shape(matched), {3, 5});
+    assert(nd.all(matched == expected), true);
+
+    var transpose = nd.transpose(a);
+    assert(nd.tensordot(a, transpose, {2, 0, 1}, {0, 2, 1}), nd.sum(a * a));
+    var columns = nd.tensordot(nd.eye(2), nd.eye(2), {0}, {-1});
+    assert(nd.all(columns == nd.eye(2)), true);
+}
+
+check_explicit_axes();
