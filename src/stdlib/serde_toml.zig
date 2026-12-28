@@ -1,3 +1,4 @@
+const Tensor = object_h.Tensor;
 const array_sequence = @import("array_sequence.zig");
 /// TOML Serializer/Deserializer Implementation using MufiZ Serde Interface
 ///
@@ -20,8 +21,6 @@ const array_sequence = @import("array_sequence.zig");
 /// - OBJ_STRING -> string (quoted if necessary)
 /// - OBJ_HASH_TABLE -> table
 /// - OBJ_LINKED_LIST -> array
-/// - OBJ_FVECTOR -> array of floats
-/// - OBJ_MATRIX -> array of arrays
 /// - OBJ_RANGE -> table with 'start', 'end', 'inclusive' keys
 /// - OBJ_PAIR -> inline table with 'key' and 'value'
 const std = @import("std");
@@ -35,8 +34,6 @@ const ObjType = object_h.ObjType;
 const ObjString = object_h.ObjString;
 const ObjHashTable = object_h.ObjHashTable;
 const LinkedList = object_h.LinkedList;
-const FloatVector = object_h.FloatVector;
-const Matrix = object_h.Matrix;
 const ObjRange = object_h.ObjRange;
 const ObjPair = object_h.ObjPair;
 
@@ -932,10 +929,6 @@ pub const TomlSerializer = struct {
                     .spaced = true,
                 });
             },
-            .OBJ_FVECTOR => {
-                const fvec = @as(*FloatVector, @ptrCast(@alignCast(obj)));
-                try self.serializeFloatVector(fvec);
-            },
             .OBJ_HASH_TABLE => {
                 if (inline_context) {
                     try self.serializeInlineTable(obj, options);
@@ -1016,17 +1009,6 @@ pub const TomlSerializer = struct {
             }
 
             current = node.next;
-        }
-
-        try self.output.append(self.allocator, ']');
-    }
-
-    fn serializeFloatVector(self: *Self, fvec: *FloatVector) !void {
-        try self.output.append(self.allocator, '[');
-
-        for (fvec.data[0..fvec.count], 0..) |value, i| {
-            if (i > 0) try self.output.appendSlice(self.allocator, ", ");
-            try self.output.print(self.allocator, "{d}", .{value});
         }
 
         try self.output.append(self.allocator, ']');

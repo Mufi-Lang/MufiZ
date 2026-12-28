@@ -1,3 +1,4 @@
+const Tensor = object_h.Tensor;
 const execution = @import("execution.zig");
 /// MufiZ Virtual Machine Module
 /// This module implements the bytecode interpreter for the MufiZ language.
@@ -53,8 +54,6 @@ const ObjBoundMethod = object_h.ObjBoundMethod;
 const ObjClass = object_h.ObjClass;
 const copyString = object_h.copyString;
 const fvec = @import("objects/fvec.zig");
-const FloatVector = fvec.FloatVector;
-const Matrix = object_h.Matrix;
 const obj_range = @import("objects/range.zig");
 const ObjRange = obj_range.ObjRange;
 const utils = @import("stdlib/utils.zig");
@@ -888,68 +887,48 @@ pub fn simdCompareNative(argCount: i32, args: [*]Value) Value {
     return Value.init_int(result);
 }
 
-pub fn vecSinNative(argCount: i32, args: [*]Value) Value {
-    if (argCount != 1) {
-        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "sin() takes exactly 1 argument.", .{});
+fn vectorUnaryNative(arg_count: i32, args: [*]Value, comptime operation: object_h.Tensor.UnaryMath) Value {
+    if (arg_count != 1) {
+        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "{s}() takes exactly 1 argument.", .{@tagName(operation)});
         return Value.init_nil();
     }
-
-    if (!args[0].is_fvec()) {
-        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "sin() requires a FloatVector argument.", .{});
-        return Value.init_nil();
+    const value = args[0];
+    if (value.is_fvec()) {
+        const vector = value.as_fvec();
+        const result = switch (operation) {
+            .sin => vector.sin_vec(),
+            .cos => vector.cos_vec(),
+            .sqrt => vector.sqrt_vec(),
+            .abs => vector.abs_vec(),
+            else => unreachable,
+        };
+        return Value.init_obj(@ptrCast(result));
     }
-
-    const input_vec = args[0].as_fvec();
-    const result = input_vec.sin_vec();
-    return Value.init_obj(@ptrCast(result));
+    if (value.is_obj_type(.OBJ_TENSOR) and value.as_tensor().dtype == .float) {
+        const result = value.as_tensor().unaryMathChecked(operation) catch {
+            typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not allocate the result of {s}().", .{@tagName(operation)});
+            return Value.init_nil();
+        };
+        return Value.init_obj(@ptrCast(result));
+    }
+    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "{s}() requires a numeric array or vector.", .{@tagName(operation)});
+    return Value.init_nil();
 }
 
-pub fn vecCosNative(argCount: i32, args: [*]Value) Value {
-    if (argCount != 1) {
-        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "cos() takes exactly 1 argument.", .{});
-        return Value.init_nil();
-    }
-
-    if (!args[0].is_fvec()) {
-        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "cos() requires a FloatVector argument.", .{});
-        return Value.init_nil();
-    }
-
-    const input_vec = args[0].as_fvec();
-    const result = input_vec.cos_vec();
-    return Value.init_obj(@ptrCast(result));
+pub fn vecSinNative(arg_count: i32, args: [*]Value) Value {
+    return vectorUnaryNative(arg_count, args, .sin);
 }
 
-pub fn vecSqrtNative(argCount: i32, args: [*]Value) Value {
-    if (argCount != 1) {
-        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "sqrt() takes exactly 1 argument.", .{});
-        return Value.init_nil();
-    }
-
-    if (!args[0].is_fvec()) {
-        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "sqrt() requires a FloatVector argument.", .{});
-        return Value.init_nil();
-    }
-
-    const input_vec = args[0].as_fvec();
-    const result = input_vec.sqrt_vec();
-    return Value.init_obj(@ptrCast(result));
+pub fn vecCosNative(arg_count: i32, args: [*]Value) Value {
+    return vectorUnaryNative(arg_count, args, .cos);
 }
 
-pub fn vecAbsNative(argCount: i32, args: [*]Value) Value {
-    if (argCount != 1) {
-        typedRuntimeError(error.WrongArgumentCount, "WRONG_ARGUMENT_COUNT", "abs() takes exactly 1 argument.", .{});
-        return Value.init_nil();
-    }
+pub fn vecSqrtNative(arg_count: i32, args: [*]Value) Value {
+    return vectorUnaryNative(arg_count, args, .sqrt);
+}
 
-    if (!args[0].is_fvec()) {
-        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "abs() requires a FloatVector argument.", .{});
-        return Value.init_nil();
-    }
-
-    const input_vec = args[0].as_fvec();
-    const result = input_vec.abs_vec();
-    return Value.init_obj(@ptrCast(result));
+pub fn vecAbsNative(arg_count: i32, args: [*]Value) Value {
+    return vectorUnaryNative(arg_count, args, .abs);
 }
 
 const OpHandler = *const fn () InterpretResult;
@@ -1393,7 +1372,7 @@ fn opGetSuper() InterpretResult {
 fn compareValues(comptime operation: object_h.Tensor.Comparison) InterpretResult {
     const b = peek(0);
     const a = peek(1);
-    if (a.is_obj_type(.OBJ_TENSOR) or b.is_obj_type(.OBJ_TENSOR)) {
+    if ((a.is_obj_type(.OBJ_TENSOR) and !a.is_fvec() and !a.is_matrix()) or (b.is_obj_type(.OBJ_TENSOR) and !b.is_fvec() and !b.is_matrix())) {
         const left = a.numericArrayOperand();
         const right = b.numericArrayOperand();
         if (left == null or right == null) {
@@ -1591,10 +1570,10 @@ fn performArithmetic(comptime op: ArithmeticOp, a: Value, b: Value) !Value {
 
     if (op != .Div and (a.is_matrix() or b.is_matrix())) {
         if (a.is_matrix() and b.is_matrix()) {
-            const mat_a: *Matrix = @ptrCast(@alignCast(a.as.obj));
-            const mat_b: *Matrix = @ptrCast(@alignCast(b.as.obj));
+            const mat_a: *Tensor = @ptrCast(@alignCast(a.as.obj));
+            const mat_b: *Tensor = @ptrCast(@alignCast(b.as.obj));
             const res = switch (op) {
-                .Add => mat_a.add(mat_b),
+                .Add => mat_a.matrixAdd(mat_b),
                 .Sub => mat_a.sub(mat_b),
                 .Mul => mat_a.mul(mat_b),
                 .Pow => return error.TypeMismatch, // Matrix exponentiation is unsupported
@@ -1603,7 +1582,7 @@ fn performArithmetic(comptime op: ArithmeticOp, a: Value, b: Value) !Value {
             if (res == null) return error.DimensionMismatch;
             return Value.init_obj(@ptrCast(res.?));
         } else if (a.is_matrix() and b.is_prim_num()) {
-            const mat_a: *Matrix = @ptrCast(@alignCast(a.as.obj));
+            const mat_a: *Tensor = @ptrCast(@alignCast(a.as.obj));
             const val_b = if (b.is_int()) @as(f64, @floatFromInt(b.as_int())) else b.as_num_double();
             const res = mat_a.scalarMul(1.0); // Clone
             const size = mat_a.rows * mat_a.cols;
@@ -1619,7 +1598,7 @@ fn performArithmetic(comptime op: ArithmeticOp, a: Value, b: Value) !Value {
             return Value.init_obj(@ptrCast(res));
         } else if (a.is_prim_num() and b.is_matrix()) {
             const val_a = if (a.is_int()) @as(f64, @floatFromInt(a.as_int())) else a.as_num_double();
-            const mat_b: *Matrix = @ptrCast(@alignCast(b.as.obj));
+            const mat_b: *Tensor = @ptrCast(@alignCast(b.as.obj));
             const res = mat_b.scalarMul(1.0); // Clone
             const size = mat_b.rows * mat_b.cols;
             for (0..size) |i| {
@@ -1638,40 +1617,40 @@ fn performArithmetic(comptime op: ArithmeticOp, a: Value, b: Value) !Value {
 
     if (a.is_fvec() or b.is_fvec()) {
         if (a.is_fvec() and b.is_fvec()) {
-            const vec_a: *FloatVector = @ptrCast(@alignCast(a.as.obj));
-            const vec_b: *FloatVector = @ptrCast(@alignCast(b.as.obj));
+            const vec_a: *Tensor = @ptrCast(@alignCast(a.as.obj));
+            const vec_b: *Tensor = @ptrCast(@alignCast(b.as.obj));
             const res = switch (op) {
-                .Add => vec_a.add(vec_b),
-                .Sub => vec_a.sub(vec_b),
-                .Mul => vec_a.mul(vec_b),
-                .Div => vec_a.div(vec_b),
+                .Add => vec_a.vectorAdd(vec_b),
+                .Sub => vec_a.vectorSub(vec_b),
+                .Mul => vec_a.vectorMul(vec_b),
+                .Div => vec_a.vectorDiv(vec_b),
                 .Pow => unreachable, // Vector exponentiation not supported
             };
             return Value.init_obj(@ptrCast(res));
         } else if (a.is_fvec() and b.is_prim_num()) {
-            const vec_a: *FloatVector = @ptrCast(@alignCast(a.as.obj));
+            const vec_a: *Tensor = @ptrCast(@alignCast(a.as.obj));
             const val_b = if (b.is_int()) @as(f64, @floatFromInt(b.as_int())) else b.as_num_double();
             const res = switch (op) {
                 .Add => vec_a.single_add(val_b),
                 .Sub => vec_a.single_sub(val_b),
-                .Mul => vec_a.scale(val_b),
+                .Mul => vec_a.vectorScale(val_b),
                 .Div => vec_a.single_div(val_b),
                 .Pow => unreachable, // Vector exponentiation not supported
             };
             return Value.init_obj(@ptrCast(res));
         } else if (a.is_prim_num() and b.is_fvec()) {
             const val_a = if (a.is_int()) @as(f64, @floatFromInt(a.as_int())) else a.as_num_double();
-            const vec_b: *FloatVector = @ptrCast(@alignCast(b.as.obj));
+            const vec_b: *Tensor = @ptrCast(@alignCast(b.as.obj));
             const res = switch (op) {
                 .Add => vec_b.single_add(val_a),
                 .Sub => blk: {
-                    const neg_b = vec_b.scale(-1.0);
+                    const neg_b = vec_b.vectorScale(-1.0);
                     break :blk neg_b.single_add(val_a);
                 },
-                .Mul => vec_b.scale(val_a),
+                .Mul => vec_b.vectorScale(val_a),
                 .Div => blk: {
-                    const res = FloatVector.init(vec_b.count);
-                    res.count = vec_b.count;
+                    const res = Tensor.vectorInit(vec_b.count);
+                    res.setGrowableLength(vec_b.count);
                     var i: usize = 0;
                     while (i < vec_b.count) : (i += 1) {
                         res.data[i] = val_a / vec_b.data[i];
@@ -1751,7 +1730,7 @@ fn opAdd() InterpretResult {
         return .INTERPRET_OK;
     }
 
-    if (a.is_obj_type(.OBJ_TENSOR) or b.is_obj_type(.OBJ_TENSOR))
+    if ((a.is_obj_type(.OBJ_TENSOR) and !a.is_matrix() and !a.is_fvec()) or (b.is_obj_type(.OBJ_TENSOR) and !b.is_matrix() and !b.is_fvec()))
         return arrayArithmetic(.add, a, b);
 
     const res = performArithmetic(.Add, a, b) catch |err| {
@@ -1769,7 +1748,7 @@ fn opSubtract() InterpretResult {
     const b = pop();
     const a = pop();
 
-    if (a.is_obj_type(.OBJ_TENSOR) or b.is_obj_type(.OBJ_TENSOR))
+    if ((a.is_obj_type(.OBJ_TENSOR) and !a.is_matrix() and !a.is_fvec()) or (b.is_obj_type(.OBJ_TENSOR) and !b.is_matrix() and !b.is_fvec()))
         return arrayArithmetic(.subtract, a, b);
 
     const res = performArithmetic(.Sub, a, b) catch |err| {
@@ -1787,7 +1766,7 @@ fn opMultiply() InterpretResult {
     const b = pop();
     const a = pop();
 
-    if (a.is_obj_type(.OBJ_TENSOR) or b.is_obj_type(.OBJ_TENSOR))
+    if ((a.is_obj_type(.OBJ_TENSOR) and !a.is_matrix() and !a.is_fvec()) or (b.is_obj_type(.OBJ_TENSOR) and !b.is_matrix() and !b.is_fvec()))
         return arrayArithmetic(.multiply, a, b);
 
     const res = performArithmetic(.Mul, a, b) catch |err| {
@@ -1805,7 +1784,7 @@ fn opDivide() InterpretResult {
     const b = pop();
     const a = pop();
 
-    if (a.is_obj_type(.OBJ_TENSOR) or b.is_obj_type(.OBJ_TENSOR))
+    if ((a.is_obj_type(.OBJ_TENSOR) and !a.is_matrix() and !a.is_fvec()) or (b.is_obj_type(.OBJ_TENSOR) and !b.is_matrix() and !b.is_fvec()))
         return arrayArithmetic(.divide, a, b);
 
     const res = performArithmetic(.Div, a, b) catch |err| {
@@ -1944,101 +1923,61 @@ fn opShr() InterpretResult {
     return .INTERPRET_OK;
 }
 
-fn opElementWiseMultiply() InterpretResult {
-    const b = pop();
-    const a = pop();
+fn elementWiseArithmetic(comptime operation: object_h.Tensor.Arithmetic, comptime symbol: []const u8) InterpretResult {
+    const right = pop();
+    const left = pop();
+    push(left);
+    push(right);
+    const status = if ((left.is_obj_type(.OBJ_TENSOR) and !left.is_matrix() and !left.is_fvec()) or (right.is_obj_type(.OBJ_TENSOR) and !right.is_matrix() and !right.is_fvec()))
+        arrayArithmetic(operation, left, right)
+    else
+        legacyMatrixElementWise(operation, symbol, left, right);
 
-    // Both operands must be matrices
-    if ((!a.is_obj() or !object_h.isObjType(a, .OBJ_MATRIX)) or
-        (!b.is_obj() or !object_h.isObjType(b, .OBJ_MATRIX)))
-    {
-        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Element-wise multiplication (.* ) requires matrix operands.", .{});
+    if (status == .INTERPRET_OK) {
+        const result = pop();
+        vm.stackTop -= 2;
+        push(result);
+    }
+    return status;
+}
+
+fn legacyMatrixElementWise(comptime operation: object_h.Tensor.Arithmetic, comptime symbol: []const u8, left: Value, right: Value) InterpretResult {
+    if (!left.is_matrix() or !right.is_matrix()) {
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Element-wise operator {s} requires numeric arrays or matrices.", .{symbol});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
-    const matrixA: *object_h.Matrix = @ptrCast(@alignCast(a.as.obj));
-    const matrixB: *object_h.Matrix = @ptrCast(@alignCast(b.as.obj));
-
-    // Dimensions must match
-    if (matrixA.rows != matrixB.rows or matrixA.cols != matrixB.cols) {
-        typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Element-wise multiplication requires matrices of the same dimensions.", .{});
+    const a = left.as_matrix();
+    const b = right.as_matrix();
+    if (a.rows != b.rows or a.cols != b.cols) {
+        typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Element-wise operator {s} requires matrices of the same dimensions.", .{symbol});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
-    // Create result matrix
-    const result = object_h.Matrix.init(matrixA.rows, matrixA.cols);
-    for (0..matrixA.rows * matrixA.cols) |i| {
-        result.data[i] = matrixA.data[i] * matrixB.data[i];
+    if (operation == .divide) {
+        for (b.data) |divisor| {
+            if (divisor == 0) {
+                typedRuntimeError(error.DivisionByZero, "DIVISION_BY_ZERO", "Division by zero in element-wise division.", .{});
+                return .INTERPRET_RUNTIME_ERROR;
+            }
+        }
     }
-
+    const result = Tensor.initMatrix(a.rows, a.cols);
+    object_h.Tensor.arithmeticInto(result.data, .{ .values = a.data }, .{ .values = b.data }, operation, false);
     push(Value.init_obj(@ptrCast(result)));
     return .INTERPRET_OK;
+}
+
+fn opElementWiseMultiply() InterpretResult {
+    return elementWiseArithmetic(.multiply, ".*");
 }
 
 fn opElementWiseDivide() InterpretResult {
-    const b = pop();
-    const a = pop();
-
-    // Both operands must be matrices
-    if ((!a.is_obj() or !object_h.isObjType(a, .OBJ_MATRIX)) or
-        (!b.is_obj() or !object_h.isObjType(b, .OBJ_MATRIX)))
-    {
-        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Element-wise division (./ ) requires matrix operands.", .{});
-        return .INTERPRET_RUNTIME_ERROR;
-    }
-
-    const matrixA: *object_h.Matrix = @ptrCast(@alignCast(a.as.obj));
-    const matrixB: *object_h.Matrix = @ptrCast(@alignCast(b.as.obj));
-
-    // Dimensions must match
-    if (matrixA.rows != matrixB.rows or matrixA.cols != matrixB.cols) {
-        typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Element-wise division requires matrices of the same dimensions.", .{});
-        return .INTERPRET_RUNTIME_ERROR;
-    }
-
-    // Create result matrix
-    const result = object_h.Matrix.init(matrixA.rows, matrixA.cols);
-    for (0..matrixA.rows * matrixA.cols) |i| {
-        if (matrixB.data[i] == 0.0) {
-            typedRuntimeError(error.DivisionByZero, "DIVISION_BY_ZERO", "Division by zero in element-wise division.", .{});
-            return .INTERPRET_RUNTIME_ERROR;
-        }
-        result.data[i] = matrixA.data[i] / matrixB.data[i];
-    }
-
-    push(Value.init_obj(@ptrCast(result)));
-    return .INTERPRET_OK;
+    return elementWiseArithmetic(.divide, "./");
 }
 
 fn opElementWisePower() InterpretResult {
-    const b = pop();
-    const a = pop();
-
-    // Both operands must be matrices
-    if ((!a.is_obj() or !object_h.isObjType(a, .OBJ_MATRIX)) or
-        (!b.is_obj() or !object_h.isObjType(b, .OBJ_MATRIX)))
-    {
-        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Element-wise power (.^ ) requires matrix operands.", .{});
-        return .INTERPRET_RUNTIME_ERROR;
-    }
-
-    const matrixA: *object_h.Matrix = @ptrCast(@alignCast(a.as.obj));
-    const matrixB: *object_h.Matrix = @ptrCast(@alignCast(b.as.obj));
-
-    // Dimensions must match
-    if (matrixA.rows != matrixB.rows or matrixA.cols != matrixB.cols) {
-        typedRuntimeError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Element-wise power requires matrices of the same dimensions.", .{});
-        return .INTERPRET_RUNTIME_ERROR;
-    }
-
-    // Create result matrix
-    const result = object_h.Matrix.init(matrixA.rows, matrixA.cols);
-    for (0..matrixA.rows * matrixA.cols) |i| {
-        result.data[i] = pow(matrixA.data[i], matrixB.data[i]);
-    }
-
-    push(Value.init_obj(@ptrCast(result)));
-    return .INTERPRET_OK;
+    return elementWiseArithmetic(.pow, ".^");
 }
 
 fn sliceArray(tensor: *object_h.Tensor, starts: []const Value, stops: []const Value) InterpretResult {
@@ -2081,16 +2020,16 @@ fn opMatrixSlice() InterpretResult {
     const row_start = pop();
     const target = pop();
 
-    if (target.is_obj_type(.OBJ_TENSOR))
+    if (target.is_obj_type(.OBJ_TENSOR) and !target.is_matrix())
         return sliceArray(target.as_tensor(), &.{ row_start, col_start }, &.{ row_end, col_end });
 
     // Target must be a matrix
-    if (!target.is_obj() or !object_h.isObjType(target, .OBJ_MATRIX)) {
+    if (!target.is_matrix()) {
         typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Matrix slicing requires a matrix operand.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
 
-    const matrix: *object_h.Matrix = @ptrCast(@alignCast(target.as.obj));
+    const matrix: *object_h.Tensor = @ptrCast(@alignCast(target.as.obj));
 
     // Validate all indices are integers
     if (!row_start.is_int() or !row_end.is_int() or !col_start.is_int() or !col_end.is_int()) {
@@ -2123,18 +2062,12 @@ fn opMatrixSlice() InterpretResult {
     // Create result matrix with sliced dimensions
     const num_rows = @as(usize, @intCast(r_end - r_start));
     const num_cols = @as(usize, @intCast(c_end - c_start));
-    const result = object_h.Matrix.init(num_rows, num_cols);
+    const result = Tensor.initMatrix(num_rows, num_cols);
 
-    // Copy data from source matrix to result matrix
-    // Matrix is in column-major order: data[col * rows + row]
-    for (0..num_cols) |col| {
-        for (0..num_rows) |row| {
-            const src_row = @as(usize, @intCast(r_start)) + row;
-            const src_col = @as(usize, @intCast(c_start)) + col;
-            const src_idx = src_col * matrix.rows + src_row;
-            const dst_idx = col * num_rows + row;
-            result.data[dst_idx] = matrix.data[src_idx];
-        }
+    for (0..num_rows) |row| {
+        const src_row = @as(usize, @intCast(r_start)) + row;
+        const src_col: usize = @intCast(c_start);
+        @memcpy(result.data[row * num_cols ..][0..num_cols], matrix.data[src_row * matrix.cols + src_col ..][0..num_cols]);
     }
 
     push(Value.init_obj(@ptrCast(result)));
@@ -2493,10 +2426,6 @@ fn opLength() InterpretResult {
                 };
                 push(Value.init_int(length));
             },
-            .OBJ_FVECTOR => {
-                const vec: *FloatVector = @ptrCast(@alignCast(value.as.obj));
-                push(Value.init_int(@intCast(vec.count)));
-            },
             .OBJ_HASH_TABLE => {
                 const table: *object_h.ObjHashTable = @ptrCast(@alignCast(value.as.obj));
                 push(Value.init_int(@intCast(table.len())));
@@ -2523,10 +2452,7 @@ fn opLength() InterpretResult {
 
 fn arrayIndexOffset(tensor: *object_h.Tensor, index: Value) ?usize {
     var scalar: [1]f64 = undefined;
-    const coordinates: []const f64 = if (index.is_fvec()) coords: {
-        const vector = index.as_fvec();
-        break :coords vector.data[0..vector.count];
-    } else if (index.is_prim_num()) coords: {
+    const coordinates: []const f64 = index.numericSequence() orelse if (index.is_prim_num()) coords: {
         scalar[0] = index.as_num_double();
         break :coords &scalar;
     } else {
@@ -2570,7 +2496,7 @@ fn opPrepareMultiIndex() InterpretResult {
     frame.ip += 1;
     const base = multiIndexBase(count, 0) orelse return .INTERPRET_RUNTIME_ERROR;
     const original = vm.stack[base];
-    if (original.is_obj_type(.OBJ_TENSOR)) return .INTERPRET_OK;
+    if (original.is_obj_type(.OBJ_TENSOR) and !original.is_matrix() and !original.is_fvec()) return .INTERPRET_OK;
 
     // Preserve the left-to-right behavior of chained legacy indexing. Keep
     // the original receiver and store the intermediate in the first slot.
@@ -2586,7 +2512,7 @@ fn finishMultiIndex(comptime assign: bool) InterpretResult {
     frame.ip += 1;
     const base = multiIndexBase(count, @intFromBool(assign)) orelse return .INTERPRET_RUNTIME_ERROR;
     const original = vm.stack[base];
-    if (original.is_obj_type(.OBJ_TENSOR)) {
+    if (original.is_obj_type(.OBJ_TENSOR) and !original.is_matrix() and !original.is_fvec()) {
         const tensor = original.as_tensor();
         if (!checkArrayIndexCount(tensor, count)) return .INTERPRET_RUNTIME_ERROR;
         var offset: usize = 0;
@@ -2626,7 +2552,7 @@ fn opSetMultiIndex() InterpretResult {
 fn opForeachItem() InterpretResult {
     const index = pop();
     const collection = pop();
-    if (!collection.is_obj_type(.OBJ_TENSOR) or collection.as_tensor().rank == 1)
+    if (!collection.is_obj_type(.OBJ_TENSOR) or collection.is_matrix() or collection.as_tensor().rank == 1)
         return getIndexed(collection, index);
 
     const tensor = collection.as_tensor();
@@ -2698,9 +2624,25 @@ fn getIndexed(target: Value, index: Value) InterpretResult {
         switch (target.as.obj.?.type) {
             .OBJ_TENSOR => {
                 const tensor = target.as_tensor();
-                if (index.is_obj_type(.OBJ_TENSOR)) {
+                if (index.is_obj_type(.OBJ_TENSOR) and index.as_tensor().dtype == .boolean) {
                     const selected = tensor.selectChecked(index.as_tensor()) catch |err| return arrayMaskError(err);
                     push(Value.init_obj(@ptrCast(selected)));
+                    return .INTERPRET_OK;
+                }
+                if (tensor.rank == 2 and index.is_prim_num()) {
+                    push(target);
+                    const view = tensor.rowViewChecked(index.as_num_double()) catch |err| {
+                        _ = pop();
+                        switch (err) {
+                            error.InvalidArgument => typedRuntimeError(error.InvalidArgument, "INVALID_ARGUMENT", "Array row index must be an integer.", .{}),
+                            error.IndexOutOfBounds => typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Array row index is out of bounds for {d} rows.", .{tensor.shape[0]}),
+                            error.OutOfMemory => typedRuntimeError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not allocate an array row view.", .{}),
+                            else => unreachable,
+                        }
+                        return .INTERPRET_RUNTIME_ERROR;
+                    };
+                    _ = pop();
+                    push(Value.init_obj(@ptrCast(view)));
                     return .INTERPRET_OK;
                 }
                 const offset = arrayIndexOffset(tensor, index) orelse return .INTERPRET_RUNTIME_ERROR;
@@ -2713,22 +2655,6 @@ fn getIndexed(target: Value, index: Value) InterpretResult {
                     return .INTERPRET_RUNTIME_ERROR;
                 }
                 push(range.index(@intCast(index.as_int())));
-            },
-            .OBJ_FVECTOR => {
-                const vec: *FloatVector = @ptrCast(@alignCast(target.as.obj));
-                if (!index.is_int()) {
-                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Index must be an integer.", .{});
-                    return .INTERPRET_RUNTIME_ERROR;
-                }
-                var idx = index.as_int();
-                if (idx < 0) {
-                    idx += @as(i32, @intCast(vec.count));
-                }
-                if (idx < 0 or idx >= vec.count) {
-                    indexBoundsError(@intCast(vec.count));
-                    return .INTERPRET_RUNTIME_ERROR;
-                }
-                push(Value.init_double(vec.get(@intCast(idx))));
             },
             .OBJ_LINKED_LIST => {
                 const list: *ObjLinkedList = @ptrCast(@alignCast(target.as.obj));
@@ -2784,51 +2710,6 @@ fn getIndexed(target: Value, index: Value) InterpretResult {
                     push(Value.init_nil());
                 }
             },
-            .OBJ_MATRIX => {
-                const matrix: *object_h.Matrix = @ptrCast(@alignCast(target.as.obj));
-                if (!index.is_int()) {
-                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Matrix row index must be an integer.", .{});
-                    return .INTERPRET_RUNTIME_ERROR;
-                }
-                var row = index.as_int();
-
-                // MufiZ now uses 0-based indexing (like most programming languages)
-                // row is already 0-based, no conversion needed
-
-                // Handle negative indices (from end)
-                if (row < 0) row += @intCast(matrix.rows);
-
-                if (row < 0 or row >= @as(i32, @intCast(matrix.rows))) {
-                    typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Matrix row index out of bounds.", .{});
-                    return .INTERPRET_RUNTIME_ERROR;
-                }
-
-                // Create and return a matrix row object
-                const matrix_row = object_h.MatrixRow.init(matrix, @intCast(row));
-                push(Value.init_obj(@ptrCast(matrix_row)));
-            },
-            .OBJ_MATRIX_ROW => {
-                const matrix_row: *object_h.MatrixRow = @ptrCast(@alignCast(target.as.obj));
-                if (!index.is_int()) {
-                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Matrix column index must be an integer.", .{});
-                    return .INTERPRET_RUNTIME_ERROR;
-                }
-                var col = index.as_int();
-
-                // MufiZ now uses 0-based indexing (like most programming languages)
-                // col is already 0-based, no conversion needed
-
-                // Handle negative indices (from end)
-                if (col < 0) col += @intCast(matrix_row.matrix.cols);
-
-                if (col < 0 or col >= @as(i32, @intCast(matrix_row.matrix.cols))) {
-                    typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Matrix column index out of bounds.", .{});
-                    return .INTERPRET_RUNTIME_ERROR;
-                }
-
-                const element = matrix_row.get(@intCast(col));
-                push(Value.init_double(element));
-            },
             else => {
                 typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operand must be a string, range, array, linked list, pair, or matrix (got {any}).", .{target.as.obj.?.type});
                 return .INTERPRET_RUNTIME_ERROR;
@@ -2846,7 +2727,7 @@ fn opSlice() InterpretResult {
     const start = pop();
     const target = pop();
 
-    if (target.is_obj_type(.OBJ_TENSOR))
+    if (target.is_obj_type(.OBJ_TENSOR) and !target.is_fvec())
         return sliceArray(target.as_tensor(), &.{start}, &.{end});
 
     if (target.is_string()) {
@@ -2865,8 +2746,8 @@ fn opSlice() InterpretResult {
 
         const char_str = copyString(@ptrCast(&str.chars[@intCast(s)]), @intCast(e - s));
         push(Value.init_obj(@ptrCast(char_str)));
-    } else if (target.is_obj() and target.as.obj.?.type == .OBJ_FVECTOR) {
-        const vec: *FloatVector = @ptrCast(@alignCast(target.as.obj));
+    } else if (target.is_fvec()) {
+        const vec: *Tensor = @ptrCast(@alignCast(target.as.obj));
         if (!start.is_int() or !end.is_int()) {
             typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Slice indices must be integers.", .{});
             return .INTERPRET_RUNTIME_ERROR;
@@ -2881,7 +2762,7 @@ fn opSlice() InterpretResult {
             typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Invalid slice indices.", .{});
             return .INTERPRET_RUNTIME_ERROR;
         }
-        const new_vec = vec.slice(@intCast(s), @intCast(e));
+        const new_vec = vec.vectorSlice(@intCast(s), @intCast(e));
         push(Value.init_obj(@ptrCast(new_vec)));
     } else {
         typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operand must be a string or vector.", .{});
@@ -2976,31 +2857,10 @@ fn setIndexed(target: Value, index: Value, value: Value) InterpretResult {
         switch (target.as.obj.?.type) {
             .OBJ_TENSOR => {
                 const tensor = target.as_tensor();
-                if (index.is_obj_type(.OBJ_TENSOR))
+                if (index.is_obj_type(.OBJ_TENSOR) and index.as_tensor().dtype == .boolean)
                     return assignArrayMask(tensor, index.as_tensor(), value);
                 const offset = arrayIndexOffset(tensor, index) orelse return .INTERPRET_RUNTIME_ERROR;
                 if (!assignArrayElement(value, tensor, offset)) return .INTERPRET_RUNTIME_ERROR;
-                push(value);
-            },
-            .OBJ_FVECTOR => {
-                const vec: *FloatVector = @ptrCast(@alignCast(target.as.obj));
-                if (!index.is_int()) {
-                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Index must be an integer.", .{});
-                    return .INTERPRET_RUNTIME_ERROR;
-                }
-                var idx = index.as_int();
-                if (idx < 0) {
-                    idx += @as(i32, @intCast(vec.count));
-                }
-                if (idx < 0 or idx >= vec.count) {
-                    indexBoundsError(@intCast(vec.count));
-                    return .INTERPRET_RUNTIME_ERROR;
-                }
-                if (!value.is_prim_num()) {
-                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Value must be a number.", .{});
-                    return .INTERPRET_RUNTIME_ERROR;
-                }
-                vec.set(@intCast(idx), value.as_num_double());
                 push(value);
             },
             .OBJ_HASH_TABLE => {
@@ -3023,33 +2883,6 @@ fn setIndexed(target: Value, index: Value, value: Value) InterpretResult {
                 }
 
                 _ = table.put(key_str, value);
-                push(value);
-            },
-            .OBJ_MATRIX_ROW => {
-                const matrix_row: *object_h.MatrixRow = @ptrCast(@alignCast(target.as.obj));
-                if (!index.is_int()) {
-                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Matrix column index must be an integer.", .{});
-                    return .INTERPRET_RUNTIME_ERROR;
-                }
-                if (!value.is_prim_num()) {
-                    typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Matrix elements must be numbers.", .{});
-                    return .INTERPRET_RUNTIME_ERROR;
-                }
-                var col = index.as_int();
-
-                // MufiZ now uses 0-based indexing (like most programming languages)
-                // col is already 0-based, no conversion needed
-
-                // Handle negative indices (from end)
-                if (col < 0) col += @intCast(matrix_row.matrix.cols);
-
-                if (col < 0 or col >= @as(i32, @intCast(matrix_row.matrix.cols))) {
-                    typedRuntimeError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Matrix column index out of bounds.", .{});
-                    return .INTERPRET_RUNTIME_ERROR;
-                }
-
-                const val = @as(f64, @floatCast(value.as_num_double()));
-                matrix_row.set(@intCast(col), val);
                 push(value);
             },
             else => {
@@ -3137,7 +2970,7 @@ fn opFVector() InterpretResult {
     const count = frame.ip[0];
     frame.ip += 1;
 
-    const vector = FloatVector.init(count);
+    const vector = Tensor.vectorInit(count);
     var i: i32 = @intCast(count);
     while (i > 0) : (i -= 1) {
         const val = peek(@intCast(i - 1));
@@ -3158,10 +2991,10 @@ fn opMatrix() InterpretResult {
     const cols = frame.ip[1];
     frame.ip += 2;
 
-    const matrix = Matrix.init(rows, cols);
+    const matrix = Tensor.initMatrix(rows, cols);
 
     // Pop values from stack in reverse order (last pushed = first row)
-    const total_elements = rows * cols;
+    const total_elements = @as(usize, rows) * @as(usize, cols);
     var i: usize = 0;
     while (i < total_elements) {
         const val = peek(@intCast(total_elements - 1 - i));
@@ -3735,7 +3568,7 @@ fn opGetMatrixFlat() InterpretResult {
     const index = pop();
     const target = pop();
 
-    if (!target.is_obj() or !object_h.isObjType(target, .OBJ_MATRIX)) {
+    if (!target.is_matrix()) {
         typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Operand must be a matrix.", .{});
         return .INTERPRET_RUNTIME_ERROR;
     }
@@ -3745,7 +3578,7 @@ fn opGetMatrixFlat() InterpretResult {
         return .INTERPRET_RUNTIME_ERROR;
     }
 
-    const matrix: *object_h.Matrix = @ptrCast(@alignCast(target.as.obj));
+    const matrix: *object_h.Tensor = @ptrCast(@alignCast(target.as.obj));
     const idx = index.as_int();
     const total_elements = matrix.data.len;
 

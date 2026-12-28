@@ -40,3 +40,190 @@ fun check_conversion() {
 
 check_growth();
 check_conversion();
+
+fun check_legacy_numeric_operations() {
+    var input = {1, 2, 3};
+    var other = {3, 4, 5};
+    var a = nd.from_vector(input);
+    var b = nd.from_vector(other);
+    assert(coll.dot(input, other), nd.dot(a, b));
+    assert(coll.distance({0, 0}, {3, 4}), nd.distance(nd.from_vector({0, 0}), nd.from_vector({3, 4})));
+    assert(nd.all(nd.from_vector(coll.lerp(input, other, 0.5)) == nd.lerp(a, b, 0.5)), true);
+    assert(nd.all(nd.from_vector(coll.cross(input, other)) == nd.cross(a, b)), true);
+    assert(nd.all(nd.from_vector(coll.cumsum(input)) == nd.cumsum(a)), true);
+    assert(nd.all(nd.from_vector(coll.cumprod(input)) == nd.cumprod(a)), true);
+    assert(nd.all(nd.from_vector(coll.diff(input)) == nd.diff(a)), true);
+    assert(input, {1, 2, 3});
+}
+
+check_legacy_numeric_operations();
+
+
+fun check_legacy_ordered_statistics() {
+    var input = {5, 2, 5, 1, 2, 9};
+    var a = nd.from_vector(input);
+    assert(coll.mode(input), nd.mode(a));
+    assert(coll.median(input), nd.median(a));
+    assert(coll.median({9, 1, 3}), 3);
+    assert(coll.quantile(input, 0.25), nd.quantile(a, 0.25));
+    assert(coll.percentile(input, 75), nd.percentile(a, 75));
+    assert(input, {5, 2, 5, 1, 2, 9});
+}
+
+check_legacy_ordered_statistics();
+
+fun check_legacy_histogram_and_windows() {
+    var input = {1, 2, 3, 4, 5};
+    var a = nd.from_vector(input);
+    assert(coll.histogram(input, 2), {2, 3});
+    assert(nd.all(nd.from_vector(coll.histogram(input, 2)) == nd.histogram(a, 2)), true);
+    assert(coll.histogram({3, 3, 3}, 2), {3, 0});
+    assert(nd.all(nd.from_vector(coll.moving_average(input, 3)) == nd.moving_average(a, 3)), true);
+}
+
+check_legacy_histogram_and_windows();
+
+fun check_legacy_paired_statistics() {
+    var input = {1, 2, 3};
+    var other = {2, 4, 6};
+    var a = nd.from_vector(input);
+    var b = nd.from_vector(other);
+    assert(coll.covariance(input, other), nd.covariance(a, b));
+    assert(coll.correlation(input, other), 2 / 3.0);
+}
+
+check_legacy_paired_statistics();
+
+assert(coll.linspace(1, 5, 3), nd.to_vector(nd.linspace(1, 5, 3)));
+assert(coll.linspace(5, 1, 3), {5, 3, 1});
+assert(coll.linspace(5, 1, 1), {5});
+assert(coll.linspace(5, 1, 0).len(), 0);
+
+fun check_legacy_vector_operators() {
+    var left = {2, 4, 6, 8, 10};
+    var right = {2, 2, 3, 4, 5};
+    var a = nd.from_vector(left);
+    var b = nd.from_vector(right);
+    assert(nd.all(nd.from_vector(left + right) == a + b), true);
+    assert(nd.all(nd.from_vector(left - right) == a - b), true);
+    assert(nd.all(nd.from_vector(left * right) == a * b), true);
+    assert(nd.all(nd.from_vector(left / right) == a / b), true);
+    assert(nd.all(nd.from_vector(left * 2) == a * 2), true);
+}
+
+check_legacy_vector_operators();
+
+fun check_legacy_reductions() {
+    var vector = {6, 2, 4, 8, 0};
+    var a = nd.from_vector(vector);
+    assert(coll.sum(vector), nd.sum(a));
+    assert(coll.mean(vector), nd.mean(a));
+    assert(coll.vari(vector), nd.sample_variance(a));
+    assert(coll.minl(vector), nd.min(a));
+    assert(coll.maxl(vector), nd.max(a));
+}
+
+check_legacy_reductions();
+
+fun check_legacy_projection() {
+    var vector = {3, 4};
+    var axis = {1, 0};
+    var a = nd.from_vector(vector);
+    var b = nd.from_vector(axis);
+    assert(nd.all(nd.from_vector(coll.project(vector, axis)) == nd.project(a, b)), true);
+    assert(nd.all(nd.from_vector(coll.reject(vector, axis)) == nd.reject(a, b)), true);
+    assert(coll.normalize({0, 2}), {0, 1});
+}
+
+check_legacy_projection();
+
+fun check_growable_array() {
+    var buffer = nd.growable(1);
+    assert(buffer.is_empty(), true);
+    buffer.push(2, 4, 6);
+    assert(buffer.len(), 3);
+    assert(nd.sum(buffer), 12);
+    assert(buffer[1], 4);
+    assert(buffer.pop(), 6);
+    assert(nd.shape(buffer), {2});
+    buffer.clear();
+    assert(buffer.len(), 0);
+    buffer.push(8);
+    assert(buffer[0], 8);
+}
+
+check_growable_array();
+
+fun check_array_row_view() {
+    var parent = nd.zeros({2, 3});
+    var row = parent[-1];
+    parent[0][0] = 5;
+    assert(parent[0, 0], 5);
+    row[1] = 9;
+    assert(parent[1, 1], 9);
+    parent[1, 2] = 7;
+    assert(row[2], 7);
+
+    var mask = nd.full({2, 2}, false);
+    var mask_row = mask[0];
+    mask_row[1] = true;
+    assert(mask[0, 1], true);
+}
+
+check_array_row_view();
+
+fun make_detached_row() {
+    var source = nd.full({2, 2}, 6);
+    return nd.row_view(source, 1);
+}
+
+var retained_row = make_detached_row();
+retained_row[0] = 11;
+assert(retained_row[0], 11);
+assert(retained_row[1], 6);
+
+var dims = nd.growable();
+dims.push(2, 3);
+var constructed = nd.zeros(dims);
+assert(nd.shape(constructed), {2, 3});
+var coordinates = nd.arange(2);
+nd.set(constructed, coordinates, 19);
+assert(nd.get(constructed, coordinates), 19);
+assert(constructed[0, 1], 19);
+assert(nd.shape(nd.reshape(constructed, nd.full({1}, 6))), {6});
+
+var order = nd.arange(1, -1, -1);
+assert(nd.shape(nd.transpose(constructed, order)), {3, 2});
+var axis = nd.zeros({1});
+var samples = nd.arange(4);
+assert(nd.tensordot(samples, samples, axis, axis), 14);
+var parts = nd.split_at(samples, nd.full({1}, 2));
+assert(parts[1][0], 2);
+assert(nd.from_vector(samples)[3], 3);
+
+assert(constructed[coordinates], 19);
+constructed[coordinates] = 23;
+assert(constructed[0, 1], 23);
+var copied_matrix = nd.from_matrix(constructed);
+copied_matrix[coordinates] = 29;
+assert(constructed[coordinates], 23);
+assert(copied_matrix[coordinates], 29);
+
+var squares = nd.from_vector({0, 1, 4, 9, 16});
+assert(vec_sqrt(squares), {0, 1, 2, 3, 4});
+
+fun check_vector_constructors() {
+    var literal = {1, 2, 3};
+    assert(nd.sum(literal), 6);
+    literal.push(4);
+    assert(nd.sum(literal), 10);
+    assert(nd.shape(literal), {4});
+    var constructed_vector = coll.fvec(1);
+    constructed_vector.push(3, 5);
+    assert(nd.sum(constructed_vector), 8);
+    assert(constructed_vector.pop(), 5);
+    assert(nd.shape(constructed_vector), {1});
+    assert(nd.sum(coll.linspace(1, 3, 3)), 6);
+}
+
+check_vector_constructors();

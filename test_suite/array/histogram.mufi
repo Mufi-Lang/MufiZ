@@ -35,3 +35,64 @@ fun check_label_counts() {
 
 check_custom_bins();
 check_label_counts();
+
+fun check_digitize() {
+    var a = nd.reshape(nd.from_vector({-1, 0, 1, 3, 5, 6}), {2, 3});
+    var bounds = nd.from_vector({0, 1, 5});
+    var bins = nd.digitize(a, bounds);
+    assert(nd.shape(bins), {2, 3});
+    assert(nd.all(nd.flatten(bins) == nd.from_vector({0, 1, 2, 2, 3, 3})), true);
+    assert(nd.all(nd.flatten(nd.digitize(a, bounds, true)) == nd.from_vector({0, 0, 1, 2, 2, 3})), true);
+    assert(nd.all(nd.digitize(a, nd.flip(bounds)) == 3 - bins), true);
+    assert(nd.all(nd.digitize(a, nd.zeros({0})) == 0), true);
+    var nan = nd.ln(nd.from_vector({-1}))[0];
+    assert(nd.digitize(nd.from_vector({nan}), bounds)[0], 3);
+}
+
+check_digitize();
+
+fun check_weighted_counts() {
+    var labels = nd.from_vector({2, 0, 2, 1});
+    var weights = nd.from_vector({1.5, 4, -2, 0.25});
+    assert(nd.all(nd.bincount(labels, 5, weights) == nd.from_vector({4, 0.25, -0.5, 0, 0})), true);
+    assert(nd.all(nd.bincount(labels, 0, nd.ones({4})) == nd.bincount(labels)), true);
+    assert(nd.all(nd.bincount(nd.zeros({0}), 2, nd.zeros({0})) == 0), true);
+}
+
+check_weighted_counts();
+
+fun check_weighted_histogram() {
+    var a = nd.reshape(nd.from_vector({-1, 0, 1, 2, 3, 4}), {2, 3});
+    var weights = nd.reshape(nd.from_vector({99, 2, 4, -1, 8, 99}), {2, 3});
+    var bounds = nd.from_vector({0, 1, 3});
+    assert(nd.all(nd.histogram_edges(a, bounds, weights) == nd.from_vector({2, 11})), true);
+    assert(nd.all(nd.histogram_edges(a, bounds, nd.ones({2, 3})) == nd.histogram_edges(a, bounds)), true);
+    assert(nd.all(nd.histogram_edges(nd.zeros({0}), bounds, nd.zeros({0})) == 0), true);
+}
+
+check_weighted_histogram();
+
+fun check_one_hot() {
+    var labels = nd.reshape(nd.from_vector({2, 0, 1, 2}), {2, 2});
+    var encoded = nd.one_hot(labels, 3);
+    assert(nd.shape(encoded), {2, 2, 3});
+    assert(nd.all(nd.argmax(encoded, -1) == labels), true);
+    assert(nd.all(nd.sum(encoded, -1) == 1), true);
+    assert(nd.shape(nd.one_hot(nd.zeros({0, 2}), 3)), {0, 2, 3});
+    assert(nd.all(nd.one_hot(nd.zeros({2}), 1) == 1), true);
+}
+
+check_one_hot();
+
+fun check_confusion_matrix() {
+    var actual = nd.reshape(nd.from_vector({0, 0, 1, 2, 2, 2}), {2, 3});
+    var predicted = nd.reshape(nd.from_vector({0, 2, 1, 0, 0, 2}), {2, 3});
+    var counts = nd.confusion_matrix(actual, predicted, 3);
+    assert(nd.shape(counts), {3, 3});
+    assert(nd.all(nd.flatten(counts) == nd.from_vector({1, 0, 1, 0, 1, 0, 2, 0, 1})), true);
+    assert(nd.sum(counts), 6);
+    assert(nd.trace(counts), 3);
+    assert(nd.all(nd.confusion_matrix(nd.zeros({0, 2}), nd.zeros({0, 2}), 2) == 0), true);
+}
+
+check_confusion_matrix();

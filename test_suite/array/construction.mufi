@@ -19,7 +19,7 @@ var cube = nd.reshape(rows, {1, 2, 3});
 assert(nd.shape(cube), {1, 2, 3});
 assert(nd.get(cube, {0, 1, 2}), 90);
 var dimensions = nd.shape(cube);
-dimensions.set(2, 10);
+dimensions[2] = 10;
 assert(nd.shape(cube), {1, 2, 3});
 
 var matrix = linear.zeros(2, 3);
@@ -41,3 +41,24 @@ assert(nd.get(initialized, {1, 0, 3}), 8);
 var empty = nd.from_vector({});
 assert(nd.shape(empty), {0});
 assert(nd.shape(nd.reshape(empty, {2, 0, 3})), {2, 0, 3});
+
+var legacy_matrix = linear.zeros(2, 3);
+var legacy_row = legacy_matrix[-1];
+legacy_row[-1] = 31;
+assert(legacy_matrix[1][2], 31);
+legacy_matrix[1][0] = 17;
+assert(legacy_row[0], 17);
+assert(nd.sum(legacy_row), 48);
+
+fun check_matrix_constructors() {
+    var literal_matrix = [[1, 2], [3, 4]];
+    assert(nd.sum(literal_matrix), 10);
+    assert(nd.get(literal_matrix, {1, 0}), 3);
+    nd.set(literal_matrix, {1, 0}, 7);
+    assert(literal_matrix[1][0], 7);
+    assert(nd.sum(linear.ones(2, 3)), 6);
+    var doubled = literal_matrix + literal_matrix;
+    assert(nd.sum(doubled * linear.eye(2)), 28);
+}
+
+check_matrix_constructors();

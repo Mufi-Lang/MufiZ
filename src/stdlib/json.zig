@@ -1,3 +1,4 @@
+const Tensor = object_h.Tensor;
 const array_sequence = @import("array_sequence.zig");
 const execution = @import("../execution.zig");
 const serde = @import("../serde.zig");
@@ -13,7 +14,6 @@ const OneAny = stdlib_core.OneAny;
 const object_h = @import("../object.zig");
 const ObjString = object_h.ObjString;
 const ObjHashTable = object_h.ObjHashTable;
-const FloatVector = object_h.FloatVector;
 
 // JSON parser state
 const JsonParser = struct {
@@ -146,7 +146,7 @@ const JsonParser = struct {
         // Empty array
         if (self.peek() == ']') {
             _ = self.advance();
-            const empty_vector = FloatVector.init(0);
+            const empty_vector = Tensor.vectorInit(0);
             return Value.init_obj(@ptrCast(empty_vector));
         }
 
@@ -168,7 +168,7 @@ const JsonParser = struct {
             }
         }
 
-        // Check if all values are numbers - if so, use FloatVector (true arrays)
+        // Check if all values are numbers - if so, use numeric vector (true arrays)
         var all_numbers = true;
         for (array_values.items) |val| {
             if (!val.is_prim_num()) {
@@ -178,7 +178,7 @@ const JsonParser = struct {
         }
 
         if (all_numbers) {
-            const vector = FloatVector.init(@intCast(array_values.items.len));
+            const vector = Tensor.vectorInit(@intCast(array_values.items.len));
             for (array_values.items) |val| {
                 const num_val = val.as_num_double();
                 vector.push(num_val);
@@ -349,8 +349,8 @@ const JsonStringifier = struct {
                 } else if (value.is_obj_type(.OBJ_HASH_TABLE)) {
                     const hash_table = @as(*ObjHashTable, @ptrCast(@alignCast(value.as.obj)));
                     try self.stringifyObject(hash_table);
-                } else if (value.is_obj_type(.OBJ_FVECTOR)) {
-                    const vector = @as(*FloatVector, @ptrCast(@alignCast(value.as.obj)));
+                } else if (value.is_fvec()) {
+                    const vector = @as(*Tensor, @ptrCast(@alignCast(value.as.obj)));
                     try self.stringifyArray(vector);
                 } else if (value.is_obj_type(.OBJ_TENSOR)) {
                     try array_sequence.append(&self.buffer, self.allocator, value.as_tensor(), .{
@@ -432,18 +432,12 @@ const JsonStringifier = struct {
         try self.buffer.append(self.allocator, '}');
     }
 
-    fn stringifyArray(self: *JsonStringifier, vector: *FloatVector) serde.SerdeError!void {
+    fn stringifyArray(self: *JsonStringifier, vector: *Tensor) serde.SerdeError!void {
         try self.buffer.append(self.allocator, '[');
 
-        for (0..vector.count) |i| {
-            if (i > 0) {
-                try self.buffer.append(self.allocator, ',');
-            }
-            const val = vector.data[i];
-            if (execution.active != null and !std.math.isFinite(val)) return error.UnsupportedType;
-            const val_str = try std.fmt.allocPrint(self.allocator, "{d}", .{val});
-            defer self.allocator.free(val_str);
-            try self.buffer.appendSlice(self.allocator, val_str);
+        for (vector.elements(), 0..) |value, index| {
+            if (index != 0) try self.buffer.append(self.allocator, ',');
+            try array_sequence.appendNumber(&self.buffer, self.allocator, value, if (execution.active != null) .reject else .raw);
         }
 
         try self.buffer.append(self.allocator, ']');

@@ -33,7 +33,7 @@ pub const SimpleType = enum(u8) {
 
     // Collections
     Array = 6,
-    Vector = 7, // FloatVector (homogeneous float array)
+    Vector = 7, // numeric vector (homogeneous float array)
     Matrix = 8,
     Table = 9, // Hash table
 

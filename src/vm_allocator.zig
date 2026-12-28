@@ -25,12 +25,10 @@ pub fn getStrategyForObject(obj_type: ObjType) AllocationStrategy {
         .OBJ_CLASS => .dynamic,
         .OBJ_INSTANCE => .dynamic,
         .OBJ_BOUND_METHOD => .dynamic,
-        .OBJ_FVECTOR => .dynamic,
         .OBJ_HASH_TABLE => .dynamic,
         .OBJ_LINKED_LIST => .dynamic,
         .OBJ_PAIR => .dynamic,
         .OBJ_RANGE => .dynamic,
-        .OBJ_MATRIX => .dynamic,
     };
 }
 

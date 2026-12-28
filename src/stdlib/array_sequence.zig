@@ -2,8 +2,10 @@ const std = @import("std");
 const Tensor = @import("../objects/tensor.zig").Tensor;
 const SerdeError = @import("../serde.zig").SerdeError;
 
+pub const Nonfinite = enum { reject, json_null, yaml, raw };
+
 pub const Options = struct {
-    nonfinite: enum { reject, json_null, yaml } = .reject,
+    nonfinite: Nonfinite = .reject,
     spaced: bool = false,
     indent: ?[]const u8 = null,
     depth: usize = 0,
@@ -43,20 +45,26 @@ fn appendAxis(
         } else if (array.dtype == .boolean) {
             try output.appendSlice(allocator, if (array.mask_data[position]) "true" else "false");
         } else {
-            const value = array.data[position];
-            if (std.math.isFinite(value)) {
-                try output.print(allocator, "{d}", .{value});
-            } else switch (options.nonfinite) {
-                .reject => return error.UnsupportedType,
-                .json_null => try output.appendSlice(allocator, "null"),
-                .yaml => try output.appendSlice(allocator, if (std.math.isNan(value)) ".nan" else if (value < 0) "-.inf" else ".inf"),
-            }
+            try appendNumber(output, allocator, array.data[position], options.nonfinite);
         }
     }
     if (array.shape[axis] != 0) {
         if (options.indent) |indent| try newline(output, allocator, indent, options.depth + axis);
     }
     try output.append(allocator, ']');
+}
+
+pub fn appendNumber(output: *std.ArrayList(u8), allocator: std.mem.Allocator, value: f64, nonfinite: Nonfinite) SerdeError!void {
+    if (std.math.isFinite(value) or nonfinite == .raw) {
+        try output.print(allocator, "{d}", .{value});
+        return;
+    }
+    switch (nonfinite) {
+        .reject => return error.UnsupportedType,
+        .json_null => try output.appendSlice(allocator, "null"),
+        .yaml => try output.appendSlice(allocator, if (std.math.isNan(value)) ".nan" else if (value < 0) "-.inf" else ".inf"),
+        .raw => unreachable,
+    }
 }
 
 fn newline(output: *std.ArrayList(u8), allocator: std.mem.Allocator, indent: []const u8, depth: usize) !void {

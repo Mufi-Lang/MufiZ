@@ -22,3 +22,31 @@ close(nd.stddev(large) / big, 1);
 assert(numbers.isinf(nd.variance(large)), true);
 var infinity = nd.cond(nd.zeros({1, 1}));
 assert(numbers.isnan(nd.stddev(nd.from_vector({1, infinity}))), true);
+
+fun check_zscore() {
+    var a = nd.reshape(nd.from_vector({1, 3, 5, 7}), {2, 2});
+    var rows = nd.zscore(a);
+    assert(nd.all(nd.flatten(rows) == nd.from_vector({-1, 1, -1, 1})), true);
+    var columns = nd.zscore(a, 0);
+    assert(nd.all(nd.flatten(columns) == nd.from_vector({-1, -1, 1, 1})), true);
+    assert(nd.all(nd.isnan(nd.zscore(nd.ones({2, 2})))), true);
+    assert(nd.shape(nd.zscore(nd.zeros({2, 0}))), {2, 0});
+    var huge = numbers.exp(709) * 2;
+    assert(nd.max(nd.abs(nd.zscore(nd.from_vector({-huge, huge})) - nd.from_vector({-1, 1}))) < 0.000000001, true);
+    var inf = nd.exp(nd.full({1}, 1000))[0];
+    assert(nd.all(nd.isnan(nd.zscore(nd.from_vector({1, inf})))), true);
+}
+
+check_zscore();
+
+fun check_sample_statistics() {
+    var a = nd.reshape(nd.from_vector({1, 3, 5, 7}), {2, 2});
+    close(nd.sample_variance(a), 20.0 / 3.0);
+    assert(nd.all(nd.sample_variance(a, -1) == 2), true);
+    close(nd.sample_stddev(a, 0)[0], numbers.sqrt(8));
+    assert(numbers.isnan(nd.sample_stddev(nd.ones({1}))), true);
+    assert(nd.shape(nd.sample_variance(nd.zeros({0, 2}), 1)), {0});
+    assert(nd.sample_variance(nd.ones({2})), 0);
+}
+
+check_sample_statistics();

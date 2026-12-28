@@ -24,3 +24,33 @@ var nan = infinity - infinity;
 assert(numbers.isnan(nd.quantile(nd.from_vector({1, nan}), 0)), true);
 assert(nd.quantile(nd.from_vector({1, infinity}), 0), 1);
 assert(numbers.isinf(nd.median(nd.from_vector({infinity, infinity}))), true);
+
+fun check_ranges() {
+    var a = nd.reshape(nd.from_vector({1, 2, 3, 4, 10, 12, 14, 16}), {2, 4});
+    assert(nd.ptp(a), 15);
+    assert(nd.all(nd.ptp(a, -1) == nd.from_vector({3, 6})), true);
+    assert(nd.all(nd.iqr(a, 1) == nd.from_vector({1.5, 3})), true);
+    assert(nd.iqr(a), nd.percentile(a, 75) - nd.percentile(a, 25));
+    assert(nd.ptp(nd.ones({1})), 0);
+    assert(nd.iqr(nd.ones({1})), 0);
+    assert(nd.shape(nd.iqr(nd.zeros({0, 2}), 1)), {0});
+    var nan = nd.ln(nd.from_vector({-1}))[0];
+    assert(numbers.isnan(nd.ptp(nd.from_vector({0, nan}))), true);
+    assert(numbers.isnan(nd.iqr(nd.from_vector({0, nan}))), true);
+}
+
+check_ranges();
+
+fun check_median_abs_deviation() {
+    var a = nd.reshape(nd.from_vector({1, 2, 3, 100, 4, 6, 8, 10}), {2, 4});
+    assert(nd.median_abs_deviation(nd.from_vector({1, 2, 3, 100})), 1);
+    assert(nd.all(nd.median_abs_deviation(a, -1) == nd.from_vector({1, 2})), true);
+    assert(nd.all(nd.median_abs_deviation(a, 0) == nd.from_vector({1.5, 2, 2.5, 45})), true);
+    assert(nd.median_abs_deviation(nd.ones({3})), 0);
+    assert(nd.shape(nd.median_abs_deviation(nd.zeros({0, 2}), 1)), {0});
+    var nan = nd.ln(nd.from_vector({-1}))[0];
+    assert(numbers.isnan(nd.median_abs_deviation(nd.from_vector({1, nan}))), true);
+    assert(a[0, 3], 100);
+}
+
+check_median_abs_deviation();

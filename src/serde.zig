@@ -1,3 +1,4 @@
+const Tensor = object_h.Tensor;
 const system = @import("system.zig");
 
 /// MufiZ Serialization/Deserialization (Serde) Interface
@@ -30,8 +31,6 @@ const ObjType = object_h.ObjType;
 const ObjString = object_h.ObjString;
 const ObjHashTable = object_h.ObjHashTable;
 const LinkedList = object_h.LinkedList;
-const FloatVector = object_h.FloatVector;
-const Matrix = object_h.Matrix;
 const ObjRange = object_h.ObjRange;
 const ObjPair = object_h.ObjPair;
 
@@ -394,14 +393,12 @@ pub fn isSerializableObjType(obj_type: ObjType) bool {
         .OBJ_STRING => true,
         .OBJ_HASH_TABLE => true,
         .OBJ_LINKED_LIST => true,
-        .OBJ_FVECTOR => true,
-        .OBJ_MATRIX => true,
+        .OBJ_TENSOR => true,
         .OBJ_RANGE => true,
         .OBJ_PAIR => true,
         // Functions and other runtime objects are generally not serializable
         .OBJ_FUNCTION, .OBJ_CLOSURE, .OBJ_NATIVE, .OBJ_UPVALUE, .OBJ_BOUND_METHOD => false,
         .OBJ_CLASS, .OBJ_INSTANCE => false, // Could be supported in the future
-        .OBJ_MATRIX_ROW => false, // Views are not serializable
     };
 }
 
@@ -434,18 +431,6 @@ pub fn cloneValue(value: Value, allocator: std.mem.Allocator) !Value {
                     // Strings are immutable and interned, so we can share the reference
                     return value;
                 },
-                .OBJ_FVECTOR => {
-                    // Clone float vector using proper constructor
-                    const original = @as(*FloatVector, @ptrCast(@alignCast(obj)));
-                    const new_vector = FloatVector.init(original.size);
-                    
-                    // Copy data
-                    new_vector.count = original.count;
-                    @memcpy(new_vector.data[0..original.count], original.data[0..original.count]);
-                    new_vector.sorted = original.sorted;
-                    
-                    return Value.init_obj(@as(*Obj, @ptrCast(new_vector)));
-                },
                 .OBJ_HASH_TABLE => {
                     // Clone hash table using proper constructor
                     const original = @as(*ObjHashTable, @ptrCast(@alignCast(obj)));
@@ -459,16 +444,12 @@ pub fn cloneValue(value: Value, allocator: std.mem.Allocator) !Value {
                     }
                     return Value.init_obj(@as(*Obj, @ptrCast(new_table)));
                 },
-                .OBJ_MATRIX => {
-                    // Clone matrix using proper constructor
-                    const original = @as(*Matrix, @ptrCast(@alignCast(obj)));
-                    const new_matrix = Matrix.init(original.rows, original.cols);
-                    
-                    // Copy data
-                    const total_size = original.rows * original.cols;
-                    @memcpy(new_matrix.data[0..total_size], original.data[0..total_size]);
-                    
-                    return Value.init_obj(@as(*Obj, @ptrCast(new_matrix)));
+                .OBJ_TENSOR => {
+                    const source = value.as_tensor();
+                    if (source.vector_compat) return Value.init_obj(@ptrCast(source.vectorClone()));
+                    const result = try source.reshapeChecked(source.shape);
+                    result.matrix_compat = source.matrix_compat;
+                    return Value.init_obj(@ptrCast(result));
                 },
                 .OBJ_LINKED_LIST => {
                     // Clone linked list using proper constructor
@@ -565,15 +546,6 @@ pub const testing = struct {
                 const str_b = @as(*ObjString, @ptrCast(@alignCast(b)));
                 return std.mem.eql(u8, str_a.chars, str_b.chars);
             },
-            .OBJ_FVECTOR => {
-                const vec_a = @as(*FloatVector, @ptrCast(@alignCast(a)));
-                const vec_b = @as(*FloatVector, @ptrCast(@alignCast(b)));
-                if (vec_a.count != vec_b.count) return false;
-                for (0..vec_a.count) |i| {
-                    if (vec_a.data[i] != vec_b.data[i]) return false;
-                }
-                return true;
-            },
             .OBJ_HASH_TABLE => {
                 const table_a = @as(*ObjHashTable, @ptrCast(@alignCast(a)));
                 const table_b = @as(*ObjHashTable, @ptrCast(@alignCast(b)));
@@ -586,13 +558,13 @@ pub const testing = struct {
                 }
                 return true;
             },
-            .OBJ_MATRIX => {
-                const mat_a = @as(*Matrix, @ptrCast(@alignCast(a)));
-                const mat_b = @as(*Matrix, @ptrCast(@alignCast(b)));
-                if (mat_a.rows != mat_b.rows or mat_a.cols != mat_b.cols) return false;
-                const size = mat_a.rows * mat_a.cols;
-                for (0..size) |i| {
-                    if (mat_a.data[i] != mat_b.data[i]) return false;
+            .OBJ_TENSOR => {
+                const left: *object_h.Tensor = @ptrCast(@alignCast(a));
+                const right: *object_h.Tensor = @ptrCast(@alignCast(b));
+                if (left.dtype != right.dtype or !std.mem.eql(usize, left.shape, right.shape)) return false;
+                if (left.dtype == .boolean) return std.mem.eql(bool, left.mask_data, right.mask_data);
+                for (left.data, right.data) |x, y| {
+                    if (x != y) return false;
                 }
                 return true;
             },

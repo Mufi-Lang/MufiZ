@@ -28,3 +28,47 @@ close(nd.correlation(narrow, -narrow), -1);
 
 var infinity = nd.cond(nd.zeros({1, 1}));
 assert(numbers.isnan(nd.correlation(nd.from_vector({0, infinity, 1}), a)), true);
+
+fun check_sample_covariance() {
+    var x = nd.from_vector({1, 2, 3});
+    var y = nd.from_vector({2, 4, 6});
+    close(nd.sample_covariance(x, y), 2);
+    close(nd.sample_covariance(x, x), nd.sample_variance(x));
+    close(nd.sample_covariance(wide, narrow), 2);
+    assert(nd.sample_covariance(x, nd.ones({3})), 0);
+    assert(numbers.isnan(nd.sample_covariance(nd.ones({1}), nd.ones({1}))), true);
+}
+
+check_sample_covariance();
+
+fun check_covariance_matrix() {
+    var data = nd.reshape(nd.from_vector({1, 2, 5, 2, 4, 5, 3, 6, 5}), {3, 3});
+    var result = nd.covariance_matrix(data, true);
+    assert(nd.shape(result), {3, 3});
+    close(result[0, 0], 1);
+    close(result[0, 1], 2);
+    close(result[1, 0], 2);
+    close(result[1, 1], 4);
+    assert(result[2, 1], 0);
+    close(nd.covariance_matrix(data)[0, 1], 4.0 / 3.0);
+    assert(nd.all(nd.isnan(nd.covariance_matrix(nd.ones({1, 2}), true))), true);
+    assert(nd.shape(nd.covariance_matrix(nd.zeros({2, 0}))), {0, 0});
+}
+
+check_covariance_matrix();
+
+fun check_correlation_matrix() {
+    var data = nd.reshape(nd.from_vector({1, -2, 5, 2, -4, 5, 3, -6, 5}), {3, 3});
+    var result = nd.correlation_matrix(data);
+    assert(nd.shape(result), {3, 3});
+    close(result[0, 0], 1);
+    close(result[0, 1], -1);
+    close(result[1, 0], -1);
+    assert(numbers.isnan(result[2, 0]), true);
+    assert(numbers.isnan(result[0, 2]), true);
+    assert(numbers.isnan(result[2, 2]), true);
+    assert(nd.shape(nd.correlation_matrix(nd.zeros({2, 0}))), {0, 0});
+    assert(nd.all(nd.isnan(nd.correlation_matrix(nd.ones({1, 2})))), true);
+}
+
+check_correlation_matrix();

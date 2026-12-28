@@ -1,3 +1,4 @@
+const Tensor = object_h.Tensor;
 const std = @import("std");
 
 const reallocate = @import("../memory.zig").reallocate;
@@ -5,7 +6,6 @@ const allocateObject = @import("../object.zig").allocateObject;
 const object_h = @import("../object.zig");
 const Obj = object_h.Obj;
 const ObjString = object_h.ObjString;
-const FloatVector = object_h.FloatVector;
 const fvector = @import("../objects/fvec.zig");
 const value_h = @import("../value.zig");
 const Value = value_h.Value;
@@ -137,7 +137,7 @@ pub const ObjRange = struct {
         return self.current <= end_value;
     }
 
-    /// Return a FloatVector with all values in the range
+    /// Return a numeric vector with all values in the range
     pub fn to_array(self: Self) Value {
         const len = self.length();
         if (len <= 0) {
@@ -145,7 +145,7 @@ pub const ObjRange = struct {
         }
 
         // Create a new float vector with the appropriate capacity
-        const vector = fvector.FloatVector.init(@intCast(len));
+        const vector = Tensor.vectorInit(@intCast(len));
 
         // Fill the vector with values from the range
         var current = self.start;

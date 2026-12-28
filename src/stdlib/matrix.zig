@@ -1,9 +1,10 @@
+const Tensor = object_h.Tensor;
 const std = @import("std");
 const execution = @import("../execution.zig");
 const stdlib_core = @import("../stdlib_core.zig");
 const Value = @import("../value.zig").Value;
 const object_h = @import("../object.zig");
-const Matrix = object_h.Matrix;
+const MatrixOps = @import("../objects/matrix.zig").MatrixOps;
 
 const DefineFunction = stdlib_core.DefineFunction;
 const ParamSpec = stdlib_core.ParamSpec;
@@ -34,28 +35,28 @@ fn createMatrix(argc: i32, args: [*]Value, comptime constructor: anytype) Value 
 fn eye_impl(argc: i32, args: [*]Value) Value {
     const rows = args[0].as_int();
     const dims = checkedDimensions(rows, if (argc == 1) rows else args[1].as_int()) orelse return Value.init_nil();
-    const result = Matrix.zeros(dims.rows, dims.cols);
+    const result = MatrixOps.zeros(dims.rows, dims.cols);
     for (0..@min(dims.rows, dims.cols)) |i| result.set(i, i, 1.0);
     return Value.init_obj(@ptrCast(result));
 }
 
 fn ones_impl(argc: i32, args: [*]Value) Value {
-    return createMatrix(argc, args, Matrix.ones);
+    return createMatrix(argc, args, MatrixOps.ones);
 }
 
 fn zeros_impl(argc: i32, args: [*]Value) Value {
-    return createMatrix(argc, args, Matrix.zeros);
+    return createMatrix(argc, args, MatrixOps.zeros);
 }
 
 fn rand_impl(argc: i32, args: [*]Value) Value {
-    return createMatrix(argc, args, Matrix.rand);
+    return createMatrix(argc, args, MatrixOps.rand);
 }
 
 fn randn_impl(argc: i32, args: [*]Value) Value {
-    return createMatrix(argc, args, Matrix.randn);
+    return createMatrix(argc, args, MatrixOps.randn);
 }
 
-fn requireFinite(matrix: *Matrix) bool {
+fn requireFinite(matrix: *Tensor) bool {
     if (execution.active == null) return true;
     for (matrix.data) |value| {
         if (!std.math.isFinite(value)) {
@@ -68,7 +69,7 @@ fn requireFinite(matrix: *Matrix) bool {
 
 fn transpose_impl(_: i32, args: [*]Value) Value {
     const matrix = args[0].as_matrix();
-    const result = matrix.transpose();
+    const result = matrix.matrixTranspose();
     return Value.init_obj(@ptrCast(result));
 }
 
@@ -104,9 +105,9 @@ fn trace_impl(_: i32, args: [*]Value) Value {
 
 fn size_impl(_: i32, args: [*]Value) Value {
     const matrix = args[0].as_matrix();
-    const dims = matrix.size();
+    const dims = matrix.matrixSize();
     // Return as a 1x2 matrix [rows, cols]
-    const result = Matrix.init(1, 2);
+    const result = MatrixOps.init(1, 2);
     result.set(0, 0, @floatFromInt(dims[0]));
     result.set(0, 1, @floatFromInt(dims[1]));
     return Value.init_obj(@ptrCast(result));
@@ -120,7 +121,7 @@ fn norm_impl(_: i32, args: [*]Value) Value {
 
 const MatrixIndex = struct { row: usize, col: usize };
 
-fn checkedIndex(matrix: *Matrix, row: i32, col: i32) ?MatrixIndex {
+fn checkedIndex(matrix: *Tensor, row: i32, col: i32) ?MatrixIndex {
     if (row < 0 or col < 0 or row >= matrix.rows or col >= matrix.cols) {
         _ = stdlib_core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Matrix index ({d}, {d}) is outside a {d} by {d} matrix.", .{ row, col, matrix.rows, matrix.cols });
         return null;
@@ -181,7 +182,7 @@ fn matrix_create_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Vector size does not match matrix dimensions", .{});
     }
 
-    const matrix = Matrix.init(rows, cols);
+    const matrix = MatrixOps.init(rows, cols);
 
     // Copy data from vector to matrix (column-major order)
     for (0..rows) |i| {
@@ -204,7 +205,7 @@ fn reshape_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Number of elements must remain the same when reshaping", .{});
     }
 
-    const result = Matrix.init(new_rows, new_cols);
+    const result = MatrixOps.init(new_rows, new_cols);
 
     // Copy data maintaining column-major order
     for (0..matrix.rows * matrix.cols) |i| {
@@ -225,7 +226,7 @@ fn rref_impl(_: i32, args: [*]Value) Value {
 
 fn rank_impl(_: i32, args: [*]Value) Value {
     const matrix = args[0].as_matrix();
-    const rank_val = matrix.rank();
+    const rank_val = matrix.matrixRank();
     return Value.init_int(@intCast(rank_val));
 }
 
@@ -258,7 +259,7 @@ fn solve_impl(_: i32, args: [*]Value) Value {
 
     if (a.rows != a.cols or a.rows != b.rows)
         return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "solve() requires a square coefficient matrix and matching right-hand rows.", .{});
-    const x = a.solveChecked(b) catch |err| switch (err) {
+    const x = a.matrixSolveChecked(b) catch |err| switch (err) {
         error.SingularMatrix => return stdlib_core.diagnosticError(error.SingularMatrix, "SINGULAR_MATRIX", "The coefficient matrix is singular.", .{}),
         error.OutOfMemory => return stdlib_core.diagnosticError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not allocate the linear solve workspace.", .{}),
         error.NumericalFailure => return stdlib_core.diagnosticError(error.NumericalFailure, "NUMERICAL_FAILURE", "A linear solve produced a non-finite intermediate or result.", .{}),

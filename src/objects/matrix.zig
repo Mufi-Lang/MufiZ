@@ -9,16 +9,9 @@ const Obj = obj_h.Obj;
 const value_h = @import("../value.zig");
 const Value = value_h.Value;
 
-/// Matrix object following Octave's matrix conventions and algorithms
-/// Matrices are stored in column-major order (Fortran-style) to match Octave
-pub const Matrix = struct {
-    obj: Obj,
-    rows: usize, // Number of rows
-    cols: usize, // Number of columns
-    data: []f64, // Alias of storage.data in legacy column-major order
-    storage: ?*Tensor,
-
-    const Self = *@This();
+/// Compatibility operations over rank-2 numeric ND-arrays.
+pub const MatrixOps = struct {
+    const Self = *Tensor;
 
     /// Create a new matrix with specified dimensions
     /// Data is initialized to zeros
@@ -28,43 +21,23 @@ pub const Matrix = struct {
             std.process.exit(1);
         }
 
-        // A row-major tensor of the transposed shape has the legacy layout.
-        const storage = Tensor.init(&.{ cols, rows });
-        return withStorage(rows, cols, storage);
+        const result = Tensor.init(&.{rows, cols});
+        result.matrix_compat = true;
+        return result;
     }
 
-    fn withStorage(rows: usize, cols: usize, storage: *Tensor) Self {
-        const matrix: Self = @ptrCast(@alignCast(allocateObjectChecked(@sizeOf(Matrix), .OBJ_MATRIX) catch @panic("Failed to allocate matrix object")));
-        matrix.rows = rows;
-        matrix.cols = cols;
-        matrix.storage = storage;
-        matrix.data = storage.data;
-        return matrix;
-    }
-
-    /// Create a matrix from existing column-major data (takes ownership).
-    pub fn fromData(rows: usize, cols: usize, data: []f64) Self {
-        return fromOwnedDataChecked(rows, cols, data) catch @panic("Failed to construct matrix from data");
-    }
-
-    fn fromOwnedDataChecked(rows: usize, cols: usize, data: []f64) error{OutOfMemory}!Self {
-        const matrix: Self = @ptrCast(@alignCast(try allocateObjectChecked(@sizeOf(Matrix), .OBJ_MATRIX)));
-        matrix.storage = null;
-        matrix.data = &.{};
-        const storage = Tensor.takeFloatsChecked(&.{ cols, rows }, data) catch |err| switch (err) {
+    fn fromOwnedDataChecked(rows: usize, cols: usize, data: []f64) !Self {
+        const result = Tensor.takeFloatsChecked(&.{rows, cols}, data) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.NumberOutOfRange, error.InvalidArgument => @panic("Matrix data size mismatch"),
+            else => unreachable,
         };
-        matrix.rows = rows;
-        matrix.cols = cols;
-        matrix.storage = storage;
-        matrix.data = storage.data;
-        return matrix;
+        result.matrix_compat = true;
+        return result;
     }
 
     /// Create identity matrix (Octave: eye(n))
     pub fn eye(n: usize) Self {
-        const matrix = Matrix.init(n, n);
+        const matrix = MatrixOps.init(n, n);
         for (0..n) |i| {
             matrix.set(i, i, 1.0);
         }
@@ -73,7 +46,7 @@ pub const Matrix = struct {
 
     /// Create matrix of ones (Octave: ones(rows, cols))
     pub fn ones(rows: usize, cols: usize) Self {
-        const matrix = Matrix.init(rows, cols);
+        const matrix = MatrixOps.init(rows, cols);
         const total_size = rows * cols;
         for (0..total_size) |i| {
             matrix.data[i] = 1.0;
@@ -83,23 +56,24 @@ pub const Matrix = struct {
 
     /// Create matrix of zeros (Octave: zeros(rows, cols))
     pub fn zeros(rows: usize, cols: usize) Self {
-        return Matrix.init(rows, cols); // Already initialized to zeros
+        return MatrixOps.init(rows, cols); // Already initialized to zeros
     }
 
     /// Create random matrix (Octave: rand(rows, cols))
     pub fn rand(rows: usize, cols: usize) Self {
-        const matrix = Matrix.init(rows, cols);
+        const matrix = MatrixOps.init(rows, cols);
         var rng = std.Random.DefaultPrng.init(0xdeadbeefcafebabe);
         const total_size = rows * cols;
         for (0..total_size) |i| {
-            matrix.data[i] = rng.random().float(f64);
+            const coordinate = matrix.indexToRowCol(i);
+            matrix.set(coordinate.row, coordinate.col, rng.random().float(f64));
         }
         return matrix;
     }
 
     /// Create random normal matrix (Octave: randn(rows, cols))
     pub fn randn(rows: usize, cols: usize) Self {
-        const matrix = Matrix.init(rows, cols);
+        const matrix = MatrixOps.init(rows, cols);
         var rng = std.Random.DefaultPrng.init(0xcafebabecafe);
         const total_size = rows * cols;
 
@@ -110,12 +84,14 @@ pub const Matrix = struct {
             const uniform2 = rng.random().float(f64);
 
             const z0 = @sqrt(-2.0 * @log(uniform1)) * @cos(2.0 * std.math.pi * uniform2);
-            matrix.data[i] = z0;
+            const first = matrix.indexToRowCol(i);
+            matrix.set(first.row, first.col, z0);
             i += 1;
 
             if (i < total_size) {
                 const z1 = @sqrt(-2.0 * @log(uniform1)) * @sin(2.0 * std.math.pi * uniform2);
-                matrix.data[i] = z1;
+                const second = matrix.indexToRowCol(i);
+                matrix.set(second.row, second.col, z1);
                 i += 1;
             }
         }
@@ -123,13 +99,6 @@ pub const Matrix = struct {
     }
 
     /// Release the facade's reference. The backing array is managed by the VM.
-    pub fn deinit(self: Self) void {
-        self.storage = null;
-        self.data = &.{};
-        self.rows = 0;
-        self.cols = 0;
-    }
-
     /// Print matrix in Octave format
     pub fn print(self: Self) void {
         output.print("\n", .{});
@@ -152,9 +121,9 @@ pub const Matrix = struct {
         };
     }
 
-    /// Convert (row, col) to linear index - column-major order
-    inline fn rowColToIndex(self: Self, row: usize, col: usize) usize {
-        return col * self.rows + row;
+    /// Convert (row, col) to the row-major storage index
+    pub inline fn rowColToIndex(self: Self, row: usize, col: usize) usize {
+        return row * self.cols + col;
     }
 
     /// Get element at (row, col) using 0-based indexing
@@ -189,11 +158,10 @@ pub const Matrix = struct {
     }
 
     /// Get matrix as flat array for foreach loops
-    /// Returns a new FloatVector containing all matrix elements in row-major order
-    pub fn toFlat(self: Self) *@import("fvec.zig").FloatVector {
-        const fvec = @import("fvec.zig");
+    /// Returns a new numeric vector containing all matrix elements in row-major order
+    pub fn toFlat(self: Self) *Tensor {
         const total_elements = self.rows * self.cols;
-        const flat_vector = fvec.FloatVector.init(@intCast(total_elements));
+        const flat_vector = Tensor.vectorInit(@intCast(total_elements));
 
         for (0..total_elements) |i| {
             const element = self.getFlat(i);
@@ -205,7 +173,7 @@ pub const Matrix = struct {
 
     /// Clone matrix (deep copy)
     pub fn clone(self: Self) Self {
-        const new_matrix = Matrix.init(self.rows, self.cols);
+        const new_matrix = MatrixOps.init(self.rows, self.cols);
         const total_size = self.rows * self.cols;
         for (0..total_size) |i| {
             new_matrix.data[i] = self.data[i];
@@ -215,7 +183,7 @@ pub const Matrix = struct {
 
     /// Transpose matrix (Octave: A')
     pub fn transpose(self: Self) Self {
-        const result = Matrix.init(self.cols, self.rows);
+        const result = MatrixOps.init(self.cols, self.rows);
         for (0..self.rows) |i| {
             for (0..self.cols) |j| {
                 result.set(j, i, self.get(i, j));
@@ -230,11 +198,8 @@ pub const Matrix = struct {
             return null; // Dimension mismatch
         }
 
-        const result = Matrix.init(self.rows, self.cols);
-        const total_size = self.rows * self.cols;
-        for (0..total_size) |i| {
-            result.data[i] = self.data[i] + other.data[i];
-        }
+        const result = MatrixOps.init(self.rows, self.cols);
+        Tensor.arithmeticInto(result.data, .{ .values = self.data }, .{ .values = other.data }, .add, false);
         return result;
     }
 
@@ -244,21 +209,15 @@ pub const Matrix = struct {
             return null; // Dimension mismatch
         }
 
-        const result = Matrix.init(self.rows, self.cols);
-        const total_size = self.rows * self.cols;
-        for (0..total_size) |i| {
-            result.data[i] = self.data[i] - other.data[i];
-        }
+        const result = MatrixOps.init(self.rows, self.cols);
+        Tensor.arithmeticInto(result.data, .{ .values = self.data }, .{ .values = other.data }, .subtract, false);
         return result;
     }
 
     /// Scalar multiplication (Octave: A * scalar)
     pub fn scalarMul(self: Self, scalar: f64) Self {
-        const result = Matrix.init(self.rows, self.cols);
-        const total_size = self.rows * self.cols;
-        for (0..total_size) |i| {
-            result.data[i] = self.data[i] * scalar;
-        }
+        const result = MatrixOps.init(self.rows, self.cols);
+        Tensor.arithmeticInto(result.data, .{ .values = self.data }, .{ .scalar = scalar }, .multiply, false);
         return result;
     }
 
@@ -269,55 +228,8 @@ pub const Matrix = struct {
             return null; // Dimension mismatch
         }
 
-        const result = Matrix.init(self.rows, other.cols);
-
-        // For small matrices, use simple algorithm
-        // For large matrices, use blocked SIMD approach
-        const block_size = 64; // Tune based on cache line size
-
-        if (self.rows < block_size or self.cols < block_size or other.cols < block_size) {
-            // Simple scalar multiplication for small matrices
-            for (0..self.rows) |i| {
-                for (0..other.cols) |j| {
-                    var sum: f64 = 0.0;
-                    for (0..self.cols) |k| {
-                        sum += self.get(i, k) * other.get(k, j);
-                    }
-                    result.set(i, j, sum);
-                }
-            }
-        } else {
-            // Blocked SIMD multiplication for large matrices
-            var bi: usize = 0;
-            while (bi < self.rows) : (bi += block_size) {
-                const bi_end = @min(bi + block_size, self.rows);
-
-                var bj: usize = 0;
-                while (bj < other.cols) : (bj += block_size) {
-                    const bj_end = @min(bj + block_size, other.cols);
-
-                    var bk: usize = 0;
-                    while (bk < self.cols) : (bk += block_size) {
-                        const bk_end = @min(bk + block_size, self.cols);
-
-                        // Compute block
-                        var i = bi;
-                        while (i < bi_end) : (i += 1) {
-                            var j = bj;
-                            while (j < bj_end) : (j += 1) {
-                                var sum: f64 = 0.0;
-                                var k = bk;
-                                while (k < bk_end) : (k += 1) {
-                                    sum += self.get(i, k) * other.get(k, j);
-                                }
-                                result.set(i, j, result.get(i, j) + sum);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
+        const result = MatrixOps.init(self.rows, other.cols);
+        Tensor.multiplyMatrices(self.data, other.data, result.data, self.rows, self.cols, other.cols);
         return result;
     }
 
@@ -328,25 +240,8 @@ pub const Matrix = struct {
             return null; // Dimension mismatch
         }
 
-        const result = Matrix.init(self.rows, self.cols);
-        const total_size = self.rows * self.cols;
-
-        // Use SIMD for bulk operations (4 f64s per vector)
-        const simd_width = 4;
-        var i: usize = 0;
-
-        while (i + simd_width <= total_size) : (i += simd_width) {
-            const vec_a: @Vector(simd_width, f64) = self.data[i .. i + simd_width][0..simd_width].*;
-            const vec_b: @Vector(simd_width, f64) = other.data[i .. i + simd_width][0..simd_width].*;
-            const vec_result = vec_a * vec_b;
-            result.data[i .. i + simd_width][0..simd_width].* = vec_result;
-        }
-
-        // Handle remaining elements
-        while (i < total_size) : (i += 1) {
-            result.data[i] = self.data[i] * other.data[i];
-        }
-
+        const result = MatrixOps.init(self.rows, self.cols);
+        Tensor.arithmeticInto(result.data, .{ .values = self.data }, .{ .values = other.data }, .multiply, false);
         return result;
     }
 
@@ -357,29 +252,14 @@ pub const Matrix = struct {
             return null; // Dimension mismatch
         }
 
-        const result = Matrix.init(self.rows, self.cols);
-        const total_size = self.rows * self.cols;
-
-        // Use SIMD for bulk operations (4 f64s per vector)
-        const simd_width = 4;
-        var i: usize = 0;
-
-        while (i + simd_width <= total_size) : (i += simd_width) {
-            const vec_a: @Vector(simd_width, f64) = self.data[i .. i + simd_width][0..simd_width].*;
-            const vec_b: @Vector(simd_width, f64) = other.data[i .. i + simd_width][0..simd_width].*;
-            const vec_result = vec_a / vec_b;
-            result.data[i .. i + simd_width][0..simd_width].* = vec_result;
+        const result = MatrixOps.init(self.rows, self.cols);
+        Tensor.arithmeticInto(result.data, .{ .values = self.data }, .{ .values = other.data }, .divide, false);
+        const tail = result.data.len - result.data.len % 4;
+        for (tail..result.data.len) |legacy_index| {
+            const coordinate = self.indexToRowCol(legacy_index);
+            const index = self.rowColToIndex(coordinate.row, coordinate.col);
+            if (other.data[index] == 0) result.data[index] = std.math.inf(f64);
         }
-
-        // Handle remaining elements
-        while (i < total_size) : (i += 1) {
-            if (other.data[i] == 0.0) {
-                result.data[i] = std.math.inf(f64);
-            } else {
-                result.data[i] = self.data[i] / other.data[i];
-            }
-        }
-
         return result;
     }
 
@@ -433,9 +313,9 @@ pub const Matrix = struct {
         const order = allocator.alloc(usize, n) catch return null;
         defer allocator.free(order);
         const u = self.clone();
-        const swaps = @import("linear_solve.zig").factorLU(.column_major, u.data, order, 1e-14) catch return null;
-        const l = Matrix.eye(n);
-        const p = Matrix.zeros(n, n);
+        const swaps = @import("linear_solve.zig").factorLU(.row_major, u.data, order, 1e-14) catch return null;
+        const l = MatrixOps.eye(n);
+        const p = MatrixOps.zeros(n, n);
         for (order, 0..) |original_row, row| {
             p.set(row, original_row, 1);
             for (0..row) |col| {
@@ -455,14 +335,14 @@ pub const Matrix = struct {
         const lu_result = self.luDecomposition();
         if (lu_result == null) return null; // Singular matrix
 
-        var result = Matrix.init(n, n);
+        var result = MatrixOps.init(n, n);
 
         // PA = LU => Ax = b => PAx = Pb => LUx = Pb
         // For inverse, Ax = I => LUx = P
         // Solve for each column of the inverse
         for (0..n) |col| {
             // Extract column from permutation matrix P
-            var b = Matrix.init(n, 1);
+            var b = MatrixOps.init(n, 1);
             for (0..n) |i| {
                 b.set(i, 0, lu_result.?.p.get(i, col));
             }
@@ -498,7 +378,7 @@ pub const Matrix = struct {
 
     /// Solve linear system Ax = b (Octave: A \ b).
     pub fn solve(self: Self, b: Self) ?Self {
-        return self.solveChecked(b) catch null;
+        return self.matrixSolveChecked(b) catch null;
     }
 
     pub fn solveChecked(self: Self, b: Self) !Self {
@@ -509,7 +389,7 @@ pub const Matrix = struct {
         defer allocator.free(coefficients);
         const solution = try allocator.dupe(f64, b.data);
         errdefer allocator.free(solution);
-        try @import("linear_solve.zig").solve(.column_major, coefficients, solution, self.rows, b.cols, 1e-14);
+        try @import("linear_solve.zig").solve(.row_major, coefficients, solution, self.rows, b.cols, 1e-14);
         return fromOwnedDataChecked(b.rows, b.cols, solution);
     }
 
@@ -564,7 +444,7 @@ pub const Matrix = struct {
 
         const new_rows = end_row - start_row + 1;
         const new_cols = end_col - start_col + 1;
-        const result = Matrix.init(new_rows, new_cols);
+        const result = MatrixOps.init(new_rows, new_cols);
 
         for (0..new_rows) |i| {
             for (0..new_cols) |j| {
@@ -579,7 +459,7 @@ pub const Matrix = struct {
     pub fn horzcat(self: Self, other: Self) ?Self {
         if (self.rows != other.rows) return null;
 
-        const result = Matrix.init(self.rows, self.cols + other.cols);
+        const result = MatrixOps.init(self.rows, self.cols + other.cols);
 
         // Copy first matrix
         for (0..self.rows) |i| {
@@ -602,7 +482,7 @@ pub const Matrix = struct {
     pub fn vertcat(self: Self, other: Self) ?Self {
         if (self.cols != other.cols) return null;
 
-        const result = Matrix.init(self.rows + other.rows, self.cols);
+        const result = MatrixOps.init(self.rows + other.rows, self.cols);
 
         // Copy first matrix
         for (0..self.rows) |i| {
@@ -709,9 +589,9 @@ pub const Matrix = struct {
         const n = self.cols;
 
         // Q will be m x n matrix of orthonormal columns
-        const Q = Matrix.zeros(m, n);
+        const Q = MatrixOps.zeros(m, n);
         // R will be n x n upper triangular matrix
-        const R = Matrix.zeros(n, n);
+        const R = MatrixOps.zeros(n, n);
 
         var A_work = self.clone();
 
@@ -772,7 +652,7 @@ pub const Matrix = struct {
         // Copy the matrix so we don't modify the original
         var A = self.clone();
         // Track the accumulated Q matrices for eigenvectors
-        var V = Matrix.eye(n);
+        var V = MatrixOps.eye(n);
 
         // QR algorithm iteration
         for (0..max_iterations) |_| {
@@ -808,7 +688,7 @@ pub const Matrix = struct {
         }
 
         // Extract eigenvalues from diagonal of A
-        const eigenvalues = Matrix.zeros(n, 1);
+        const eigenvalues = MatrixOps.zeros(n, 1);
         for (0..n) |i| {
             eigenvalues.set(i, 0, A.get(i, i));
         }
@@ -829,9 +709,9 @@ pub const Matrix = struct {
         const tolerance = 1e-10;
 
         // Start with U = I (m x m) and V = I (n x n)
-        var U = Matrix.zeros(m, min_mn);
-        var V = Matrix.zeros(n, n);
-        var sigma_vals = Matrix.zeros(min_mn, 1);
+        var U = MatrixOps.zeros(m, min_mn);
+        var V = MatrixOps.zeros(n, n);
+        var sigma_vals = MatrixOps.zeros(min_mn, 1);
 
         // Make a copy for working
         var A_work = self.clone();
@@ -839,7 +719,7 @@ pub const Matrix = struct {
         // Extract singular values via power iteration
         for (0..min_mn) |k| {
             // Power iteration to find dominant singular value
-            var v = Matrix.zeros(n, 1);
+            var v = MatrixOps.zeros(n, 1);
             v.set(0, 0, 1.0); // Initial guess
 
             var sigma: f64 = 0.0;
@@ -866,7 +746,7 @@ pub const Matrix = struct {
                 }
 
                 // v_new = A^T * u
-                const At = A_work.transpose();
+                const At = A_work.matrixTranspose();
                 const v_new = At.mul(u) orelse return null;
 
                 // Normalize v_new
@@ -954,8 +834,8 @@ pub const Matrix = struct {
     /// Returns null if matrix is not symmetric positive definite
     pub fn choleskyDecomposition(self: Self) ?struct { L: Self } {
         if (self.rows != self.cols) return null;
-        const L = Matrix.init(self.rows, self.cols);
-        @import("linear_solve.zig").cholesky(.column_major, self.data, L.data, self.rows, .{
+        const L = MatrixOps.init(self.rows, self.cols);
+        @import("linear_solve.zig").cholesky(.row_major, self.data, L.data, self.rows, .{
             .absolute_symmetry = 1e-10,
             .minimum_diagonal = 1e-15,
         }) catch return null;
@@ -1003,7 +883,7 @@ test "Matrix LU Decomposition basic" {
     try lib.init(.{});
     defer lib.deinit();
 
-    const A = Matrix.init(3, 3);
+    const A = MatrixOps.init(3, 3);
     // [1 2 3; 4 5 6; 7 8 10]
     A.set(0, 0, 1);
     A.set(0, 1, 2);
@@ -1029,7 +909,7 @@ test "Matrix Inverse" {
     try lib.init(.{});
     defer lib.deinit();
 
-    const A = Matrix.init(3, 3);
+    const A = MatrixOps.init(3, 3);
     A.set(0, 0, 1);
     A.set(0, 1, 2);
     A.set(0, 2, 3);
@@ -1042,7 +922,7 @@ test "Matrix Inverse" {
 
     const inv = A.inv() orelse return error.TestUnexpectedResult;
     const I = A.mul(inv) orelse return error.TestUnexpectedResult;
-    const expected_I = Matrix.eye(3);
+    const expected_I = MatrixOps.eye(3);
 
     try std.testing.expect(I.equal(expected_I, 1e-10));
 }
@@ -1052,7 +932,7 @@ test "Matrix Determinant" {
     try lib.init(.{});
     defer lib.deinit();
 
-    const A = Matrix.init(3, 3);
+    const A = MatrixOps.init(3, 3);
     A.set(0, 0, 1);
     A.set(0, 1, 2);
     A.set(0, 2, 3);
@@ -1072,7 +952,7 @@ test "Matrix Solve" {
     try lib.init(.{});
     defer lib.deinit();
 
-    const A = Matrix.init(3, 3);
+    const A = MatrixOps.init(3, 3);
     // [1 2 3; 4 5 6; 7 8 10]
     A.set(0, 0, 1);
     A.set(0, 1, 2);
@@ -1084,12 +964,12 @@ test "Matrix Solve" {
     A.set(2, 1, 8);
     A.set(2, 2, 10);
 
-    const b = Matrix.init(3, 1);
+    const b = MatrixOps.init(3, 1);
     b.set(0, 0, 14); // 1*1 + 2*2 + 3*3 = 1 + 4 + 9 = 14
     b.set(1, 0, 32); // 4*1 + 5*2 + 6*3 = 4 + 10 + 18 = 32
     b.set(2, 0, 53); // 7*1 + 8*2 + 10*3 = 7 + 16 + 30 = 53
 
-    const x = A.solve(b) orelse return error.TestUnexpectedResult;
+    const x = A.matrixSolve(b) orelse return error.TestUnexpectedResult;
 
     // Expected x = [1; 2; 3]
     try std.testing.expectApproxEqAbs(@as(f64, 1.0), x.get(0, 0), 1e-10);
@@ -1102,7 +982,7 @@ test "Matrix Singular Case" {
     try lib.init(.{});
     defer lib.deinit();
 
-    const A = Matrix.init(2, 2);
+    const A = MatrixOps.init(2, 2);
     A.set(0, 0, 1);
     A.set(0, 1, 2);
     A.set(1, 0, 2);
@@ -1114,7 +994,7 @@ test "Matrix Singular Case" {
     const inv = A.inv();
     try std.testing.expect(inv == null);
 
-    const b = Matrix.init(2, 1);
-    const x = A.solve(b);
+    const b = MatrixOps.init(2, 1);
+    const x = A.matrixSolve(b);
     try std.testing.expect(x == null);
 }

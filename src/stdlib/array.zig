@@ -10,13 +10,12 @@ const objects = @import("../object.zig");
 const Value = @import("../value.zig").Value;
 const allocator = @import("../mem_utils.zig").getAllocator;
 const Tensor = objects.Tensor;
-const FloatVector = objects.FloatVector;
 const ParamSpec = core.ParamSpec;
 
-const dimensions = ParamSpec{ .name = "shape", .type = .float_vector };
+const dimensions = ParamSpec{ .name = "shape", .type = .numeric_sequence };
 const array = ParamSpec{ .name = "array", .type = .array };
 const numeric_array = ParamSpec{ .name = "array", .type = .tensor };
-const indices = ParamSpec{ .name = "indices", .type = .float_vector };
+const indices = ParamSpec{ .name = "indices", .type = .numeric_sequence };
 
 fn failure(err: anyerror) Value {
     return switch (err) {
@@ -28,11 +27,11 @@ fn failure(err: anyerror) Value {
     };
 }
 
-fn readShape(vector: *FloatVector) ![]usize {
-    if (vector.count == 0) return error.InvalidArgument;
-    const shape = try allocator().alloc(usize, vector.count);
+fn readShape(values: []const f64) ![]usize {
+    if (values.len == 0) return error.InvalidArgument;
+    const shape = try allocator().alloc(usize, values.len);
     errdefer allocator().free(shape);
-    for (shape, vector.data[0..vector.count]) |*dimension, value| {
+    for (shape, values) |*dimension, value| {
         if (!std.math.isFinite(value) or value < 0 or @trunc(value) != value) return error.InvalidArgument;
         if (value > @as(f64, @floatFromInt(std.math.maxInt(i32)))) return error.NumberOutOfRange;
         dimension.* = @intFromFloat(value);
@@ -40,13 +39,13 @@ fn readShape(vector: *FloatVector) ![]usize {
     return shape;
 }
 
-fn elementIndex(value: *Tensor, coordinates: *FloatVector) ?usize {
-    if (coordinates.count != value.rank) {
-        _ = core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "A rank-{d} array requires {d} indices, got {d}.", .{ value.rank, value.rank, coordinates.count });
+fn elementIndex(value: *Tensor, coordinates: []const f64) ?usize {
+    if (coordinates.len != value.rank) {
+        _ = core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "A rank-{d} array requires {d} indices, got {d}.", .{ value.rank, value.rank, coordinates.len });
         return null;
     }
     var offset: usize = 0;
-    for (coordinates.data[0..coordinates.count], 0..) |index, axis| {
+    for (coordinates, 0..) |index, axis| {
         offset += value.coordinateOffset(axis, index) catch |err| {
             switch (err) {
                 error.InvalidArgument => _ = core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Array index for axis {d} must be an integer.", .{axis}),
@@ -58,21 +57,54 @@ fn elementIndex(value: *Tensor, coordinates: *FloatVector) ?usize {
     return offset;
 }
 
+fn rowViewImpl(_: i32, args: [*]Value) Value {
+    const source = args[0].as_tensor();
+    const coordinate = args[1].as_int();
+    vm.push(args[0]);
+    defer _ = vm.pop();
+    const view = source.rowViewChecked(@floatFromInt(coordinate)) catch |err| return switch (err) {
+        error.DimensionMismatch => core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "A row view requires a rank-2 array.", .{}),
+        error.IndexOutOfBounds => core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Row {d} is out of bounds for an array with {d} rows.", .{ coordinate, source.shape[0] }),
+        else => failure(err),
+    };
+    return Value.init_obj(@ptrCast(view));
+}
+
+const row_view = core.DefineFunction("row_view", "array", "Return a writable rank-1 view of a row in a rank-2 array.", &.{ array, .{ .name = "row", .type = .int } }, .array, &.{"array.row_view(a, -1)"}, rowViewImpl);
+
+fn growableImpl(argc: i32, args: [*]Value) Value {
+    const capacity = if (argc == 0) 0 else args[0].as_int();
+    if (capacity < 0) return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Array capacity must be nonnegative.", .{});
+    const result = Tensor.growableChecked(@intCast(capacity)) catch |err| return failure(err);
+    return Value.init_obj(@ptrCast(result));
+}
+
+const growable = core.DefineFunction("growable", "array", "Create an empty rank-1 numeric array with optional reserved capacity.", &.{.{ .name = "capacity", .type = .int, .optional = true }}, .tensor, &.{"array.growable(8)"}, growableImpl);
+
 fn zerosImpl(_: i32, args: [*]Value) Value {
-    const shape = readShape(args[0].as_fvec()) catch |err| return failure(err);
+    const shape = readShape(args[0].numericSequence().?) catch |err| return failure(err);
     defer allocator().free(shape);
     const result = Tensor.initChecked(shape) catch |err| return failure(err);
     return Value.init_obj(@ptrCast(result));
 }
 
 fn fromVectorImpl(_: i32, args: [*]Value) Value {
-    const vector = args[0].as_fvec();
-    const result = Tensor.initChecked(&.{vector.count}) catch |err| return failure(err);
-    @memcpy(result.data, vector.data[0..vector.count]);
+    const values = args[0].numericSequence().?;
+    const result = Tensor.initChecked(&.{values.len}) catch |err| return failure(err);
+    @memcpy(result.data, values);
     return Value.init_obj(@ptrCast(result));
 }
 
 fn fromMatrixImpl(_: i32, args: [*]Value) Value {
+    if (args[0].is_obj_type(.OBJ_TENSOR)) {
+        const source = args[0].as_tensor();
+        if (source.rank != 2 or source.dtype != .float)
+            return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "from_matrix() requires a rank-2 numeric array or matrix.", .{});
+        const result = source.reshapeChecked(source.shape) catch |err| return failure(err);
+        return Value.init_obj(@ptrCast(result));
+    }
+    if (!args[0].is_matrix())
+        return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "from_matrix() requires a rank-2 numeric array or matrix.", .{});
     const matrix = args[0].as_matrix();
     const result = Tensor.initChecked(&.{ matrix.rows, matrix.cols }) catch |err| return failure(err);
     for (0..matrix.rows) |row| {
@@ -85,34 +117,34 @@ fn toVectorImpl(_: i32, args: [*]Value) Value {
     const source = args[0].as_tensor();
     if (source.rank != 1)
         return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "to_vector() requires a rank-1 numeric array.", .{});
-    const vector = FloatVector.initChecked(source.size()) catch |err| return failure(err);
-    vector.pushMany(source.data);
-    return Value.init_obj(@ptrCast(vector));
+    const result = Tensor.growableChecked(source.size()) catch |err| return failure(err);
+    for (source.data) |element| result.appendReserved(element);
+    return Value.init_obj(@ptrCast(result));
 }
 
 fn shapeImpl(_: i32, args: [*]Value) Value {
     const source = args[0].as_tensor();
-    const result = FloatVector.initChecked(source.rank) catch |err| return failure(err);
-    for (source.shape) |length| result.push(@floatFromInt(length));
+    const result = Tensor.initChecked(&.{source.rank}) catch |err| return failure(err);
+    for (result.data, source.shape) |*element, length| element.* = @floatFromInt(length);
     return Value.init_obj(@ptrCast(result));
 }
 
 fn getImpl(_: i32, args: [*]Value) Value {
     const value = args[0].as_tensor();
-    const index = elementIndex(value, args[1].as_fvec()) orelse return Value.init_nil();
+    const index = elementIndex(value, args[1].numericSequence().?) orelse return Value.init_nil();
     return Value.arrayElement(value, index);
 }
 
 fn setImpl(_: i32, args: [*]Value) Value {
     const value = args[0].as_tensor();
-    const index = elementIndex(value, args[1].as_fvec()) orelse return Value.init_nil();
+    const index = elementIndex(value, args[1].numericSequence().?) orelse return Value.init_nil();
     args[2].setArrayElement(value, index) catch
         return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Array assignment needs a value matching the array's element type.", .{});
     return Value.init_nil();
 }
 
 fn reshapeImpl(_: i32, args: [*]Value) Value {
-    const shape = readShape(args[1].as_fvec()) catch |err| return failure(err);
+    const shape = readShape(args[1].numericSequence().?) catch |err| return failure(err);
     defer allocator().free(shape);
     const result = args[0].as_tensor().reshapeChecked(shape) catch |err| return failure(err);
     return Value.init_obj(@ptrCast(result));
@@ -149,11 +181,11 @@ fn transposeImpl(argc: i32, args: [*]Value) Value {
     var order: ?[]usize = null;
     defer if (order) |axes| allocator().free(axes);
     if (argc == 2) {
-        const vector = args[1].as_fvec();
-        if (vector.count != source.rank) return invalidPermutation(source.rank);
-        const axes = allocator().alloc(usize, vector.count) catch |err| return failure(err);
+        const permutation = args[1].numericSequence().?;
+        if (permutation.len != source.rank) return invalidPermutation(source.rank);
+        const axes = allocator().alloc(usize, permutation.len) catch |err| return failure(err);
         order = axes;
-        for (axes, vector.data[0..vector.count]) |*axis, value| {
+        for (axes, permutation) |*axis, value| {
             axis.* = normalizeAxis(value, source.rank) orelse return invalidPermutation(source.rank);
         }
     }
@@ -554,17 +586,13 @@ fn vectorOperation(comptime operation: enum { dot, cross, distance }) type {
                 const a = left.data;
                 const b = right.data;
                 const result = Tensor.initChecked(&.{3}) catch |err| return failure(err);
-                result.data[0] = a[1] * b[2] - a[2] * b[1];
-                result.data[1] = a[2] * b[0] - a[0] * b[2];
-                result.data[2] = a[0] * b[1] - a[1] * b[0];
+                const values = Tensor.cross3(a[0..3], b[0..3]);
+                @memcpy(result.data, &values);
                 return Value.init_obj(@ptrCast(result));
             }
 
-            var result: f64 = 0;
-            for (left.data, right.data) |a, b| {
-                result = if (operation == .dot) result + a * b else std.math.hypot(result, a - b);
-            }
-            return Value.init_double(result);
+            if (operation == .dot) return Value.init_double(Tensor.dotSlices(left.data, right.data));
+            return Value.init_double(Tensor.distanceSlices(left.data, right.data, .scaled));
         }
     };
 }
@@ -697,20 +725,20 @@ const triangular_params = &[_]ParamSpec{ array, .{ .name = "offset", .type = .in
 const tril = core.DefineFunction("tril", "array", "Keep values on or below the selected diagonal over the last two axes.", triangular_params, .array, &.{"array.tril(a, -1)"}, triangular(false).call);
 const triu = core.DefineFunction("triu", "array", "Keep values on or above the selected diagonal over the last two axes.", triangular_params, .array, &.{"array.triu(a, 1)"}, triangular(true).call);
 
-fn contractionOrder(source: *Tensor, axes: *FloatVector, contracted_first: bool) ![]usize {
-    if (axes.count > source.rank) return error.InvalidArgument;
+fn contractionOrder(source: *Tensor, axes: []const f64, contracted_first: bool) ![]usize {
+    if (axes.len > source.rank) return error.InvalidArgument;
     const order = try allocator().alloc(usize, source.rank);
     errdefer allocator().free(order);
-    const free_count = source.rank - axes.count;
+    const free_count = source.rank - axes.len;
     const start = if (contracted_first) 0 else free_count;
-    const contracted = order[start..][0..axes.count];
-    for (axes.data[0..axes.count], 0..) |requested, index| {
+    const contracted = order[start..][0..axes.len];
+    for (axes, 0..) |requested, index| {
         const axis = normalizeAxis(requested, source.rank) orelse return error.InvalidArgument;
         if (std.mem.indexOfScalar(usize, contracted[0..index], axis) != null) return error.InvalidArgument;
         contracted[index] = axis;
     }
 
-    var index = if (contracted_first) axes.count else 0;
+    var index = if (contracted_first) axes.len else 0;
     for (0..source.rank) |axis| {
         if (std.mem.indexOfScalar(usize, contracted, axis) != null) continue;
         order[index] = axis;
@@ -726,15 +754,15 @@ fn contractionTranspose(source: *Tensor, order: []const usize) !*Tensor {
     return source;
 }
 
-fn tensordotAxes(left: *Tensor, right: *Tensor, left_axes: *FloatVector, right_axes: *FloatVector) !Tensor.Contraction {
-    if (left_axes.count != right_axes.count) return error.DimensionMismatch;
+fn tensordotAxes(left: *Tensor, right: *Tensor, left_axes: []const f64, right_axes: []const f64) !Tensor.Contraction {
+    if (left_axes.len != right_axes.len) return error.DimensionMismatch;
 
     const left_order = try contractionOrder(left, left_axes, false);
     defer allocator().free(left_order);
     const right_order = try contractionOrder(right, right_axes, true);
     defer allocator().free(right_order);
 
-    const count = left_axes.count;
+    const count = left_axes.len;
     for (left_order[left.rank - count ..], right_order[0..count]) |a, b| {
         if (left.shape[a] != right.shape[b]) return error.DimensionMismatch;
     }
@@ -752,9 +780,9 @@ fn tensordotImpl(argc: i32, args: [*]Value) Value {
     const left = args[0].as_tensor();
     const right = args[1].as_tensor();
     const contraction = if (argc == 4) blk: {
-        if (!args[2].is_fvec())
+        const left_axes = args[2].numericSequence() orelse
             return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Explicit contraction requires two axis vectors.", .{});
-        break :blk tensordotAxes(left, right, args[2].as_fvec(), args[3].as_fvec());
+        break :blk tensordotAxes(left, right, left_axes, args[3].numericSequence().?);
     } else blk: {
         if (argc == 3 and !args[2].is_int())
             return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Contraction requires an integer axis count or two axis vectors.", .{});
@@ -802,7 +830,7 @@ const vector_operands = &[_]ParamSpec{ .{ .name = "left", .type = .tensor }, .{ 
 const meshgrid = core.DefineFunction("meshgrid", "array", "Return X and Y coordinate grids as a pair using xy or ij indexing.", &.{ .{ .name = "x", .type = .tensor }, .{ .name = "y", .type = .tensor }, .{ .name = "indexing", .type = .string, .optional = true } }, .object, &.{"array.meshgrid(x, y)"}, meshgridImpl);
 const outer = core.DefineFunction("outer", "array", "Return the outer product of two numeric vectors.", vector_operands, .tensor, &.{"array.outer(a, b)"}, outerImpl);
 const diag = core.DefineFunction("diag", "array", "Build a square matrix with a vector on the selected diagonal.", &.{ array, .{ .name = "offset", .type = .int, .optional = true } }, .array, &.{"array.diag(a, -1)"}, diagImpl);
-const tensordot = core.DefineFunction("tensordot", "array", "Contract two arrays using an axis count or two explicit axis vectors.", &.{ .{ .name = "left", .type = .tensor }, .{ .name = "right", .type = .tensor }, .{ .name = "axes", .type = .any, .optional = true }, .{ .name = "right_axes", .type = .float_vector, .optional = true } }, .any, &.{ "array.tensordot(a, b, 1)", "array.tensordot(a, b, {2, 0}, {1, 0})" }, tensordotImpl);
+const tensordot = core.DefineFunction("tensordot", "array", "Contract two arrays using an axis count or two explicit axis vectors.", &.{ .{ .name = "left", .type = .tensor }, .{ .name = "right", .type = .tensor }, .{ .name = "axes", .type = .any, .optional = true }, .{ .name = "right_axes", .type = .numeric_sequence, .optional = true } }, .any, &.{ "array.tensordot(a, b, 1)", "array.tensordot(a, b, {2, 0}, {1, 0})" }, tensordotImpl);
 const inner = core.DefineFunction("inner", "array", "Pair slices from both arrays and take their dot products along the last axes.", vector_operands, .any, &.{"array.inner(a, b)"}, innerImpl);
 const vdot = core.DefineFunction("vdot", "array", "Return the dot product of two numeric arrays flattened in row-major order.", vector_operands, .double, &.{"array.vdot(a, b)"}, vdotImpl);
 const kron = core.DefineFunction("kron", "array", "Compute a Kronecker product, aligning axes from the end for operands of different ranks.", vector_operands, .tensor, &.{"array.kron(a, b)"}, kronImpl);
@@ -811,30 +839,7 @@ const dot = core.DefineFunction("dot", "array", "Compute the dot product of two 
 const cross = core.DefineFunction("cross", "array", "Compute the cross product of two rank-1 arrays of length 3.", vector_operands, .tensor, &.{"array.cross(a, b)"}, vectorOperation(.cross).call);
 const distance = core.DefineFunction("distance", "array", "Compute Euclidean distance between two rank-1 arrays of equal length.", vector_operands, .double, &.{"array.distance(a, b)"}, vectorOperation(.distance).call);
 
-const VectorScale = struct {
-    scale: f64,
-    scaled_norm: f64,
-
-    fn init(source: *Tensor) !VectorScale {
-        if (source.rank != 1) return error.DimensionMismatch;
-        var scale: f64 = 0;
-        for (source.data) |value| {
-            if (!std.math.isFinite(value)) return error.InvalidArgument;
-            scale = @max(scale, @abs(value));
-        }
-        if (scale == 0) return .{ .scale = 0, .scaled_norm = 0 };
-        var squares: f64 = 0;
-        for (source.data) |value| {
-            const scaled = value / scale;
-            squares += scaled * scaled;
-        }
-        return .{ .scale = scale, .scaled_norm = @sqrt(squares) };
-    }
-
-    fn unit(scale: VectorScale, value: f64) f64 {
-        return (value / scale.scale) / scale.scaled_norm;
-    }
-};
+const VectorScale = Tensor.VectorScale;
 
 fn vectorScaleFailure(err: anyerror) Value {
     return switch (err) {
@@ -852,14 +857,46 @@ fn magnitudeImpl(_: i32, args: [*]Value) Value {
     return Value.init_double(length);
 }
 
-fn normalizeImpl(_: i32, args: [*]Value) Value {
+fn normalizeImpl(argc: i32, args: [*]Value) Value {
     const source = args[0].as_tensor();
-    const scale = VectorScale.init(source) catch |err| return vectorScaleFailure(err);
+    if (argc == 1 and source.rank != 1)
+        return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Normalize requires an explicit axis for arrays with more than one dimension.", .{});
+    const requested = if (argc == 2) args[1].as_int() else 0;
+    const axis = normalizeAxis(@floatFromInt(requested), source.rank) orelse
+        return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, source.rank });
+
     const result = Tensor.initChecked(source.shape) catch |err| return failure(err);
-    for (result.data, source.data) |*unit, value| {
-        unit.* = if (scale.scale == 0) value else scale.unit(value);
+    if (result.size() == 0) return Value.init_obj(@ptrCast(result));
+    const extent = source.shape[axis];
+    const stride = source.stride[axis];
+    for (0..source.size() / extent) |slice_index| {
+        const start = (slice_index / stride) * extent * stride + slice_index % stride;
+        const values = source.data[start..];
+        const scale = VectorScale.fromSlice(values, extent, stride) catch |err| return vectorScaleFailure(err);
+        for (0..extent) |index| {
+            const offset = index * stride;
+            const value = values[offset];
+            result.data[start + offset] = if (scale.scale == 0) value else scale.unit(value);
+        }
     }
     return Value.init_obj(@ptrCast(result));
+}
+
+fn cosineSimilarityImpl(_: i32, args: [*]Value) Value {
+    const left = args[0].as_tensor();
+    const right = args[1].as_tensor();
+    if (left.size() != right.size())
+        return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Cosine similarity requires two vectors of equal length.", .{});
+    const left_scale = VectorScale.init(left) catch |err| return vectorScaleFailure(err);
+    const right_scale = VectorScale.init(right) catch |err| return vectorScaleFailure(err);
+    if (left_scale.scale == 0 or right_scale.scale == 0)
+        return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Cosine similarity is undefined for a zero vector.", .{});
+
+    var similarity: f64 = 0;
+    for (left.data, right.data) |a, b| {
+        similarity += left_scale.unit(a) * right_scale.unit(b);
+    }
+    return Value.init_double(std.math.clamp(similarity, -1, 1));
 }
 
 fn angleBetweenImpl(_: i32, args: [*]Value) Value {
@@ -897,24 +934,8 @@ fn vectorProjection(comptime return_rejection: bool) type {
                 return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Projection onto a zero vector is undefined.", .{});
 
             const result = Tensor.initChecked(source.shape) catch |err| return failure(err);
-            if (source_scale.scale == 0) return Value.init_obj(@ptrCast(result));
-
-            // Form the projection in scaled coordinates so a representable
-            // result does not require a representable intermediate dot product.
-            var coefficient: f64 = 0;
-            for (source.data, direction.data) |value, axis_value| {
-                coefficient += (value / source_scale.scale) * direction_scale.unit(axis_value);
-            }
-            for (result.data, source.data, direction.data) |*element, value, axis_value| {
-                const unit = direction_scale.unit(axis_value);
-                const scaled = if (return_rejection)
-                    @mulAdd(f64, -coefficient, unit, value / source_scale.scale)
-                else
-                    coefficient * unit;
-                element.* = scaled * source_scale.scale;
-                if (!std.math.isFinite(element.*))
-                    return core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "A projection or rejection component exceeds the numeric range.", .{});
-            }
+            Tensor.projectionInto(result.data, source.data, direction.data, .{ .scaled = .{ source_scale, direction_scale } }, return_rejection) catch
+                return core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "A projection or rejection component exceeds the numeric range.", .{});
             return Value.init_obj(@ptrCast(result));
         }
     };
@@ -924,10 +945,10 @@ const projection_operands = &[_]ParamSpec{ .{ .name = "source", .type = .tensor 
 const project = core.DefineFunction("project", "array", "Return the component of a finite vector parallel to a nonzero direction vector.", projection_operands, .tensor, &.{"array.project(a, b)"}, vectorProjection(false).call);
 const reject = core.DefineFunction("reject", "array", "Return the component of a finite vector perpendicular to a nonzero direction vector.", projection_operands, .tensor, &.{"array.reject(a, b)"}, vectorProjection(true).call);
 
-fn pairedStatistic(comptime correlation_only: bool) type {
+fn pairedStatistic(comptime statistic: Tensor.PairedStatistic) type {
     return struct {
         fn call(_: i32, args: [*]Value) Value {
-            const result = args[0].as_tensor().pairedStatisticChecked(args[1].as_tensor(), correlation_only) catch |err| switch (err) {
+            const result = args[0].as_tensor().pairedStatisticChecked(args[1].as_tensor(), statistic) catch |err| switch (err) {
                 error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Paired statistics require two rank-1 arrays of equal length.", .{}),
                 error.EmptyCollection => return core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "Paired statistics require at least one pair of values.", .{}),
                 error.InvalidArgument => return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Correlation is undefined for a constant vector.", .{}),
@@ -938,11 +959,35 @@ fn pairedStatistic(comptime correlation_only: bool) type {
     };
 }
 
-const covariance = core.DefineFunction("covariance", "array", "Return the population covariance of two rank-1 arrays of equal length.", vector_operands, .double, &.{"array.covariance(a, b)"}, pairedStatistic(false).call);
-const correlation = core.DefineFunction("correlation", "array", "Return Pearson correlation of two nonconstant rank-1 arrays of equal length.", vector_operands, .double, &.{"array.correlation(a, b)"}, pairedStatistic(true).call);
+const covariance = core.DefineFunction("covariance", "array", "Return the population covariance of two rank-1 arrays of equal length.", vector_operands, .double, &.{"array.covariance(a, b)"}, pairedStatistic(.covariance).call);
+fn covarianceMatrixImpl(argc: i32, args: [*]Value) Value {
+    const source = args[0].as_tensor();
+    const sample = argc == 2 and args[1].as_bool();
+    const result = (if (sample) source.pairedMatrixChecked(.sample_covariance) else source.pairedMatrixChecked(.covariance)) catch |err| switch (err) {
+        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Covariance matrix requires a rank-2 array.", .{}),
+        error.EmptyCollection => return core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "Covariance matrix requires at least one observation row.", .{}),
+        else => return numericReductionFailure(err),
+    };
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn correlationMatrixImpl(_: i32, args: [*]Value) Value {
+    const result = args[0].as_tensor().pairedMatrixChecked(.correlation) catch |err| switch (err) {
+        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Correlation matrix requires a rank-2 array.", .{}),
+        error.EmptyCollection => return core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "Correlation matrix requires at least one observation row.", .{}),
+        else => return numericReductionFailure(err),
+    };
+    return Value.init_obj(@ptrCast(result));
+}
+
+const correlation_matrix = core.DefineFunction("correlation_matrix", "array", "Compute pairwise Pearson correlations between columns of an observation matrix.", &.{numeric_array}, .tensor, &.{"array.correlation_matrix(a)"}, correlationMatrixImpl);
+const covariance_matrix = core.DefineFunction("covariance_matrix", "array", "Compute pairwise column covariances from observations in rows.", &.{ numeric_array, .{ .name = "sample", .type = .bool, .optional = true } }, .tensor, &.{"array.covariance_matrix(a, true)"}, covarianceMatrixImpl);
+const sample_covariance = core.DefineFunction("sample_covariance", "array", "Return sample covariance of two numeric vectors of equal length.", vector_operands, .double, &.{"array.sample_covariance(a, b)"}, pairedStatistic(.sample_covariance).call);
+const correlation = core.DefineFunction("correlation", "array", "Return Pearson correlation of two nonconstant rank-1 arrays of equal length.", vector_operands, .double, &.{"array.correlation(a, b)"}, pairedStatistic(.correlation).call);
 
 const magnitude = core.DefineFunction("magnitude", "array", "Compute the Euclidean norm of a finite rank-1 array.", &.{numeric_array}, .double, &.{"array.magnitude(a)"}, magnitudeImpl);
-const normalize = core.DefineFunction("normalize", "array", "Return a unit-length copy of a nonzero vector or a copy of a zero vector.", &.{numeric_array}, .tensor, &.{"array.normalize(a)"}, normalizeImpl);
+const normalize = core.DefineFunction("normalize", "array", "Return unit-length copies of nonzero slices. Zero slices remain zero. An axis is required for rank 2 or higher.", reduction_params, .tensor, &.{"array.normalize(a, -1)"}, normalizeImpl);
+const cosine_similarity = core.DefineFunction("cosine_similarity", "array", "Return the cosine similarity of two nonzero finite vectors of equal length.", vector_operands, .double, &.{"array.cosine_similarity(a, b)"}, cosineSimilarityImpl);
 const angle_between = core.DefineFunction("angle_between", "array", "Return the angle in radians between two nonzero finite vectors.", vector_operands, .double, &.{"array.angle_between(a, b)"}, angleBetweenImpl);
 
 fn squareFailure(err: anyerror, operation: []const u8) Value {
@@ -959,12 +1004,10 @@ fn squareFailure(err: anyerror, operation: []const u8) Value {
 fn fill(comptime random: enum { constant, uniform, normal }) type {
     return struct {
         fn call(_: i32, args: [*]Value) Value {
-            const shape = readShape(args[0].as_fvec()) catch |err| return failure(err);
+            const shape = readShape(args[0].numericSequence().?) catch |err| return failure(err);
             defer allocator().free(shape);
-            const result = Tensor.initChecked(shape) catch |err| return failure(err);
-            if (random == .constant) {
-                @memset(result.data, 1);
-            } else {
+            const result = (if (random == .constant) Tensor.filledFloatsChecked(shape, 1) else Tensor.initChecked(shape)) catch |err| return failure(err);
+            if (random != .constant) {
                 const seed: u32 = @bitCast(args[1].as_int());
                 var generator = std.Random.DefaultPrng.init(seed);
                 const rng = generator.random();
@@ -980,14 +1023,14 @@ fn fullImpl(_: i32, args: [*]Value) Value {
     if (!value.is_bool() and !value.is_prim_num())
         return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Full requires a real number or Boolean fill value.", .{});
 
-    const shape = readShape(args[0].as_fvec()) catch |err| return failure(err);
+    const shape = readShape(args[0].numericSequence().?) catch |err| return failure(err);
     defer allocator().free(shape);
-    const result = Tensor.initTyped(shape, if (value.is_bool()) .boolean else .float) catch |err| return failure(err);
-    if (value.is_bool()) {
-        @memset(result.mask_data, value.as_bool());
-    } else {
-        @memset(result.data, value.as_num_double());
+    if (!value.is_bool()) {
+        const result = Tensor.filledFloatsChecked(shape, value.as_num_double()) catch |err| return failure(err);
+        return Value.init_obj(@ptrCast(result));
     }
+    const result = Tensor.initTyped(shape, .boolean) catch |err| return failure(err);
+    @memset(result.mask_data, value.as_bool());
     return Value.init_obj(@ptrCast(result));
 }
 
@@ -1000,16 +1043,7 @@ fn linspaceImpl(argc: i32, args: [*]Value) Value {
         return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Linspace requires finite bounds and a nonnegative sample count.", .{});
 
     const result = Tensor.initChecked(&.{@intCast(count)}) catch |err| return failure(err);
-    if (count == 0) return Value.init_obj(@ptrCast(result));
-    result.data[0] = start;
-
-    const intervals = count - @as(i32, @intFromBool(endpoint));
-    const limit = if (endpoint and count > 1) result.data.len - 1 else result.data.len;
-    for (result.data[1..limit], 1..) |*element, index| {
-        const fraction = @as(f64, @floatFromInt(index)) / @as(f64, @floatFromInt(intervals));
-        element.* = Tensor.linearInterpolate(start, stop, fraction);
-    }
-    if (endpoint and count > 1) result.data[limit] = stop;
+    Tensor.fillLinearSpace(result.data, start, stop, .interpolate, endpoint);
     return Value.init_obj(@ptrCast(result));
 }
 
@@ -1112,18 +1146,8 @@ fn squeezeImpl(argc: i32, args: [*]Value) Value {
         selected_axis = axis;
     }
 
-    const shape = allocator().alloc(usize, source.rank) catch |err| return failure(err);
-    defer allocator().free(shape);
-    var rank: usize = 0;
-    for (source.shape, 0..) |extent, axis| {
-        const remove = if (selected_axis) |selected| axis == selected else extent == 1;
-        if (remove) continue;
-        shape[rank] = extent;
-        rank += 1;
-    }
-    if (rank == 0) return Value.arrayElement(source, 0);
-
-    const result = source.reshapeChecked(shape[0..rank]) catch |err| return failure(err);
+    const result = (source.squeezeChecked(selected_axis) catch |err| return failure(err)) orelse
+        return Value.arrayElement(source, 0);
     return Value.init_obj(@ptrCast(result));
 }
 
@@ -1214,7 +1238,7 @@ const roll = core.DefineFunction("roll", "array", "Shift values cyclically along
 
 fn broadcastToImpl(_: i32, args: [*]Value) Value {
     const source = args[0].as_tensor();
-    const shape = readShape(args[1].as_fvec()) catch |err| return failure(err);
+    const shape = readShape(args[1].numericSequence().?) catch |err| return failure(err);
     defer allocator().free(shape);
     const result = source.broadcastToChecked(shape) catch |err| switch (err) {
         error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "The array cannot broadcast to the requested shape.", .{}),
@@ -1224,7 +1248,7 @@ fn broadcastToImpl(_: i32, args: [*]Value) Value {
 }
 
 fn tileImpl(_: i32, args: [*]Value) Value {
-    const repetitions = readShape(args[1].as_fvec()) catch |err| switch (err) {
+    const repetitions = readShape(args[1].numericSequence().?) catch |err| switch (err) {
         error.InvalidArgument => return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Tile requires a nonempty vector of nonnegative integer repetition counts.", .{}),
         else => return failure(err),
     };
@@ -1233,7 +1257,82 @@ fn tileImpl(_: i32, args: [*]Value) Value {
     return Value.init_obj(@ptrCast(result));
 }
 
-const tile = core.DefineFunction("tile", "array", "Repeat an array pattern using repetition counts aligned from the last axis.", &.{ array, .{ .name = "repetitions", .type = .float_vector } }, .array, &.{"array.tile(a, {2, 3})"}, tileImpl);
+const tile = core.DefineFunction("tile", "array", "Repeat an array pattern using repetition counts aligned from the last axis.", &.{ array, .{ .name = "repetitions", .type = .numeric_sequence } }, .array, &.{"array.tile(a, {2, 3})"}, tileImpl);
+
+fn appendArrayPart(list: *objects.LinkedList, part: *Tensor) !void {
+    const value = Value.init_obj(@ptrCast(part));
+    vm.push(value);
+    defer _ = vm.pop();
+    try list.pushChecked(value);
+}
+
+fn unstackImpl(argc: i32, args: [*]Value) Value {
+    const source = args[0].as_tensor();
+    if (source.rank < 2)
+        return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Unstack requires an array of rank 2 or higher.", .{});
+    const requested = if (argc == 2) args[1].as_int() else 0;
+    const axis = normalizeAxis(@floatFromInt(requested), source.rank) orelse
+        return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, source.rank });
+    const extent = source.shape[axis];
+    if (extent > std.math.maxInt(i32))
+        return core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Too many slices to return in an unstack list.", .{});
+
+    const list = objects.LinkedList.initChecked() catch |err| return failure(err);
+    const result = Value.init_obj(@ptrCast(list));
+    vm.push(result);
+    defer _ = vm.pop();
+    for (0..extent) |index| {
+        const part = source.axisItemChecked(axis, index) catch |err| return failure(err);
+        appendArrayPart(list, part) catch |err| return failure(err);
+    }
+    return result;
+}
+
+const unstack = core.DefineFunction("unstack", "array", "Return one array copy per position along an axis, removing that axis from each copy.", &.{ array, .{ .name = "axis", .type = .int, .optional = true } }, .object, &.{"array.unstack(a, -1)"}, unstackImpl);
+
+fn splitAtImpl(argc: i32, args: [*]Value) Value {
+    const source = args[0].as_tensor();
+    const boundaries = args[1].numericSequence().?;
+    const requested = if (argc == 3) args[2].as_int() else 0;
+    const axis = normalizeAxis(@floatFromInt(requested), source.rank) orelse
+        return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, source.rank });
+    if (boundaries.len >= std.math.maxInt(i32)) return failure(error.NumberOutOfRange);
+
+    const stops = allocator().alloc(usize, boundaries.len) catch |err| return failure(err);
+    defer allocator().free(stops);
+    const extent = source.shape[axis];
+    var previous: usize = 0;
+    for (boundaries, stops) |boundary, *stop| {
+        if (!std.math.isFinite(boundary) or @trunc(boundary) != boundary)
+            return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Split boundaries must be finite integers.", .{});
+        const absolute_position = @abs(boundary);
+        const limit: f64 = @floatFromInt(@as(u128, 1) << @bitSizeOf(usize));
+        if (absolute_position >= limit)
+            return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Split boundary is out of bounds for axis length {d}.", .{extent});
+        const position: usize = @intFromFloat(absolute_position);
+        if (position > extent)
+            return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Split boundary is out of bounds for axis length {d}.", .{extent});
+        stop.* = if (boundary < 0) extent - position else position;
+        if (stop.* < previous)
+            return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Split boundaries must be in nondecreasing order after resolving negative positions.", .{});
+        previous = stop.*;
+    }
+
+    const list = objects.LinkedList.initChecked() catch |err| return failure(err);
+    const result = Value.init_obj(@ptrCast(list));
+    vm.push(result);
+    defer _ = vm.pop();
+    var start: usize = 0;
+    for (0..stops.len + 1) |index| {
+        const end = if (index == stops.len) extent else stops[index];
+        const part = source.sliceAxisChecked(axis, start, end) catch |err| return failure(err);
+        appendArrayPart(list, part) catch |err| return failure(err);
+        start = end;
+    }
+    return result;
+}
+
+const split_at = core.DefineFunction("split_at", "array", "Split an array at explicit axis boundaries into a list of independent copies.", &.{ array, .{ .name = "boundaries", .type = .numeric_sequence }, .{ .name = "axis", .type = .int, .optional = true } }, .object, &.{"array.split_at(a, {2, -1})"}, splitAtImpl);
 
 fn splitArray(comptime even_only: bool) type {
     return struct {
@@ -1260,10 +1359,7 @@ fn splitArray(comptime even_only: bool) type {
             for (0..count) |index| {
                 const end = start + length + @intFromBool(index < remainder);
                 const chunk = source.sliceAxisChecked(axis, start, end) catch |err| return failure(err);
-                const child = Value.init_obj(@ptrCast(chunk));
-                vm.push(child);
-                defer _ = vm.pop();
-                list.pushChecked(child) catch |err| return failure(err);
+                appendArrayPart(list, chunk) catch |err| return failure(err);
                 start = end;
             }
             return result;
@@ -1343,6 +1439,19 @@ fn concatenateAllImpl(argc: i32, args: [*]Value) Value {
     return Value.init_obj(@ptrCast(result));
 }
 
+fn blockDiagImpl(_: i32, args: [*]Value) Value {
+    const parts = arrayList(args[0]) catch |err| return arrayListFailure(err);
+    defer allocator().free(parts);
+    const result = Tensor.blockDiagonalChecked(parts) catch |err| switch (err) {
+        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Block diagonal requires rank-2 arrays.", .{}),
+        error.TypeMismatch => return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Block diagonal requires arrays with the same element type.", .{}),
+        else => return failure(err),
+    };
+    return Value.init_obj(@ptrCast(result));
+}
+
+const block_diag = core.DefineFunction("block_diag", "array", "Place a nonempty list of matrices along the diagonal of one array.", &.{.{ .name = "parts", .type = .object }}, .array, &.{"array.block_diag(parts)"}, blockDiagImpl);
+
 fn stackAllImpl(argc: i32, args: [*]Value) Value {
     const parts = arrayList(args[0]) catch |err| return arrayListFailure(err);
     defer allocator().free(parts);
@@ -1378,8 +1487,52 @@ fn conditionImpl(_: i32, args: [*]Value) Value {
     return Value.init_double(if (smallest == 0) std.math.inf(f64) else values[0] / smallest);
 }
 
+fn normReduction(comptime mean_square: bool) type {
+    return struct {
+        fn call(argc: i32, args: [*]Value) Value {
+            const source = args[0].as_tensor();
+            if (argc == 2) {
+                const requested = args[1].as_int();
+                const axis = normalizeAxis(@floatFromInt(requested), source.rank) orelse
+                    return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, source.rank });
+                if (source.rank > 1) {
+                    const result = source.normAxisChecked(axis, mean_square) catch |err| return normFailure(err, mean_square);
+                    return Value.init_obj(@ptrCast(result));
+                }
+            }
+            const value = source.normChecked(mean_square) catch |err| return normFailure(err, mean_square);
+            return Value.init_double(value);
+        }
+    };
+}
+
+fn normFailure(err: anyerror, comptime mean_square: bool) Value {
+    if (err == error.EmptyCollection)
+        return core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "RMS requires at least one value per reduced slice.", .{});
+    return squareFailure(err, if (mean_square) "rms" else "norm");
+}
+
+fn weightedMeanImpl(argc: i32, args: [*]Value) Value {
+    const source = args[0].as_tensor();
+    const requested = if (argc == 3) args[2].as_int() else -1;
+    const axis = normalizeAxis(@floatFromInt(requested), source.rank) orelse
+        return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, source.rank });
+    const result = source.weightedMeanChecked(args[1].as_tensor(), axis) catch |err| switch (err) {
+        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Weights must be a rank-1 array matching the selected axis length.", .{}),
+        error.InvalidWeights => return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Weights must be finite and nonnegative, with at least one positive weight.", .{}),
+        error.InvalidArgument => return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Samples with positive weights must be finite.", .{}),
+        else => return squareFailure(err, "weighted_mean"),
+    };
+    return switch (result) {
+        .scalar => |value| Value.init_double(value),
+        .array => |value| Value.init_obj(@ptrCast(value)),
+    };
+}
+
+const weighted_mean = core.DefineFunction("weighted_mean", "array", "Average slices using a rank-1 array of nonnegative weights. Defaults to the last axis.", &.{ numeric_array, .{ .name = "weights", .type = .tensor }, .{ .name = "axis", .type = .int, .optional = true } }, .any, &.{"array.weighted_mean(a, weights, 0)"}, weightedMeanImpl);
+
 fn frobeniusImpl(_: i32, args: [*]Value) Value {
-    const value = matrix_ops.frobenius(args[0].as_tensor()) catch |err| return squareFailure(err, "norm_fro");
+    const value = args[0].as_tensor().normChecked(false) catch |err| return squareFailure(err, "norm_fro");
     return Value.init_double(value);
 }
 
@@ -1584,6 +1737,39 @@ fn searchsortedImpl(argc: i32, args: [*]Value) Value {
 }
 
 const isin = core.DefineFunction("isin", "array", "Return a same-shape Boolean mask of values found anywhere in the candidate array.", &.{ array, .{ .name = "candidates", .type = .array } }, .array, &.{"array.isin(a, b)"}, isinImpl);
+fn digitizeImpl(argc: i32, args: [*]Value) Value {
+    const source = args[0].as_tensor();
+    const bins = args[1].as_tensor();
+    if (bins.rank != 1)
+        return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Digitize requires a rank-1 boundary array.", .{});
+
+    const descending = bins.data.len > 1 and bins.data[0] > bins.data[bins.data.len - 1];
+    for (bins.data, 0..) |value, index| {
+        if (std.math.isNan(value)) return digitizeBoundaryError();
+        if (index == 0) continue;
+        const previous = bins.data[index - 1];
+        if (if (descending) previous <= value else previous >= value) return digitizeBoundaryError();
+    }
+    const reversed = if (descending) allocator().dupe(f64, bins.data) catch |err| return failure(err) else null;
+    defer if (reversed) |values| allocator().free(values);
+    if (reversed) |values| std.mem.reverse(f64, values);
+    const boundaries: []const f64 = reversed orelse bins.data;
+
+    const include_right_edge = argc == 3 and args[2].as_bool();
+    const result = Tensor.initChecked(source.shape) catch |err| return failure(err);
+    for (source.data, result.data) |value, *element| {
+        const position = insertionIndex(boundaries, value, !include_right_edge);
+        element.* = @floatFromInt(if (descending) boundaries.len - position else position);
+    }
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn digitizeBoundaryError() Value {
+    return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Digitize boundaries must be strictly increasing or strictly decreasing and cannot contain NaN.", .{});
+}
+
+const digitize = core.DefineFunction("digitize", "array", "Assign values to bins using ascending or descending boundaries.", &.{ numeric_array, .{ .name = "boundaries", .type = .tensor }, .{ .name = "right", .type = .bool, .optional = true } }, .tensor, &.{"array.digitize(a, edges)"}, digitizeImpl);
+
 const searchsorted = core.DefineFunction("searchsorted", "array", "Find zero-based insertion positions in an ascending array. The default side is left.", &.{ numeric_array, .{ .name = "values", .type = .any }, .{ .name = "side", .type = .string, .optional = true } }, .any, &.{ "array.searchsorted(a, 3)", "array.searchsorted(a, b, \"right\")" }, searchsortedImpl);
 
 fn interpolateSample(query: f64, knots: []const f64, samples: []const f64) f64 {
@@ -1718,15 +1904,15 @@ fn emptyMean() Value {
 }
 
 const zeros = core.DefineFunction("zeros", "array", "Create a zero-filled floating-point array.", &.{dimensions}, .tensor, &.{"array.zeros({2, 3})"}, zerosImpl);
-const from_vector = core.DefineFunction("from_vector", "array", "Copy a vector into a rank-1 array.", &.{.{ .name = "vector", .type = .float_vector }}, .tensor, &.{"array.from_vector({1, 2, 3})"}, fromVectorImpl);
-const from_matrix = core.DefineFunction("from_matrix", "array", "Copy a matrix into a rank-2 array in row-major order.", &.{.{ .name = "matrix", .type = .matrix }}, .tensor, &.{}, fromMatrixImpl);
-const shape_export = core.DefineFunction("shape", "array", "Return a copy of the array dimensions.", &.{array}, .float_vector, &.{}, shapeImpl);
+const from_vector = core.DefineFunction("from_vector", "array", "Copy a vector into a rank-1 array.", &.{.{ .name = "vector", .type = .numeric_sequence }}, .tensor, &.{"array.from_vector({1, 2, 3})"}, fromVectorImpl);
+const from_matrix = core.DefineFunction("from_matrix", "array", "Copy a matrix into a rank-2 array in row-major order.", &.{.{ .name = "matrix", .type = .object }}, .tensor, &.{}, fromMatrixImpl);
+const shape_export = core.DefineFunction("shape", "array", "Return a rank-1 numeric array containing the dimensions.", &.{array}, .tensor, &.{}, shapeImpl);
 const get = core.DefineFunction("get", "array", "Read a scalar using one zero-based index per axis. Negative indices count from the end.", &.{ array, indices }, .any, &.{"array.get(a, {0, -1})"}, getImpl);
 const set = core.DefineFunction("set", "array", "Write a scalar using one index per axis.", &.{ array, indices, .{ .name = "value", .type = .any } }, .nil, &.{}, setImpl);
 const reshape = core.DefineFunction("reshape", "array", "Copy an array into a new shape with the same number of elements.", &.{ array, dimensions }, .array, &.{"array.reshape(a, {2, 3})"}, reshapeImpl);
 
 const slice = core.DefineFunction("slice", "array", "Copy a contiguous range along one axis.", &.{ array, .{ .name = "axis", .type = .int }, .{ .name = "range", .type = .any } }, .array, &.{"array.slice(a, 1, 0..2)"}, sliceImpl);
-const transpose = core.DefineFunction("transpose", "array", "Copy an array with reordered axes. By default, reverse the axis order.", &.{ array, .{ .name = "order", .type = .float_vector, .optional = true } }, .array, &.{"array.transpose(a, {1, 0})"}, transposeImpl);
+const transpose = core.DefineFunction("transpose", "array", "Copy an array with reordered axes. By default, reverse the axis order.", &.{ array, .{ .name = "order", .type = .numeric_sequence, .optional = true } }, .array, &.{"array.transpose(a, {1, 0})"}, transposeImpl);
 
 const operands = &[_]ParamSpec{ .{ .name = "left", .type = .any }, .{ .name = "right", .type = .any } };
 const reduction_params = &[_]ParamSpec{ numeric_array, .{ .name = "axis", .type = .int, .optional = true } };
@@ -1820,11 +2006,13 @@ const concatenate_all = core.DefineFunction("concatenate_all", "array", "Join a 
 const concatenate = core.DefineFunction("concatenate", "array", "Join two same-type arrays along one axis, defaulting to the first axis.", &.{ .{ .name = "left", .type = .array }, .{ .name = "right", .type = .array }, .{ .name = "axis", .type = .int, .optional = true } }, .array, &.{"array.concatenate(a, b, 1)"}, concatenateImpl);
 const rank_export = core.DefineFunction("rank", "array", "Count singular values above the numerical floor and optional relative cutoff.", &.{ numeric_array, .{ .name = "rcond", .type = .number, .optional = true } }, .int, &.{}, rankImpl);
 const cond = core.DefineFunction("cond", "array", "Return the 2-norm condition number of a numeric matrix.", &.{numeric_array}, .double, &.{}, conditionImpl);
+const norm = core.DefineFunction("norm", "array", "Compute the Euclidean norm across an array or independently along one axis.", reduction_params, .any, &.{"array.norm(a, -1)"}, normReduction(false).call);
+const rms = core.DefineFunction("rms", "array", "Compute root mean square across the array or along one axis.", reduction_params, .any, &.{"array.rms(a, -1)"}, normReduction(true).call);
 const norm_fro = core.DefineFunction("norm_fro", "array", "Return the Frobenius norm of a numeric array.", &.{numeric_array}, .double, &.{}, frobeniusImpl);
 const trace = core.DefineFunction("trace", "array", "Sum a diagonal over the last two axes, preserving any leading batch axes.", &.{ numeric_array, .{ .name = "offset", .type = .int, .optional = true } }, .any, &.{"array.trace(a, 1)"}, traceImpl);
 const rref = core.DefineFunction("rref", "array", "Return the reduced row-echelon matrix and its zero-based pivot columns.", &.{numeric_array}, .object, &.{}, rrefImpl);
 
-const to_vector = core.DefineFunction("to_vector", "array", "Copy a rank-1 numeric array into a growable float vector.", &.{numeric_array}, .float_vector, &.{"array.to_vector(a)"}, toVectorImpl);
+const to_vector = core.DefineFunction("to_vector", "array", "Copy a rank-1 numeric array into a growable rank-1 array.", &.{numeric_array}, .tensor, &.{"array.to_vector(a)"}, toVectorImpl);
 
 fn toJsonImpl(_: i32, args: [*]Value) Value {
     const encoded = array_json.encode(allocator(), args[0].as_tensor()) catch |err| switch (err) {
@@ -1927,15 +2115,11 @@ fn takeImpl(argc: i32, args: [*]Value) Value {
     const axis = normalizeAxis(@floatFromInt(requested), source.rank) orelse
         return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, source.rank });
 
-    const selection = if (args[1].is_fvec()) blk: {
-        const vector = args[1].as_fvec();
-        break :blk vector.data[0..vector.count];
-    } else if (args[1].is_obj_type(.OBJ_TENSOR) and args[1].as_tensor().dtype == .float) blk: {
-        const indices_array = args[1].as_tensor();
-        if (indices_array.rank != 1)
+    const selection = args[1].numericSequence() orelse {
+        if (args[1].is_obj_type(.OBJ_TENSOR) and args[1].as_tensor().dtype == .float)
             return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Take needs a rank-1 array of indices.", .{});
-        break :blk indices_array.data;
-    } else return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Take indices must be a numeric vector or array.", .{});
+        return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Take indices must be a numeric vector or array.", .{});
+    };
 
     const result = source.takeAxisChecked(axis, selection) catch |err| return coordinateFailure(err, source.rank);
     return Value.init_obj(@ptrCast(result));
@@ -1978,14 +2162,20 @@ fn numericReduction(comptime operation: Tensor.NumericReduction) type {
                 const axis = normalizeAxis(@floatFromInt(requested), source.rank) orelse
                     return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, source.rank });
                 if (source.rank > 1) {
-                    const result = source.numericReductionAxisChecked(axis, operation) catch |err| return numericReductionFailure(err);
+                    const result = source.numericReductionAxisChecked(axis, operation) catch |err| return reductionFailure(err, operation);
                     return Value.init_obj(@ptrCast(result));
                 }
             }
-            const result = source.numericReductionChecked(operation) catch |err| return numericReductionFailure(err);
+            const result = source.numericReductionChecked(operation) catch |err| return reductionFailure(err, operation);
             return Value.init_double(result);
         }
     };
+}
+
+fn reductionFailure(err: anyerror, comptime operation: Tensor.NumericReduction) Value {
+    if ((operation == .nanargmin or operation == .nanargmax) and err == error.EmptyCollection)
+        return core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "A NaN-aware index reduction requires at least one non-NaN value per slice.", .{});
+    return numericReductionFailure(err);
 }
 
 fn numericReductionFailure(err: anyerror) Value {
@@ -2003,6 +2193,8 @@ const argmax = core.DefineFunction("argmax", "array", "Find the zero-based index
 
 const nansum = core.DefineFunction("nansum", "array", "Sum numeric values while skipping NaN, across the array or along an axis.", reduction_params, .any, &.{"array.nansum(a, 0)"}, numericReduction(.nansum).call);
 const nanmean = core.DefineFunction("nanmean", "array", "Average non-NaN values across the array or along an axis.", reduction_params, .any, &.{"array.nanmean(a, -1)"}, numericReduction(.nanmean).call);
+const nanargmin = core.DefineFunction("nanargmin", "array", "Find the zero-based index of the first minimum while skipping NaNs.", reduction_params, .any, &.{"array.nanargmin(a, -1)"}, numericReduction(.nanargmin).call);
+const nanargmax = core.DefineFunction("nanargmax", "array", "Find the zero-based index of the first maximum while skipping NaNs.", reduction_params, .any, &.{"array.nanargmax(a, -1)"}, numericReduction(.nanargmax).call);
 const nanmin = core.DefineFunction("nanmin", "array", "Find the minimum while skipping NaN, across the array or along an axis.", reduction_params, .any, &.{"array.nanmin(a, 0)"}, numericReduction(.nanmin).call);
 const nanmax = core.DefineFunction("nanmax", "array", "Find the maximum while skipping NaN, across the array or along an axis.", reduction_params, .any, &.{"array.nanmax(a, 0)"}, numericReduction(.nanmax).call);
 
@@ -2031,9 +2223,22 @@ fn nanToNumImpl(argc: i32, args: [*]Value) Value {
 const nan_to_num = core.DefineFunction("nan_to_num", "array", "Copy an array, substituting NaN and signed infinities. Defaults to 0 and the largest finite magnitudes.", &.{ numeric_array, .{ .name = "nan", .type = .number, .optional = true }, .{ .name = "posinf", .type = .number, .optional = true }, .{ .name = "neginf", .type = .number, .optional = true } }, .tensor, &.{"array.nan_to_num(a, 0, 1, -1)"}, nanToNumImpl);
 
 const variance = core.DefineFunction("variance", "array", "Compute population variance across the array or along one axis.", reduction_params, .any, &.{"array.variance(a, 0)"}, numericReduction(.variance).call);
+const sample_variance = core.DefineFunction("sample_variance", "array", "Compute sample variance using n minus one, across the array or along an axis.", reduction_params, .any, &.{"array.sample_variance(a, 0)"}, numericReduction(.sample_variance).call);
+const sample_stddev = core.DefineFunction("sample_stddev", "array", "Compute sample standard deviation using n minus one, across the array or along an axis.", reduction_params, .any, &.{"array.sample_stddev(a, -1)"}, numericReduction(.sample_stddev).call);
 const stddev = core.DefineFunction("stddev", "array", "Compute population standard deviation across the array or along one axis.", reduction_params, .any, &.{"array.stddev(a, -1)"}, numericReduction(.stddev).call);
 
 const logsumexp = core.DefineFunction("logsumexp", "array", "Compute the natural logarithm of the sum of exponentials across the array or along one axis.", reduction_params, .any, &.{"array.logsumexp(a, -1)"}, numericReduction(.logsumexp).call);
+
+fn zscoreImpl(argc: i32, args: [*]Value) Value {
+    const source = args[0].as_tensor();
+    const requested = if (argc == 2) args[1].as_int() else -1;
+    const axis = normalizeAxis(@floatFromInt(requested), source.rank) orelse
+        return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, source.rank });
+    const result = source.zscoreChecked(axis) catch |err| return numericReductionFailure(err);
+    return Value.init_obj(@ptrCast(result));
+}
+
+const zscore = core.DefineFunction("zscore", "array", "Standardize each slice using its mean and population standard deviation. Defaults to the last axis.", reduction_params, .tensor, &.{"array.zscore(a, -1)"}, zscoreImpl);
 
 fn softmaxOperation(comptime logarithmic: bool) type {
     return struct {
@@ -2051,16 +2256,23 @@ fn softmaxOperation(comptime logarithmic: bool) type {
 const softmax = core.DefineFunction("softmax", "array", "Normalize exponentials along an axis, defaulting to the last axis.", reduction_params, .tensor, &.{"array.softmax(a, 1)"}, softmaxOperation(false).call);
 const log_softmax = core.DefineFunction("log_softmax", "array", "Compute log probabilities along an axis directly in log space. Defaults to the last axis.", reduction_params, .tensor, &.{"array.log_softmax(a, 1)"}, softmaxOperation(true).call);
 
-fn orderedReduction(comptime statistic: enum { median, quantile, percentile, mode }) type {
+fn orderedReduction(comptime statistic: enum { median, quantile, percentile, mode, iqr, median_abs_deviation, nanmedian, nanquantile }) type {
     return struct {
         fn call(argc: i32, args: [*]Value) Value {
             const source = args[0].as_tensor();
-            const has_fraction = statistic == .quantile or statistic == .percentile;
+            const has_fraction = statistic == .quantile or statistic == .percentile or statistic == .nanquantile;
             const fraction = if (has_fraction) args[1].as_num_double() else 0.5;
             if (statistic == .percentile and (!std.math.isFinite(fraction) or fraction < 0 or fraction > 100))
                 return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Percentile must be a finite number from 0 to 100.", .{});
             const q = if (statistic == .percentile) fraction / 100 else fraction;
-            const selection: Tensor.OrderedStatistic = if (statistic == .mode) .mode else .{ .quantile = q };
+            const selection: Tensor.OrderedStatistic = switch (statistic) {
+                .mode => .mode,
+                .median => .median,
+                .iqr => .iqr,
+                .nanmedian, .nanquantile => .{ .nanquantile = q },
+                .median_abs_deviation => .median_abs_deviation,
+                else => .{ .quantile = q },
+            };
             const axis_arg = if (has_fraction) 2 else 1;
             if (argc > axis_arg) {
                 const requested = args[axis_arg].as_int();
@@ -2085,6 +2297,11 @@ fn quantileFailure(err: anyerror) Value {
 }
 
 const mode = core.DefineFunction("mode", "array", "Return the most frequent value across the array or along one axis. Ties choose the smallest value.", reduction_params, .any, &.{"array.mode(a, 0)"}, orderedReduction(.mode).call);
+const ptp = core.DefineFunction("ptp", "array", "Return maximum minus minimum across an array or along one axis.", reduction_params, .any, &.{"array.ptp(a, -1)"}, numericReduction(.ptp).call);
+const iqr = core.DefineFunction("iqr", "array", "Return the 75th percentile minus the 25th percentile across an array or along one axis.", reduction_params, .any, &.{"array.iqr(a, -1)"}, orderedReduction(.iqr).call);
+const median_abs_deviation = core.DefineFunction("median_abs_deviation", "array", "Return the median absolute distance from the median, across the array or along an axis.", reduction_params, .any, &.{"array.median_abs_deviation(a, -1)"}, orderedReduction(.median_abs_deviation).call);
+const nanmedian = core.DefineFunction("nanmedian", "array", "Compute the median while skipping NaN values.", reduction_params, .any, &.{"array.nanmedian(a, -1)"}, orderedReduction(.nanmedian).call);
+const nanquantile = core.DefineFunction("nanquantile", "array", "Compute a linearly interpolated quantile while skipping NaN values.", &.{ numeric_array, .{ .name = "q", .type = .number }, .{ .name = "axis", .type = .int, .optional = true } }, .any, &.{"array.nanquantile(a, 0.25, -1)"}, orderedReduction(.nanquantile).call);
 const median = core.DefineFunction("median", "array", "Compute the median across the array or along one axis.", reduction_params, .any, &.{"array.median(a, 0)"}, orderedReduction(.median).call);
 const quantile = core.DefineFunction("quantile", "array", "Compute a quantile from 0 to 1 with linear interpolation, across the array or along one axis.", &.{ numeric_array, .{ .name = "q", .type = .number }, .{ .name = "axis", .type = .int, .optional = true } }, .any, &.{"array.quantile(a, 0.25, -1)"}, orderedReduction(.quantile).call);
 
@@ -2098,32 +2315,13 @@ fn histogramImpl(_: i32, args: [*]Value) Value {
     if (source.data.len == 0)
         return core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "Histogram requires at least one value.", .{});
 
-    var lower = source.data[0];
-    var upper = lower;
-    for (source.data) |value| {
-        if (!std.math.isFinite(value))
-            return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Histogram requires finite values.", .{});
-        lower = @min(lower, value);
-        upper = @max(upper, value);
-    }
-
-    const result = Tensor.initChecked(&.{@intCast(bins)}) catch |err| return failure(err);
-    if (lower == upper) {
-        result.data[0] = @floatFromInt(source.data.len);
-        return Value.init_obj(@ptrCast(result));
-    }
-
-    // Halving both bounds keeps the span finite when the input crosses
-    // zero near the extremes of the floating-point range.
-    const scale: f64 = if (std.math.isInf(upper - lower)) 0.5 else 1;
-    const origin = lower * scale;
-    const span = upper * scale - origin;
-    const bins_float: f64 = @floatFromInt(bins);
-    for (source.data) |value| {
-        const position = ((value * scale - origin) / span) * bins_float;
-        const index = @min(@as(usize, @intFromFloat(position)), result.data.len - 1);
-        result.data[index] += 1;
-    }
+    const count: usize = @intCast(bins);
+    const histogram_plan = Tensor.Histogram.init(source.data, count, false) catch |err| switch (err) {
+        error.NonFiniteValue => return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Histogram requires finite values.", .{}),
+        error.NumberOutOfRange => unreachable,
+    };
+    const result = Tensor.initChecked(&.{count}) catch |err| return failure(err);
+    histogram_plan.count(source.data, result.data, false);
     return Value.init_obj(@ptrCast(result));
 }
 
@@ -2134,9 +2332,18 @@ fn bincountImpl(argc: i32, args: [*]Value) Value {
     if (labels.rank != 1)
         return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Bincount requires a rank-1 label array.", .{});
 
-    const requested = if (argc == 2) args[1].as_int() else 0;
+    const requested = if (argc >= 2) args[1].as_int() else 0;
     if (requested < 0)
         return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Bincount minimum length must be nonnegative.", .{});
+    const weights = if (argc == 3) args[2].as_tensor() else null;
+    if (weights) |values| {
+        if (values.rank != 1 or values.size() != labels.size())
+            return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Bincount weights must be a rank-1 array matching the number of labels.", .{});
+        for (values.data) |value| {
+            if (!std.math.isFinite(value))
+                return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Bincount weights must be finite.", .{});
+        }
+    }
     var count: usize = @intCast(requested);
     for (labels.data) |label| {
         if (!std.math.isFinite(label) or label < 0 or @trunc(label) != label)
@@ -2146,11 +2353,15 @@ fn bincountImpl(argc: i32, args: [*]Value) Value {
         count = @max(count, @as(usize, @intFromFloat(label)) + 1);
     }
     const result = Tensor.initChecked(&.{count}) catch |err| return failure(err);
-    for (labels.data) |label| result.data[@intFromFloat(label)] += 1;
+    if (weights) |values| {
+        for (labels.data, values.data) |label, weight| result.data[@intFromFloat(label)] += weight;
+    } else {
+        for (labels.data) |label| result.data[@intFromFloat(label)] += 1;
+    }
     return Value.init_obj(@ptrCast(result));
 }
 
-fn histogramEdgesImpl(_: i32, args: [*]Value) Value {
+fn histogramEdgesImpl(argc: i32, args: [*]Value) Value {
     const source = args[0].as_tensor();
     const edges = args[1].as_tensor();
     if (edges.rank != 1)
@@ -2162,19 +2373,58 @@ fn histogramEdgesImpl(_: i32, args: [*]Value) Value {
             return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Histogram edges must be finite and strictly increasing.", .{});
     }
 
+    const weights = if (argc == 3) args[2].as_tensor() else null;
+    if (weights) |values| {
+        if (!std.mem.eql(usize, source.shape, values.shape))
+            return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Histogram weights must match the input shape.", .{});
+        for (values.data) |weight| {
+            if (!std.math.isFinite(weight))
+                return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Histogram weights must be finite.", .{});
+        }
+    }
+
     const result = Tensor.initChecked(&.{edges.size() - 1}) catch |err| return failure(err);
-    for (source.data) |value| {
+    for (source.data, 0..) |value, index| {
         if (!std.math.isFinite(value))
             return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Histogram requires finite values.", .{});
         if (value < edges.data[0] or value > edges.data[edges.size() - 1]) continue;
         const insertion = insertionIndex(edges.data, value, true);
-        result.data[@min(insertion - 1, result.size() - 1)] += 1;
+        result.data[@min(insertion - 1, result.size() - 1)] += if (weights) |values| values.data[index] else 1;
     }
     return Value.init_obj(@ptrCast(result));
 }
 
-const bincount = core.DefineFunction("bincount", "array", "Count nonnegative integer labels, with an optional minimum output length.", &.{ numeric_array, .{ .name = "minlength", .type = .int, .optional = true } }, .tensor, &.{"array.bincount(a, 5)"}, bincountImpl);
-const histogram_edges = core.DefineFunction("histogram_edges", "array", "Count array values in bins defined by strictly increasing edges.", &.{ numeric_array, .{ .name = "edges", .type = .tensor } }, .tensor, &.{"array.histogram_edges(a, array.from_vector({0, 1, 3, 10}))"}, histogramEdgesImpl);
+fn oneHotImpl(_: i32, args: [*]Value) Value {
+    const count = args[1].as_int();
+    if (count <= 0)
+        return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "One-hot encoding requires a positive class count.", .{});
+    const source = args[0].as_tensor();
+    const result = source.oneHotChecked(@intCast(count)) catch |err| switch (err) {
+        error.IndexOutOfBounds => return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "One-hot labels must be between 0 and {d}.", .{count - 1}),
+        error.InvalidArgument => return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "One-hot labels must be finite integers.", .{}),
+        else => return numericReductionFailure(err),
+    };
+    return Value.init_obj(@ptrCast(result));
+}
+
+fn confusionMatrixImpl(_: i32, args: [*]Value) Value {
+    const classes = args[2].as_int();
+    if (classes <= 0)
+        return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Confusion matrix requires a positive class count.", .{});
+
+    const result = Tensor.confusionMatrixChecked(args[0].as_tensor(), args[1].as_tensor(), @intCast(classes)) catch |err| switch (err) {
+        error.DimensionMismatch => return core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "Actual and predicted label arrays must have the same shape.", .{}),
+        error.IndexOutOfBounds => return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Class labels must be between 0 and {d}.", .{classes - 1}),
+        error.InvalidArgument => return core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Class labels must be finite integers.", .{}),
+        else => return numericReductionFailure(err),
+    };
+    return Value.init_obj(@ptrCast(result));
+}
+
+const confusion_matrix = core.DefineFunction("confusion_matrix", "array", "Count paired labels with actual classes on rows and predicted classes on columns.", &.{ .{ .name = "actual", .type = .tensor }, .{ .name = "predicted", .type = .tensor }, .{ .name = "classes", .type = .int } }, .tensor, &.{"array.confusion_matrix(actual, predicted, 3)"}, confusionMatrixImpl);
+const one_hot = core.DefineFunction("one_hot", "array", "Encode integer labels on a new trailing class axis.", &.{ numeric_array, .{ .name = "classes", .type = .int } }, .tensor, &.{"array.one_hot(labels, 3)"}, oneHotImpl);
+const bincount = core.DefineFunction("bincount", "array", "Count labels or sum their weights, with an optional minimum output length.", &.{ numeric_array, .{ .name = "minlength", .type = .int, .optional = true }, .{ .name = "weights", .type = .tensor, .optional = true } }, .tensor, &.{ "array.bincount(a, 5)", "array.bincount(a, 0, weights)" }, bincountImpl);
+const histogram_edges = core.DefineFunction("histogram_edges", "array", "Count values or sum their weights in bins defined by strictly increasing edges.", &.{ numeric_array, .{ .name = "edges", .type = .tensor }, .{ .name = "weights", .type = .tensor, .optional = true } }, .tensor, &.{"array.histogram_edges(a, array.from_vector({0, 1, 3, 10}))"}, histogramEdgesImpl);
 
 fn signalOverlap(comptime cross_correlation: bool) type {
     return struct {
@@ -2324,7 +2574,7 @@ fn diffImpl(argc: i32, args: [*]Value) Value {
 
 const diff = core.DefineFunction("diff", "array", "Subtract consecutive elements along an axis. The default is the last axis.", reduction_params, .tensor, &.{"array.diff(a, 0)"}, diffImpl);
 
-fn cumulative(comptime product: bool) type {
+fn cumulative(comptime operation: Tensor.CumulativeOperation, comptime skip_nan: bool) type {
     return struct {
         fn call(argc: i32, args: [*]Value) Value {
             const source = args[0].as_tensor();
@@ -2334,7 +2584,7 @@ fn cumulative(comptime product: bool) type {
                 axis = normalizeAxis(@floatFromInt(requested), source.rank) orelse
                     return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Axis {d} is out of bounds for a rank-{d} array.", .{ requested, source.rank });
             }
-            const result = source.cumulativeChecked(axis, product) catch |err| switch (err) {
+            const result = source.cumulativeChecked(axis, operation, skip_nan) catch |err| switch (err) {
                 error.TypeMismatch => return core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Cumulative operations require a numeric array.", .{}),
                 error.IndexOutOfBounds => return core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "The cumulative axis is out of bounds.", .{}),
                 else => return failure(err),
@@ -2344,8 +2594,12 @@ fn cumulative(comptime product: bool) type {
     };
 }
 
-const cumsum = core.DefineFunction("cumsum", "array", "Return running sums in flattened row-major order or independently along one axis.", reduction_params, .tensor, &.{"array.cumsum(a, 0)"}, cumulative(false).call);
-const cumprod = core.DefineFunction("cumprod", "array", "Return running products in flattened row-major order or independently along one axis.", reduction_params, .tensor, &.{"array.cumprod(a, -1)"}, cumulative(true).call);
+const cumsum = core.DefineFunction("cumsum", "array", "Return running sums in flattened row-major order or independently along one axis.", reduction_params, .tensor, &.{"array.cumsum(a, 0)"}, cumulative(.sum, false).call);
+const cummin = core.DefineFunction("cummin", "array", "Return running minima in flat order or independently along an axis.", reduction_params, .tensor, &.{"array.cummin(a, -1)"}, cumulative(.minimum, false).call);
+const cummax = core.DefineFunction("cummax", "array", "Return running maxima in flat order or independently along an axis.", reduction_params, .tensor, &.{"array.cummax(a, -1)"}, cumulative(.maximum, false).call);
+const nancumsum = core.DefineFunction("nancumsum", "array", "Return running sums while skipping NaN values.", reduction_params, .tensor, &.{"array.nancumsum(a, -1)"}, cumulative(.sum, true).call);
+const nancumprod = core.DefineFunction("nancumprod", "array", "Return running products while skipping NaN values.", reduction_params, .tensor, &.{"array.nancumprod(a, -1)"}, cumulative(.product, true).call);
+const cumprod = core.DefineFunction("cumprod", "array", "Return running products in flattened row-major order or independently along one axis.", reduction_params, .tensor, &.{"array.cumprod(a, -1)"}, cumulative(.product, false).call);
 
 fn sortAlongAxis(comptime return_indices: bool) type {
     return struct {
@@ -2378,5 +2632,5 @@ const any = core.DefineFunction("any", "array", "Check whether any Boolean eleme
 const all = core.DefineFunction("all", "array", "Check whether all Boolean elements are true, across the whole array or along one axis.", mask_reduction_params, .any, &.{"array.all(a > 0, -1)"}, logicalReduction(true).call);
 
 pub fn register() !void {
-    try core.getGlobalRegistry().registerExports("array", .{ zeros, from_vector, from_matrix, shape_export, get, set, reshape, slice, transpose, add, subtract, multiply, divide, pow, minimum, maximum, clip, lerp, abs, sqrt, exp, sigmoid, softplus, ln, log2, log10, sin, cos, tan, floor, ceil, round, isnan, isinf, isfinite, sum, prod, mean, equal, not_equal, less, less_equal, greater, greater_equal, select, where, logical_and, logical_or, logical_not, outer, inner, vdot, kron, tensordot, diagonal, diag, tril, triu, dot, cross, distance, magnitude, normalize, angle_between, project, reject, covariance, correlation, matmul, solve, solve_triangular, qr, qr_solve, least_squares, cholesky, cho_solve, lu, lu_solve, svd, pinv, eigh, eye, det, slogdet, inv, matrix_power, full, arange, linspace, meshgrid, ones, rand, randn, flatten, concatenate, concatenate_all, expand_dims, stack, stack_all, squeeze, swapaxes, moveaxis, roll, pad, broadcast_to, tile, split, array_split, repeat, flip, rank_export, cond, norm_fro, trace, rref, to_vector, to_json, from_json, any, all, count_nonzero, argwhere, gather, scatter, take, compress, sort, argsort, take_along_axis, min_export, max_export, argmin, argmax, nansum, nanmean, nanmin, nanmax, nanvar, nanstd, nan_to_num, unique, unique_counts, isin, searchsorted, interp, union1d, intersect1d, setdiff1d, setxor1d, variance, stddev, logsumexp, softmax, log_softmax, mode, median, quantile, percentile, histogram, histogram_edges, bincount, convolve, correlate, sliding_window, moving_average, cumsum, cumprod, diff, trapezoid, cumulative_trapezoid, gradient });
+    try core.getGlobalRegistry().registerExports("array", .{ growable, row_view, zeros, from_vector, from_matrix, shape_export, get, set, reshape, slice, transpose, add, subtract, multiply, divide, pow, minimum, maximum, clip, lerp, abs, sqrt, exp, sigmoid, softplus, ln, log2, log10, sin, cos, tan, floor, ceil, round, isnan, isinf, isfinite, sum, prod, mean, weighted_mean, equal, not_equal, less, less_equal, greater, greater_equal, select, where, logical_and, logical_or, logical_not, outer, inner, vdot, kron, tensordot, diagonal, diag, tril, triu, dot, cross, distance, magnitude, normalize, angle_between, cosine_similarity, project, reject, covariance, sample_covariance, covariance_matrix, correlation, correlation_matrix, matmul, solve, solve_triangular, qr, qr_solve, least_squares, cholesky, cho_solve, lu, lu_solve, svd, pinv, eigh, eye, det, slogdet, inv, matrix_power, full, arange, linspace, meshgrid, ones, rand, randn, flatten, concatenate, concatenate_all, expand_dims, stack, stack_all, unstack, block_diag, squeeze, swapaxes, moveaxis, roll, pad, broadcast_to, tile, split, array_split, split_at, repeat, flip, rank_export, cond, norm, rms, norm_fro, trace, rref, to_vector, to_json, from_json, any, all, count_nonzero, argwhere, gather, scatter, take, compress, sort, argsort, take_along_axis, min_export, max_export, argmin, argmax, nansum, nanmean, nanmin, nanmax, nanargmin, nanargmax, nanvar, nanstd, nan_to_num, unique, unique_counts, isin, searchsorted, digitize, interp, union1d, intersect1d, setdiff1d, setxor1d, variance, stddev, sample_variance, sample_stddev, zscore, logsumexp, softmax, log_softmax, mode, median, quantile, nanmedian, nanquantile, percentile, ptp, iqr, median_abs_deviation, histogram, histogram_edges, bincount, one_hot, confusion_matrix, convolve, correlate, sliding_window, moving_average, cumsum, cumprod, cummin, cummax, nancumsum, nancumprod, diff, trapezoid, cumulative_trapezoid, gradient });
 }

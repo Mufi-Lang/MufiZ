@@ -1,0 +1,16 @@
+import array as nd;
+import math as numbers;
+
+var a = nd.reshape(nd.arange(1, 7), {2, 3});
+var rows = nd.weighted_mean(a, nd.from_vector({1, 0, 3}));
+assert(nd.shape(rows), {2});
+assert(nd.max(nd.abs(rows - nd.from_vector({2.5, 5.5}))) < 0.000000001, true);
+var columns = nd.weighted_mean(a, nd.from_vector({1, 3}), -2);
+assert(nd.max(nd.abs(columns - nd.from_vector({3.25, 4.25, 5.25}))) < 0.000000001, true);
+assert(nd.weighted_mean(nd.from_vector({2, 4}), nd.from_vector({3, 1})), 2.5);
+assert(nd.shape(nd.weighted_mean(nd.zeros({0, 3}), nd.ones({3}))), {0});
+
+var huge = numbers.exp(709) * 2;
+assert(nd.weighted_mean(nd.full({2}, huge), nd.full({2}, huge)), huge);
+var inf = nd.exp(nd.full({1}, 1000))[0];
+assert(nd.weighted_mean(nd.from_vector({inf, 7}), nd.from_vector({0, 1})), 7);

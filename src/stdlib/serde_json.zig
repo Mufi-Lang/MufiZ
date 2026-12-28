@@ -1,3 +1,4 @@
+const Tensor = object_h.Tensor;
 const array_sequence = @import("array_sequence.zig");
 /// JSON Serializer/Deserializer Implementation using MufiZ Serde Interface
 ///
@@ -11,7 +12,7 @@ const array_sequence = @import("array_sequence.zig");
 /// - Efficient string building
 /// - Support for nested structures
 /// - Complex number serialization as objects
-/// - FloatVector and Matrix serialization as arrays
+/// - numeric vector and Matrix serialization as arrays
 ///
 /// JSON Type Mapping:
 /// - VAL_NIL -> null
@@ -22,8 +23,6 @@ const array_sequence = @import("array_sequence.zig");
 /// - OBJ_STRING -> "string"
 /// - OBJ_HASH_TABLE -> object
 /// - OBJ_LINKED_LIST -> array
-/// - OBJ_FVECTOR -> array of numbers
-/// - OBJ_MATRIX -> array of arrays
 /// - OBJ_RANGE -> {"start": n, "end": n, "inclusive": bool}
 /// - OBJ_PAIR -> {"key": key, "value": value}
 const std = @import("std");
@@ -38,8 +37,6 @@ const ObjString = object_h.ObjString;
 const ObjHashTable = object_h.ObjHashTable;
 const LinkedList = object_h.LinkedList;
 const Node = object_h.Node;
-const FloatVector = object_h.FloatVector;
-const Matrix = object_h.Matrix;
 const ObjRange = object_h.ObjRange;
 const ObjPair = object_h.ObjPair;
 const mem_utils = @import("../mem_utils.zig");
@@ -179,14 +176,6 @@ pub const JsonSerializer = struct {
                     .nonfinite = if (options.strict_json) .reject else .json_null,
                 });
             },
-            .OBJ_FVECTOR => {
-                const fvec = @as(*FloatVector, @ptrCast(@alignCast(obj)));
-                try self.serializeFloatVector(fvec, options);
-            },
-            .OBJ_MATRIX => {
-                const matrix = @as(*Matrix, @ptrCast(@alignCast(obj)));
-                try self.serializeMatrix(matrix, options, context);
-            },
             .OBJ_RANGE => {
                 const range = @as(*ObjRange, @ptrCast(@alignCast(obj)));
                 try self.serializeRange(range, options);
@@ -307,62 +296,6 @@ pub const JsonSerializer = struct {
         }
 
         if (options.pretty and !first) {
-            self.depth -= 1;
-            try self.appendNewlineAndIndent(options);
-        } else {
-            self.depth -= 1;
-        }
-
-        try self.output.append(self.allocator, ']');
-    }
-
-    fn serializeFloatVector(
-        self: *Self,
-        fvec: *FloatVector,
-        options: SerializeOptions,
-    ) SerdeError!void {
-        try self.output.append(self.allocator, '[');
-
-        for (fvec.data[0..fvec.count], 0..) |value, i| {
-            if (options.strict_json and !std.math.isFinite(value)) return error.UnsupportedType;
-            if (i > 0) try self.output.append(self.allocator, ',');
-            if (options.pretty) try self.output.append(self.allocator, ' ');
-
-            try self.output.print(self.allocator, "{d}", .{value});
-        }
-
-        if (options.pretty) try self.output.append(self.allocator, ' ');
-        try self.output.append(self.allocator, ']');
-    }
-
-    fn serializeMatrix(
-        self: *Self,
-        matrix: *Matrix,
-        options: SerializeOptions,
-        context: *SerdeContext,
-    ) SerdeError!void {
-        _ = context;
-        try self.output.append(self.allocator, '[');
-        self.depth += 1;
-
-        for (0..matrix.rows) |row| {
-            if (row > 0) try self.output.append(self.allocator, ',');
-            if (options.pretty) try self.appendNewlineAndIndent(options);
-
-            try self.output.append(self.allocator, '[');
-            for (0..matrix.cols) |col| {
-                if (col > 0) try self.output.append(self.allocator, ',');
-                if (options.pretty) try self.output.append(self.allocator, ' ');
-
-                const value = matrix.get(@intCast(row), @intCast(col));
-                if (options.strict_json and !std.math.isFinite(value)) return error.UnsupportedType;
-                try self.output.print(self.allocator, "{d}", .{value});
-            }
-            if (options.pretty) try self.output.append(self.allocator, ' ');
-            try self.output.append(self.allocator, ']');
-        }
-
-        if (options.pretty) {
             self.depth -= 1;
             try self.appendNewlineAndIndent(options);
         } else {

@@ -453,3 +453,165 @@ pub fn callAt(a: Allocator, source: []const u8, offset: usize) !?Call {
     }
     return null;
 }
+
+pub const Usage = struct {
+    name: []const u8,
+    ranges: []const Range,
+    declaration: usize, // index into `ranges`
+    global: bool,
+    renamable: bool,
+};
+
+/// Every use of the binding under `offset` in one file. Members, methods and
+/// object keys are not bindings and yield null.
+pub fn usages(a: Allocator, source: []const u8, offset: usize) !?Usage {
+    const tokens = try tokenize(a, source);
+    const Scope = struct { parent: usize, class: bool = false };
+    const Decl = struct { token: usize, scope: usize, fixed: bool };
+    var scopes: std.ArrayList(Scope) = .empty;
+    var stack: std.ArrayList(usize) = .empty;
+    var loop_ends: std.ArrayList(usize) = .empty;
+    var decls: std.ArrayList(Decl) = .empty;
+    const scope_of = try a.alloc(usize, tokens.len);
+    try scopes.append(a, .{ .parent = 0 });
+    try stack.append(a, 0);
+
+    for (tokens, 0..) |token, index| {
+        scope_of[index] = stack.items[stack.items.len - 1];
+        const top = scope_of[index];
+        switch (token.kind) {
+            .TOKEN_FOR, .TOKEN_FOREACH => {
+                var depth: usize = 0;
+                var end = index + 1;
+                while (end < tokens.len) : (end += 1) {
+                    if (tokens[end].kind == .TOKEN_LEFT_PAREN) depth += 1;
+                    if (tokens[end].kind == .TOKEN_RIGHT_PAREN) {
+                        depth -|= 1;
+                        if (depth == 0) break;
+                    }
+                }
+                // Without a braced body the loop variable's scope is unclear.
+                if (end + 1 >= tokens.len or tokens[end + 1].kind != .TOKEN_LEFT_BRACE) return null;
+                var braces: usize = 0;
+                var close = end + 1;
+                while (close < tokens.len) : (close += 1) {
+                    if (tokens[close].kind == .TOKEN_LEFT_BRACE) braces += 1;
+                    if (tokens[close].kind == .TOKEN_RIGHT_BRACE) {
+                        braces -= 1;
+                        if (braces == 0) break;
+                    }
+                }
+                try loop_ends.append(a, close);
+                try scopes.append(a, .{ .parent = top });
+                try stack.append(a, scopes.items.len - 1);
+                scope_of[index] = scopes.items.len - 1;
+                if (token.kind == .TOKEN_FOREACH and index + 2 < tokens.len and tokens[index + 2].kind == .TOKEN_IDENTIFIER)
+                    try decls.append(a, .{ .token = index + 2, .scope = scopes.items.len - 1, .fixed = false });
+            },
+            .TOKEN_LEFT_BRACE => {
+                const class = (index >= 2 and tokens[index - 2].kind == .TOKEN_CLASS) or
+                    (index >= 4 and tokens[index - 4].kind == .TOKEN_CLASS and tokens[index - 2].kind == .TOKEN_LESS);
+                try scopes.append(a, .{ .parent = top, .class = class });
+                const scope = scopes.items.len - 1;
+                try stack.append(a, scope);
+                if (index == 0 or tokens[index - 1].kind != .TOKEN_RIGHT_PAREN) continue;
+                var open = index - 1;
+                while (open > 0 and tokens[open].kind != .TOKEN_LEFT_PAREN) open -= 1;
+                if (open == 0) continue;
+                const function = tokens[open - 1].kind == .TOKEN_FUN or
+                    (tokens[open - 1].kind == .TOKEN_IDENTIFIER and
+                        (scopes.items[top].class or (open >= 2 and tokens[open - 2].kind == .TOKEN_FUN)));
+                if (!function) continue;
+                for (open + 1..index - 1) |parameter| {
+                    if (tokens[parameter].kind == .TOKEN_IDENTIFIER)
+                        try decls.append(a, .{ .token = parameter, .scope = scope, .fixed = false });
+                }
+            },
+            .TOKEN_RIGHT_BRACE => {
+                if (stack.items.len > 1) _ = stack.pop();
+                if (loop_ends.items.len > 0 and loop_ends.items[loop_ends.items.len - 1] == index) {
+                    _ = loop_ends.pop();
+                    _ = stack.pop();
+                }
+            },
+            .TOKEN_VAR, .TOKEN_CONST, .TOKEN_FUN, .TOKEN_CLASS, .TOKEN_SYM => {
+                var next = index + 1;
+                while (next < tokens.len and tokens[next].kind == .TOKEN_IDENTIFIER) : (next += 2) {
+                    const public = index > 0 and tokens[index - 1].kind == .TOKEN_PUB;
+                    try decls.append(a, .{ .token = next, .scope = top, .fixed = public });
+                    if (token.kind != .TOKEN_SYM or next + 1 >= tokens.len or tokens[next + 1].kind != .TOKEN_COMMA) break;
+                }
+            },
+            .TOKEN_IMPORT, .TOKEN_AS => {
+                var next = index + 1;
+                while (next < tokens.len and tokens[next].kind == .TOKEN_IDENTIFIER) : (next += 2) {
+                    try decls.append(a, .{ .token = next, .scope = top, .fixed = true });
+                    if (next + 1 >= tokens.len or tokens[next + 1].kind != .TOKEN_COMMA) break;
+                }
+            },
+            else => {},
+        }
+    }
+
+    // The declaration each identifier refers to.
+    const target = try a.alloc(?usize, tokens.len);
+    for (tokens, 0..) |token, index| {
+        target[index] = null;
+        if (token.kind != .TOKEN_IDENTIFIER) continue;
+        for (decls.items, 0..) |decl, d| {
+            if (decl.token == index) target[index] = d;
+        }
+        if (target[index] != null) continue;
+        const previous = if (index > 0) tokens[index - 1].kind else .TOKEN_EOF;
+        const following = if (index + 1 < tokens.len) tokens[index + 1].kind else .TOKEN_EOF;
+        if (previous == .TOKEN_DOT) continue;
+        if (scopes.items[scope_of[index]].class and following == .TOKEN_LEFT_PAREN) continue;
+        if (following == .TOKEN_COLON and (previous == .TOKEN_LEFT_BRACE or previous == .TOKEN_COMMA)) continue;
+        var scope = scope_of[index];
+        while (true) {
+            for (decls.items, 0..) |decl, d| {
+                if (decl.scope != scope or !eql(tokens[decl.token].text, token.text)) continue;
+                // Globals may be used by functions declared above them.
+                if (scope != 0 and decl.token > index) continue;
+                target[index] = d;
+                if (scope == 0) break;
+            }
+            if (target[index] != null or scope == 0) break;
+            scope = scopes.items[scope].parent;
+        }
+    }
+
+    const selected = for (tokens, 0..) |token, index| {
+        if (token.start <= offset and offset <= token.start + token.text.len and target[index] != null) break target[index].?;
+    } else return null;
+    const decl = decls.items[selected];
+    const name = tokens[decl.token].text;
+
+    var ranges: std.ArrayList(Range) = .empty;
+    var declared: usize = 0;
+    for (tokens, 0..) |token, index| {
+        if (target[index] != selected) continue;
+        if (index == decl.token) declared = ranges.items.len;
+        try ranges.append(a, token.range(source));
+    }
+    // Names inside f-strings are not tokens, so a rename would miss them.
+    var renamable = !decl.fixed;
+    for (tokens) |token| {
+        if (token.kind == .TOKEN_F_STRING and std.mem.indexOf(u8, token.text, name) != null) renamable = false;
+    }
+    return .{ .name = name, .ranges = ranges.items, .declaration = declared, .global = decl.scope == 0, .renamable = renamable };
+}
+
+/// A new name must be a plain identifier that the file does not already use.
+pub fn isFreeName(a: Allocator, source: []const u8, name: []const u8) !bool {
+    const tokens = try tokenize(a, name);
+    if (tokens.len != 1 or tokens[0].kind != .TOKEN_IDENTIFIER or tokens[0].text.len != name.len) return false;
+    return !try mentions(a, source, name);
+}
+
+pub fn mentions(a: Allocator, source: []const u8, name: []const u8) !bool {
+    for (try tokenize(a, source)) |token| {
+        if (token.kind == .TOKEN_IDENTIFIER and eql(token.text, name)) return true;
+    }
+    return false;
+}

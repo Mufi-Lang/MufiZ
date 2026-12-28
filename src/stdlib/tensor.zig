@@ -38,48 +38,37 @@ fn tensor_total_size_impl(_: i32, args: [*]Value) Value {
     return Value.init_int(size);
 }
 
-fn checkedIndices(tensor: *Tensor, comptime rank: usize, args: [*]Value) ?[rank]usize {
+fn checkedOffset(tensor: *Tensor, comptime rank: usize, args: [*]Value) ?usize {
     if (tensor.rank != rank) {
         _ = stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "This operation needs a rank-{d} tensor, got rank {d}.", .{ rank, tensor.rank });
         return null;
     }
 
-    var indices: [rank]usize = undefined;
-    for (&indices, 0..) |*index, axis| {
+    var offset: usize = 0;
+    for (0..rank) |axis| {
         const coordinate = args[axis].as_int();
-        if (coordinate < 0 or coordinate >= tensor.shape[axis]) {
+        // Legacy tensor calls accept nonnegative coordinates only.
+        const contribution = if (coordinate < 0) error.IndexOutOfBounds else tensor.coordinateOffset(axis, @floatFromInt(coordinate));
+        offset += contribution catch {
             _ = stdlib_core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Tensor index {d} is out of bounds for axis {d} of length {d}.", .{ coordinate, axis, tensor.shape[axis] });
             return null;
-        }
-        index.* = @intCast(coordinate);
+        };
     }
-    return indices;
+    return offset;
 }
 
-fn tensor_get_1d_impl(_: i32, args: [*]Value) Value {
-    const tensor = args[0].as_tensor();
-    const indices = checkedIndices(tensor, 1, args + 1) orelse return Value.init_nil();
-    return Value.init_double(tensor.getND(&indices));
-}
-
-fn tensor_set_1d_impl(_: i32, args: [*]Value) Value {
-    const tensor = args[0].as_tensor();
-    const indices = checkedIndices(tensor, 1, args + 1) orelse return Value.init_nil();
-    tensor.setND(&indices, args[2].as_num_double());
-    return Value.init_nil();
-}
-
-fn tensor_get_2d_impl(_: i32, args: [*]Value) Value {
-    const tensor = args[0].as_tensor();
-    const indices = checkedIndices(tensor, 2, args + 1) orelse return Value.init_nil();
-    return Value.init_double(tensor.getND(&indices));
-}
-
-fn tensor_set_2d_impl(_: i32, args: [*]Value) Value {
-    const tensor = args[0].as_tensor();
-    const indices = checkedIndices(tensor, 2, args + 1) orelse return Value.init_nil();
-    tensor.setND(&indices, args[3].as_num_double());
-    return Value.init_nil();
+fn access(comptime rank: usize, comptime write: bool) type {
+    return struct {
+        fn call(_: i32, args: [*]Value) Value {
+            const tensor = args[0].as_tensor();
+            const offset = checkedOffset(tensor, rank, args + 1) orelse return Value.init_nil();
+            if (write) {
+                tensor.data[offset] = args[rank + 1].as_num_double();
+                return Value.init_nil();
+            }
+            return Value.arrayElement(tensor, offset);
+        }
+    };
 }
 
 fn tensor_sum_impl(_: i32, argv: [*]Value) Value {
@@ -135,7 +124,7 @@ pub const tensor_eye = stdlib_core.DefineFunction(
     "tensor",
     "Create an identity matrix (2D tensor)",
     &[_]stdlib_core.ParamSpec{.{ .name = "n", .type = .int }},
-    .object,
+    .tensor,
     &[_][]const u8{"tensor_eye(3) -> 3×3 identity matrix"},
     tensor_eye_impl,
 );
@@ -167,7 +156,7 @@ pub const tensor_get_1d = stdlib_core.DefineFunction(
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor", .type = .tensor }, .{ .name = "index", .type = .int } },
     .double,
     &[_][]const u8{"tensor_get_1d(v, 0)"},
-    tensor_get_1d_impl,
+    access(1, false).call,
 );
 
 pub const tensor_set_1d = stdlib_core.DefineFunction(
@@ -177,7 +166,7 @@ pub const tensor_set_1d = stdlib_core.DefineFunction(
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor", .type = .tensor }, .{ .name = "index", .type = .int }, .{ .name = "value", .type = .double } },
     .nil,
     &[_][]const u8{"tensor_set_1d(v, 0, 5.0)"},
-    tensor_set_1d_impl,
+    access(1, true).call,
 );
 
 pub const tensor_get_2d = stdlib_core.DefineFunction(
@@ -187,7 +176,7 @@ pub const tensor_get_2d = stdlib_core.DefineFunction(
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor", .type = .tensor }, .{ .name = "row", .type = .int }, .{ .name = "col", .type = .int } },
     .double,
     &[_][]const u8{"tensor_get_2d(m, 0, 1)"},
-    tensor_get_2d_impl,
+    access(2, false).call,
 );
 
 pub const tensor_set_2d = stdlib_core.DefineFunction(
@@ -197,7 +186,7 @@ pub const tensor_set_2d = stdlib_core.DefineFunction(
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor", .type = .tensor }, .{ .name = "row", .type = .int }, .{ .name = "col", .type = .int }, .{ .name = "value", .type = .double } },
     .nil,
     &[_][]const u8{"tensor_set_2d(m, 0, 1, 3.14)"},
-    tensor_set_2d_impl,
+    access(2, true).call,
 );
 
 pub const tensor_sum = stdlib_core.DefineFunction(
@@ -225,7 +214,7 @@ pub const tensor_flatten = stdlib_core.DefineFunction(
     "tensor",
     "Flatten tensor to 1D",
     &[_]stdlib_core.ParamSpec{.{ .name = "tensor", .type = .tensor }},
-    .object,
+    .tensor,
     &[_][]const u8{"tensor_flatten(t) -> 1D tensor"},
     tensor_flatten_impl,
 );
@@ -235,7 +224,7 @@ pub const tensor_transpose = stdlib_core.DefineFunction(
     "tensor",
     "Transpose 2D tensor",
     &[_]stdlib_core.ParamSpec{.{ .name = "tensor", .type = .tensor }},
-    .object,
+    .tensor,
     &[_][]const u8{"tensor_transpose(m)"},
     tensor_transpose_impl,
 );
@@ -245,7 +234,7 @@ pub const tensor_add_scalar = stdlib_core.DefineFunction(
     "tensor",
     "Add scalar to all elements",
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor", .type = .tensor }, .{ .name = "scalar", .type = .double } },
-    .object,
+    .tensor,
     &[_][]const u8{"tensor_add_scalar(t, 5.0)"},
     arithmetic(.add, true).call,
 );
@@ -255,7 +244,7 @@ pub const tensor_scalar_multiply = stdlib_core.DefineFunction(
     "tensor",
     "Multiply all elements by scalar",
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor", .type = .tensor }, .{ .name = "scalar", .type = .double } },
-    .object,
+    .tensor,
     &[_][]const u8{"tensor_scalar_multiply(t, 2.0)"},
     arithmetic(.multiply, true).call,
 );
@@ -265,7 +254,7 @@ pub const tensor_add = stdlib_core.DefineFunction(
     "tensor",
     "Add two tensors element-wise",
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor1", .type = .tensor }, .{ .name = "tensor2", .type = .tensor } },
-    .object,
+    .tensor,
     &[_][]const u8{"tensor_add(t1, t2)"},
     arithmetic(.add, false).call,
 );
@@ -275,7 +264,7 @@ pub const tensor_subtract = stdlib_core.DefineFunction(
     "tensor",
     "Subtract two tensors element-wise",
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor1", .type = .tensor }, .{ .name = "tensor2", .type = .tensor } },
-    .object,
+    .tensor,
     &[_][]const u8{"tensor_subtract(t1, t2)"},
     arithmetic(.subtract, false).call,
 );
@@ -285,7 +274,7 @@ pub const tensor_elem_multiply = stdlib_core.DefineFunction(
     "tensor",
     "Multiply two tensors element-wise (Hadamard product)",
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor1", .type = .tensor }, .{ .name = "tensor2", .type = .tensor } },
-    .object,
+    .tensor,
     &[_][]const u8{"tensor_elem_multiply(t1, t2)"},
     arithmetic(.multiply, false).call,
 );
@@ -295,7 +284,7 @@ pub const tensor_elem_divide = stdlib_core.DefineFunction(
     "tensor",
     "Divide two tensors element-wise",
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor1", .type = .tensor }, .{ .name = "tensor2", .type = .tensor } },
-    .object,
+    .tensor,
     &[_][]const u8{"tensor_elem_divide(t1, t2)"},
     arithmetic(.divide, false).call,
 );
@@ -305,7 +294,7 @@ pub const tensor_matmul = stdlib_core.DefineFunction(
     "tensor",
     "Matrix multiplication for 2D tensors",
     &[_]stdlib_core.ParamSpec{ .{ .name = "tensor1", .type = .tensor }, .{ .name = "tensor2", .type = .tensor } },
-    .object,
+    .tensor,
     &[_][]const u8{"tensor_matmul(m1, m2)"},
     tensor_matmul_impl,
 );

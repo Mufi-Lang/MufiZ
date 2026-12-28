@@ -19,6 +19,7 @@ pub const ParamType = enum(u8) {
     tensor,
     float_vector,
     array,
+    numeric_sequence,
 
     pub fn matches(self: ParamType, value: Value) bool {
         return switch (self) {
@@ -31,10 +32,11 @@ pub const ParamType = enum(u8) {
             .complex => value.is_complex(),
             .number => value.is_prim_num(),
             .string => value.is_string(),
-            .matrix => value.is_matrix(),
+            .matrix => value.is_obj_type(.OBJ_TENSOR) and value.as_tensor().rank == 2 and value.as_tensor().dtype == .float,
             .tensor => value.is_obj_type(.OBJ_TENSOR) and value.as_tensor().dtype == .float,
             .array => value.is_obj_type(.OBJ_TENSOR),
             .float_vector => value.is_fvec(),
+            .numeric_sequence => value.numericSequence() != null,
         };
     }
 
@@ -52,7 +54,8 @@ pub const ParamType = enum(u8) {
             .matrix => "Matrix",
             .tensor => "Tensor",
             .array => "Array",
-            .float_vector => "FloatVector",
+            .float_vector => "Growable numeric array",
+            .numeric_sequence => "Rank-1 numeric array or vector",
         };
     }
 };

@@ -19,7 +19,6 @@ const object_h = @import("object.zig");
 const Obj = object_h.Obj;
 const Node = object_h.Node;
 const ObjHashTable = object_h.ObjHashTable;
-const ObjMatrix = object_h.ObjMatrix;
 const fvec = @import("objects/fvec.zig");
 const __obj = @import("objects/obj.zig");
 const table_h = @import("table.zig");
@@ -752,10 +751,6 @@ pub fn freeObject(object: *Obj) void {
 
             ObjHashTable.deinit(hashTable);
         },
-        .OBJ_FVECTOR => {
-            const fvector: *object_h.FloatVector = @ptrCast(@alignCast(object));
-            fvec.FloatVector.deinit(fvector);
-        },
         .OBJ_RANGE => {
             const allocator = mem_utils.getAllocator();
             const range_slice = @as([*]u8, @ptrCast(object))[0..@sizeOf(object_h.ObjRange)];
@@ -768,19 +763,6 @@ pub fn freeObject(object: *Obj) void {
             const allocator = mem_utils.getAllocator();
             const pair_slice = @as([*]u8, @ptrCast(object))[0..@sizeOf(object_h.ObjPair)];
             mem_utils.free(allocator, pair_slice);
-        },
-        .OBJ_MATRIX => {
-            const matrix: *object_h.Matrix = @ptrCast(@alignCast(object));
-            matrix.deinit();
-            const allocator = mem_utils.getAllocator();
-            const matrix_slice = @as([*]u8, @ptrCast(object))[0..@sizeOf(object_h.Matrix)];
-            mem_utils.free(allocator, matrix_slice);
-        },
-        .OBJ_MATRIX_ROW => {
-            // Matrix row objects don't own data, just free the object itself
-            const allocator = mem_utils.getAllocator();
-            const matrix_row_slice = @as([*]u8, @ptrCast(object))[0..@sizeOf(object_h.MatrixRow)];
-            mem_utils.free(allocator, matrix_row_slice);
         },
         .OBJ_MODULE => {
             const module: *object_h.ObjModule = @ptrCast(@alignCast(object));
@@ -865,19 +847,6 @@ pub fn blackenObject(object: *Obj) void {
             markValue(pair.key);
             markValue(pair.value);
         },
-        .OBJ_FVECTOR => {
-            const vector: *object_h.FloatVector = @ptrCast(@alignCast(object));
-            if (vector.storage) |storage| markObject(@ptrCast(storage));
-        },
-        .OBJ_MATRIX => {
-            const matrix: *object_h.Matrix = @ptrCast(@alignCast(object));
-            if (matrix.storage) |storage| markObject(@ptrCast(storage));
-        },
-        .OBJ_MATRIX_ROW => {
-            const matrix_row: *object_h.MatrixRow = @ptrCast(@alignCast(object));
-            // Mark the parent matrix to keep it alive
-            markObject(@ptrCast(matrix_row.matrix));
-        },
         .OBJ_MODULE => {
             const module: *object_h.ObjModule = @ptrCast(@alignCast(object));
             // Mark the module name
@@ -890,7 +859,8 @@ pub fn blackenObject(object: *Obj) void {
         },
         .OBJ_SYMBOL => {},
         .OBJ_TENSOR => {
-            // Tensor buffers contain only floating-point or Boolean elements.
+            const tensor: *object_h.Tensor = @ptrCast(@alignCast(object));
+            if (tensor.view_owner) |owner| markObject(@ptrCast(owner));
         },
 
         else => {},

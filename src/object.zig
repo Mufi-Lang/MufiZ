@@ -38,14 +38,12 @@
 ///
 /// 4. **Collections**
 ///    - LinkedList: Doubly-linked list
-///    - FloatVector: SIMD-optimized numeric vector
 ///    - Matrix: 2D numeric matrix with SIMD operations
 ///    - HashTable: Key-value dictionary
 ///
 /// 5. **Special Types**
 ///    - ObjRange: Integer range with inclusive/exclusive semantics
 ///    - ObjPair: Key-value pair (used in iteration)
-///    - ObjMatrixRow: View into a matrix row
 ///    - ObjUpvalue: Captured variable for closures
 ///
 /// ### Memory Management
@@ -76,7 +74,7 @@
 /// ### Performance Notes
 /// - Object allocation is fast due to generational GC
 /// - String interning reduces memory for duplicate strings
-/// - SIMD optimizations integrated in String and FloatVector as bounded methods
+/// - SIMD optimizations integrated in strings and numeric arrays as bounded methods
 /// - Field reordering minimizes cache misses (24-byte headers)
 const std = @import("std");
 const print = @import("output.zig").print;
@@ -94,7 +92,6 @@ const string_hash = @import("string_hash.zig");
 
 pub const Class = @import("objects/class.zig").Class;
 pub const ObjClass = Class;
-pub const FloatVector = @import("objects/fvec.zig").FloatVector;
 pub const HashTable = @import("objects/hash_table.zig").HashTable;
 pub const ObjHashTable = HashTable;
 pub const Instance = @import("objects/instance.zig").Instance;
@@ -104,10 +101,6 @@ pub const Node = @import("objects/linked_list.zig").Node;
 const __obj = @import("objects/obj.zig");
 pub const Obj = __obj.Obj;
 pub const ObjType = __obj.ObjType;
-pub const Matrix = @import("objects/matrix.zig").Matrix;
-pub const ObjMatrix = Matrix;
-pub const MatrixRow = @import("objects/matrix_row.zig").MatrixRow;
-pub const ObjMatrixRow = MatrixRow;
 pub const Tensor = @import("objects/tensor.zig").Tensor;
 pub const ObjTensor = Tensor;
 pub const ObjPair = @import("objects/pair.zig").ObjPair;
@@ -140,8 +133,8 @@ const pop = vm_h.pop;
 
 comptime {
     for (.{ ObjBoundMethod, ObjClass, ObjClosure, ObjFunction, ObjInstance, ObjNative,
-        ObjString, ObjUpvalue, FloatVector, LinkedList, ObjHashTable, ObjRange,
-        Matrix, MatrixRow, ObjPair, ObjModule, Tensor, ObjSymbol }) |T|
+        ObjString, ObjUpvalue, LinkedList, ObjHashTable, ObjRange,
+        ObjPair, ObjModule, Tensor, ObjSymbol }) |T|
     {
         if (@offsetOf(T, "obj") != 0) @compileError(@typeName(T) ++ " must start with its object header");
     }
@@ -374,10 +367,6 @@ pub fn printObject(value: Value) void {
             print("upvalue", .{});
         },
 
-        .OBJ_FVECTOR => {
-            const vector = @as(*FloatVector, @ptrCast(@alignCast(value.as.obj)));
-            vector.print();
-        },
         .OBJ_LINKED_LIST => {
             const list = @as(*LinkedList, @ptrCast(@alignCast(value.as.obj)));
             LinkedList.print(list);
@@ -390,14 +379,6 @@ pub fn printObject(value: Value) void {
             const range = @as(*ObjRange, @ptrCast(@alignCast(value.as.obj)));
             const operator = if (range.*.inclusive) "..=" else "..";
             print("{d}{s}{d}", .{ range.*.start, operator, range.*.end });
-        },
-        .OBJ_MATRIX => {
-            const matrix = @as(*Matrix, @ptrCast(@alignCast(value.as.obj)));
-            matrix.print();
-        },
-        .OBJ_MATRIX_ROW => {
-            const matrix_row = @as(*MatrixRow, @ptrCast(@alignCast(value.as.obj)));
-            print("MatrixRow[{}] from {}x{} matrix", .{ matrix_row.row_index + 1, matrix_row.matrix.rows, matrix_row.matrix.cols });
         },
         .OBJ_PAIR => {
             const pair = @as(*ObjPair, @ptrCast(@alignCast(value.as.obj)));

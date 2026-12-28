@@ -58,3 +58,19 @@ fun check_projection() {
 }
 
 check_projection();
+
+fun check_cosine_similarity() {
+    assert(nd.cosine_similarity(x, y), 0);
+    assert(nd.cosine_similarity(x, x), 1);
+    assert(nd.cosine_similarity(x, -x), -1);
+    var a = nd.from_vector({3, 4, 0});
+    assert(numbers.abs(nd.cosine_similarity(a, x) - 0.6) < 0.000000001, true);
+    var huge = numbers.exp(709) * 2;
+    var tiny = numbers.exp(-700);
+    var large = nd.from_vector({huge, huge});
+    var small = nd.from_vector({tiny, tiny});
+    assert(numbers.abs(nd.cosine_similarity(large, small) - 1) < 0.000000001, true);
+    assert(numbers.abs(nd.cosine_similarity(large, -small) + 1) < 0.000000001, true);
+}
+
+check_cosine_similarity();

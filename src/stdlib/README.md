@@ -68,7 +68,10 @@ joins two arrays with the same shape and dtype along a new length-two
 axis. Use `nd.stack_all(parts, axis?)` to stack a nonempty linked list
 of equal-shaped arrays. Both stack operations return copies and default
 to axis 0. Negative axes count from the result rank, so `-1` adds the
-new axis at the end.
+new axis at the end. `nd.unstack(a, axis?)` takes an array of rank 2 or
+higher and returns one array copy per position along the selected axis,
+with that axis removed. It defaults to axis 0.
+
 `nd.squeeze(a)` removes all length-one axes. Pass an axis to remove just
 that axis, which must have length one. If every axis is removed, the result
 is a scalar. `nd.swapaxes(a, 0, -1)` exchanges the first and last axes.
@@ -85,7 +88,10 @@ axes, and a zero count makes that output axis empty.
 `nd.split(a, sections, axis?)` returns a list of equal-sized array copies.
 The axis defaults to the first axis and its length must be divisible by
 the number of sections. `nd.array_split` distributes any remainder by
-giving the first sections one extra slice each. Use
+giving the first sections one extra slice each. `nd.split_at(a, boundaries,
+axis?)` cuts at explicit positions. Negative positions count from the end
+and the resolved positions must be nondecreasing. Repeated positions and
+cuts at either end can produce empty chunks. Use
 `nd.concatenate_all(parts, axis?)` to join a nonempty list of arrays
 along one axis. The arrays must have the same dtype and match outside
 that axis. The default is axis 0.
@@ -237,6 +243,14 @@ returns zero for `nansum` and NaN for the other three functions. An empty
 slice returns zero for `nansum` and NaN for `nanmean`. An empty slice raises
 an error for `nanmin` and `nanmax`. Infinities still participate.
 
+`nd.nanargmin` and `nd.nanargmax` skip NaNs and return the original
+zero-based index of the first extremum. Omit the axis for a flattened
+index. An empty or all-NaN slice raises an error.
+
+`nd.nanmedian(a, axis?)` and `nd.nanquantile(a, q, axis?)` skip NaNs
+before computing a median or linearly interpolated quantile. Empty and
+all-NaN slices return NaN.
+
 `nd.nanvar` and `nd.nanstd` compute population variance and standard
 deviation over non-NaN observations. A slice with no observations or any
 infinity returns NaN. `nd.nan_to_num(a)` copies an array, replacing NaN
@@ -257,6 +271,14 @@ A single query returns a scalar, and array queries preserve their shape.
 The default side is `"left"` (before duplicates). Use `"right"` to insert
 after duplicates.
 
+`nd.digitize(a, boundaries, right?)` returns bin indices with the shape
+of `a`. Boundaries must be strictly increasing or strictly decreasing.
+For increasing boundaries, the default returns the number of boundaries
+less than or equal to each value. Pass `true` to count only strictly
+smaller boundaries. For decreasing boundaries, the index is the boundary
+count minus the result for the reversed boundaries. NaN queries sort
+after all numeric values.
+
 `nd.interp(queries, knots, samples)` linearly interpolates sampled data.
 Knots must be finite and strictly increasing, and samples must be finite.
 Both are rank-1 arrays of equal nonzero length. Queries outside the knot
@@ -268,10 +290,26 @@ return sorted distinct values from two arrays with matching dtypes.
 They operate on all elements and always return rank-1 arrays. NaNs count
 as one value, and signed zeros compare equal.
 
+`nd.ptp(a, axis?)` returns maximum minus minimum. `nd.iqr(a, axis?)`
+returns the 75th percentile minus the 25th using linear interpolation.
+Both propagate NaN and raise an error when reducing an empty slice.
+`nd.median_abs_deviation(a, axis?)` returns the median of the absolute
+distances from the median, without a scaling factor. It also propagates
+NaN and raises an error for empty slices.
+
 `nd.variance(a)` and `nd.stddev(a)` compute population variance and
 standard deviation. Pass an axis for one statistic per slice. A singleton
 slice returns zero, an empty slice raises an error, and a slice containing
 NaN or infinity returns NaN.
+
+Use `nd.sample_covariance(a, b)` for paired vectors with an `n - 1`
+denominator. A singleton pair returns NaN, and empty inputs raise an error.
+
+`nd.covariance_matrix(a, sample?)` treats rows as observations and columns
+as variables. It returns a symmetric matrix of population covariances.
+Pass `true` to compute sample covariances. `nd.correlation_matrix(a)`
+uses the same layout and returns Pearson correlations. Entries involving
+constant columns or non-finite observations in either column are NaN.
 
 `nd.covariance(a, b)` computes population covariance, and
 `nd.correlation(a, b)` computes Pearson correlation for paired
@@ -297,13 +335,24 @@ last bin also includes the maximum. If all values are equal, all counts go
 in the first bin. Empty arrays and non-finite values raise an error.
 Use `nd.histogram_edges(a, edges)` for custom, strictly increasing
 edges. It ignores finite values outside the edge range and returns
-zero counts for empty data. `nd.bincount(labels, minlength?)` counts
+zero counts for empty data. Pass a same-shaped numeric array of finite
+weights as the third argument to sum weights in each bin. `nd.bincount(labels, minlength?)` counts
 nonnegative integer labels by index and optionally pads with zeros.
+Pass a rank-1 array of finite weights as the third argument to sum the
+weights for each label. For example, `nd.bincount(labels, 0, weights)`
+sets no minimum length.
 
 `nd.cumsum(a)` and `nd.cumprod(a)` return running sums and products as
 rank-1 arrays in row-major order. Pass an axis to compute independently
 along each slice and preserve the input shape. Negative axes count from
 the end.
+
+`nd.one_hot(labels, classes)` appends a class axis to a numeric label
+array. It stores a 1 at the class index for each label and zeros elsewhere.
+Labels must be integers from zero through `classes - 1`.
+`nd.confusion_matrix(actual, predicted, classes)` counts paired labels
+from arrays with the same shape. Rows represent actual classes and
+columns represent predicted classes.
 
 `nd.convolve(a, b, mode?)` computes discrete linear convolution of
 two nonempty numeric vectors. The default `"full"` includes every overlap.
@@ -315,6 +364,15 @@ starting at index `floor((shorter_length - 1) / 2)` in the full result.
 `"full"` mode, lags run from `-(length(b) - 1)` through `length(a) - 1`.
 `"same"` takes a centered slice with the length of the **first** input.
 `"valid"` includes only complete overlaps.
+
+`nd.cummin` and `nd.cummax` return running minima and maxima. They use
+the same flattened or per-axis layout as cumulative sums. A NaN propagates
+to subsequent values in its slice.
+
+`nd.nancumsum` and `nd.nancumprod` skip NaNs in running sums and products.
+Leading NaNs produce zeros for sums and ones for products. With no axis,
+the result is flattened in row-major order. Passing an axis preserves
+the input shape.
 
 `nd.sliding_window(a, window, axis?)` copies each complete overlapping
 window onto a new trailing axis. The selected axis, which defaults to
@@ -348,12 +406,24 @@ axis shrinks by one, down to a minimum length of zero.
 Euclidean distance of equal-length numeric vectors. `nd.cross(a, b)`
 returns the cross product of two length-three numeric vectors.
 `nd.magnitude(a)` computes the Euclidean norm, `nd.normalize(a)` copies a
-vector at unit length (or copies a zero vector), and
+vector at unit length (or copies a zero vector). Supply an axis for
+higher-rank arrays to normalize each slice independently.
 `nd.angle_between(a, b)` returns radians between two nonzero vectors.
-These three operations require finite components. Use `nd.project(a, b)`
+`nd.cosine_similarity(a, b)` compares their directions on a scale
+from -1 (opposite) through 0 (orthogonal) to 1 (same direction).
+These operations require finite components. Use `nd.project(a, b)`
 and `nd.reject(a, b)` for the parallel and perpendicular components of
 `a` relative to `b`. Both require finite, equal-length vectors and a
 nonzero direction `b`.
+
+`nd.sample_variance(a, axis?)` and `nd.sample_stddev(a, axis?)` use
+`n - 1` as the denominator. Singleton slices return NaN, and empty
+slices raise an error.
+
+`nd.zscore(a, axis?)` standardizes each slice along an axis using its
+mean and population standard deviation. It preserves the input shape,
+defaults to the last axis, and returns NaNs for constant slices or slices
+containing non-finite values.
 
 `nd.logsumexp(a)` computes the log of the sum of exponentials without
 exponentiating the original values directly. Pass an axis to reduce one
@@ -371,6 +441,11 @@ the input shape and use formulas that avoid intermediate overflow.
 
 `nd.prod(a)` multiplies all elements. Give it an axis to compute one
 product per slice. An empty slice has product 1.
+
+`nd.weighted_mean(a, weights, axis?)` averages each slice along the
+selected axis using one rank-1 weight array. The default is the last
+axis. Weights must be finite and nonnegative with at least one positive
+value. Samples with zero weight are ignored.
 
 `nd.sum(array)` and `nd.mean(array)` return a scalar over the whole array.
 Pass a zero-based axis (negative axes count from the end) to remove that axis
@@ -399,6 +474,11 @@ the last axes, which must have equal lengths. The result keeps the leading
 axes of `a` followed by those of `b`. Two vectors return a scalar.
 `nd.vdot(a, b)` flattens both numeric inputs in row-major order and
 returns a scalar dot product. The shapes can differ if their element counts match.
+
+`nd.block_diag(parts)` places the matrices in a nonempty linked list
+along the diagonal of one array. Blocks can be rectangular and must
+share a dtype. Off-block entries are zero for numeric arrays and false
+for Boolean arrays.
 
 `nd.kron(a, b)` computes a Kronecker product. It aligns axes from the
 end, treating missing leading axes as length one, and multiplies the two
@@ -522,7 +602,12 @@ solving `a * x = b`, use `nd.solve(a, b)` directly.
   as `pinv`. `nd.cond(a)` returns the 2-norm condition number. It returns
   infinity for a numerically rank-deficient matrix and reports an error on
   an empty matrix.
-- `nd.norm_fro(a)` computes the Frobenius norm. `nd.trace(a, offset?)`
+- `nd.norm(a)` computes the Euclidean norm of the whole array, equivalent
+  to `nd.norm_fro(a)`. Pass an axis to get one norm per slice. Empty slices
+  return zero. Inputs must be finite.
+- `nd.rms(a, axis?)` computes the root mean square across the array or
+  along an axis. Inputs must be finite, and empty slices raise an error.
+- `nd.trace(a, offset?)`
   sums a diagonal over the last two axes. It returns a scalar for a matrix
   and one sum per batch for higher-rank inputs.
 - `nd.rref(a)` returns a map with `"matrix"` containing the reduced row-echelon
@@ -535,17 +620,36 @@ solving `a * x = b`, use `nd.solve(a, b)` directly.
   and matching dimensions outside the selected axis, which defaults to zero.
   `nd.flatten(a)` returns a rank-1 copy in row-major order.
 
-Existing matrix literals and `matrix` module functions use array-backed
-storage through a compatibility wrapper. That wrapper preserves legacy
-column-major storage, indexing, flatten order, and the meaning of matrix
-operators. Use `nd.from_matrix` to get an independent row-major array.
+Matrix literals and `matrix` module constructors return rank-2 numeric
+ND-arrays. They preserve legacy matrix operator behavior, including matrix
+multiplication with `*`. Row indexing returns a writable rank-1 view.
+Use `nd.from_matrix` for an independent array with standard array operators.
 
-Growable float vectors now also use array-backed storage. A vector
-keeps its own logical length separate from the backing capacity, so indexing,
+Vector literals, `collections.fvec`, and `collections.linspace` return growable
+rank-1 numeric ND-arrays. The logical length is separate from capacity, so indexing,
 `len()`, `push()`, and `pop()` work with populated elements. Use
 `nd.from_vector(vector)` to copy those elements into a fixed-shape array and
-`nd.to_vector(array)` to copy a rank-1 numeric array into a growable vector.
-Later changes to either object do not alter the other.
+`nd.to_vector(array)` to copy a rank-1 numeric array into a growable ND-array.
+Later changes to either object do not alter the other. Legacy vector dot
+and cross products, cumulative sums and products, and adjacent differences
+use the same underlying kernels as their array counterparts. Vector
+serialization reads the populated elements. Legacy statistics retain their
+existing sample and population conventions.
+
+`nd.shape(a)` returns an independent rank-1 ND-array of dimension lengths.
+Array constructors and reshape, broadcast, and tile accept rank-1
+numeric arrays for dimension counts. Pass a rank-1 numeric array to
+`nd.get` or `nd.set` to supply one coordinate per axis. Transpose axis orders, contraction axes, split boundaries, and take indices
+also accept rank-1 numeric arrays. Growable numeric arrays work in all of these positions.
+
+Use `nd.growable(capacity)` to create an empty rank-1 numeric array
+with optional reserved capacity. Its `push`, `pop`, `clear`, `len`,
+and `is_empty` methods operate on the logical length. Standard array
+operations only see the populated elements.
+
+Use `a[row]` or `nd.row_view(a, row)` to select a writable row of a rank-2 array.
+The returned rank-1 array shares elements with its parent, so writes
+through either array are visible in both.
 
 The `tensor` module is a compatibility API over the same array kernels.
 Tensors from either module can be passed between them. Legacy tensor

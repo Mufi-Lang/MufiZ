@@ -404,6 +404,36 @@ const Server = struct {
         }
     }
 
+    fn references(self: *Server, a: Allocator, uri: []const u8, position: Position, declaration: bool) ![]const Location {
+        const doc = self.documents.get(uri) orelse return &.{};
+        const offset = symbols.offsetAt(doc.text, position) orelse return &.{};
+        const usage = (try symbols.usages(a, doc.text, offset)) orelse return &.{};
+        var locations: std.ArrayList(Location) = .empty;
+        for (usage.ranges, 0..) |range, index| {
+            if (declaration or index != usage.declaration) try locations.append(a, .{ .uri = uri, .range = range });
+        }
+        return locations.items;
+    }
+
+    /// Edits for one file, or the reason the rename would be unsafe.
+    fn rename(self: *Server, a: Allocator, uri: []const u8, position: Position, name: []const u8) !union(enum) { edits: []const TextEdit, refused: []const u8 } {
+        const doc = self.documents.get(uri) orelse return .{ .refused = "The file is not open." };
+        const offset = symbols.offsetAt(doc.text, position) orelse return .{ .refused = "No symbol here." };
+        const usage = (try symbols.usages(a, doc.text, offset)) orelse return .{ .refused = "This symbol cannot be renamed." };
+        if (!usage.renamable) return .{ .refused = "Public, imported and f-string names cannot be renamed yet." };
+        if (!try symbols.isFreeName(a, doc.text, name)) return .{ .refused = "That name is invalid or already used in this file." };
+        if (usage.global) {
+            var others = self.documents.iterator();
+            while (others.next()) |other| {
+                if (!eql(other.key_ptr.*, uri) and try symbols.mentions(a, other.value_ptr.text, usage.name))
+                    return .{ .refused = "Another file uses this name." };
+            }
+        }
+        const edits = try a.alloc(TextEdit, usage.ranges.len);
+        for (usage.ranges, edits) |range, *edit| edit.* = .{ .range = range, .newText = name };
+        return .{ .edits = edits };
+    }
+
     fn dispatch(self: *Server, a: Allocator, request: Json) !bool {
         const id = field(request, "id");
         const method = string(field(request, "method")) orelse {
@@ -426,6 +456,8 @@ const Server = struct {
                     .positionEncoding = "utf-16",
                     .textDocumentSync = .{ .openClose = true, .change = 1 },
                     .definitionProvider = true,
+                    .referencesProvider = true,
+                    .renameProvider = true,
                     .hoverProvider = true,
                     .signatureHelpProvider = .{
                         .triggerCharacters = &[_][]const u8{ "(", "," },
@@ -505,6 +537,24 @@ const Server = struct {
             else
                 &.{};
             try self.reply(id, actions);
+        } else if (eql(method, "textDocument/references")) {
+            const include = field(field(params, "context"), "includeDeclaration");
+            try self.reply(id, if (uri != null and parsePosition(field(params, "position")) != null)
+                try self.references(a, uri.?, parsePosition(field(params, "position")).?, include != .bool or include.bool)
+            else
+                &.{});
+        } else if (eql(method, "textDocument/rename")) {
+            const position = parsePosition(field(params, "position"));
+            const name = string(field(params, "newName"));
+            if (uri == null or position == null or name == null) {
+                try self.fail(id, -32602, "Invalid rename request");
+            } else switch (try self.rename(a, uri.?, position.?, name.?)) {
+                .refused => |reason| try self.fail(id, -32602, reason),
+                .edits => |edits| try self.reply(id, .{ .documentChanges = &[_]DocumentEdit{.{
+                    .textDocument = .{ .uri = uri.?, .version = self.documents.get(uri.?).?.version },
+                    .edits = edits,
+                }} }),
+            }
         } else if (eql(method, "textDocument/definition")) {
             const pos = field(params, "position");
             const line = size(field(pos, "line"));

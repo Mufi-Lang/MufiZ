@@ -1,4 +1,5 @@
 const std = @import("std");
+const Tensor = @import("../objects/tensor.zig").Tensor;
 const Value = @import("../value.zig").Value;
 const stdlib_core = @import("../stdlib_core.zig");
 const DefineFunction = stdlib_core.DefineFunction;
@@ -977,7 +978,7 @@ fn dot_impl(_: i32, args: [*]Value) Value {
     const v1 = args[0];
     const v2 = args[1];
 
-    if (!Value.is_obj_type(v1, .OBJ_FVECTOR) or !Value.is_obj_type(v2, .OBJ_FVECTOR)) {
+    if (!v1.is_fvec() or !v2.is_fvec()) {
         return Value.init_nil();
     }
 
@@ -988,29 +989,17 @@ fn dot_impl(_: i32, args: [*]Value) Value {
         return Value.init_nil();
     }
 
-    var dot_sum: f64 = 0.0;
-    for (0..vec1.count) |i| {
-        dot_sum += vec1.data[i] * vec2.data[i];
-    }
-
-    return Value.init_double(dot_sum);
+    return Value.init_double(vec1.dot(vec2));
 }
 
 fn norm_impl(_: i32, args: [*]Value) Value {
     const v = args[0];
 
-    if (!Value.is_obj_type(v, .OBJ_FVECTOR)) {
+    if (!v.is_fvec()) {
         return Value.init_nil();
     }
 
-    const vec = v.as_vector();
-    var sum_sq: f64 = 0.0;
-
-    for (0..vec.count) |i| {
-        sum_sq += vec.data[i] * vec.data[i];
-    }
-
-    return Value.init_double(@sqrt(sum_sq));
+    return Value.init_double(v.as_vector().magnitude());
 }
 
 fn length_impl(_: i32, args: [*]Value) Value {
@@ -1062,7 +1051,7 @@ fn sum_impl(_: i32, args: [*]Value) Value {
     const arr = args[0];
 
     if (!Value.is_obj_type(arr, .OBJ_LINKED_LIST) and
-        !Value.is_obj_type(arr, .OBJ_FVECTOR))
+        !arr.is_fvec())
     {
         return Value.init_double(0.0);
     }
@@ -1081,9 +1070,7 @@ fn sum_impl(_: i32, args: [*]Value) Value {
         }
     } else {
         const vec = arr.as_vector();
-        for (0..vec.count) |i| {
-            total += vec.data[i];
-        }
+        total = Tensor.sumValues(vec.elements());
     }
 
     return Value.init_double(total);
@@ -1093,7 +1080,7 @@ fn mean_impl(_: i32, args: [*]Value) Value {
     const arr = args[0];
 
     if (!Value.is_obj_type(arr, .OBJ_LINKED_LIST) and
-        !Value.is_obj_type(arr, .OBJ_FVECTOR))
+        !arr.is_fvec())
     {
         return Value.init_nil();
     }
@@ -1115,9 +1102,7 @@ fn mean_impl(_: i32, args: [*]Value) Value {
     } else {
         const vec = arr.as_vector();
         count = @floatFromInt(vec.count);
-        for (0..vec.count) |i| {
-            total += vec.data[i];
-        }
+        total = Tensor.sumValues(vec.elements());
     }
 
     if (count == 0.0) {
@@ -1131,7 +1116,7 @@ fn variance_impl(_: i32, args: [*]Value) Value {
     const arr = args[0];
 
     if (!Value.is_obj_type(arr, .OBJ_LINKED_LIST) and
-        !Value.is_obj_type(arr, .OBJ_FVECTOR))
+        !arr.is_fvec())
     {
         return Value.init_nil();
     }
@@ -1154,9 +1139,7 @@ fn variance_impl(_: i32, args: [*]Value) Value {
     } else {
         const vec = arr.as_vector();
         count = @floatFromInt(vec.count);
-        for (0..vec.count) |i| {
-            total += vec.data[i];
-        }
+        total = Tensor.sumValues(vec.elements());
     }
 
     if (count < 2.0) {
@@ -1181,10 +1164,8 @@ fn variance_impl(_: i32, args: [*]Value) Value {
         }
     } else {
         const vec = arr.as_vector();
-        for (0..vec.count) |i| {
-            const dev = vec.data[i] - avg;
-            sum_sq_dev += dev * dev;
-        }
+        const values = vec.elements();
+        sum_sq_dev = Tensor.centeredProductSum(values, values, avg, avg);
     }
 
     return Value.init_double(sum_sq_dev / (count - 1.0));

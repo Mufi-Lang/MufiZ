@@ -53,10 +53,7 @@ const ObjArray = object_h.ObjArray;
 const ObjFunction = object_h.ObjFunction;
 const ObjLinkedList = object_h.LinkedList;
 const Node = object_h.Node;
-const FloatVector = object_h.FloatVector;
-const Matrix = object_h.Matrix;
 const Tensor = object_h.Tensor;
-const MatrixRow = object_h.MatrixRow;
 const fvec = @import("objects/fvec.zig");
 const obj_range = @import("objects/range.zig");
 
@@ -254,13 +251,13 @@ pub const Value = struct {
                     const result = object_h.takeString(chars, length);
                     return Value.init_obj(@ptrCast(@alignCast(result)));
                 } else if (self.is_fvec() and other.is_fvec()) {
-                    // Both are FloatVectors
+                    // Both are numeric vectors
                     const a = self.as_fvec();
                     const b = other.as_fvec();
-                    const result = a.add(b);
+                    const result = a.vectorAdd(b);
                     return Value.init_obj(@ptrCast(result));
                 } else if (self.is_fvec() and other.is_prim_num()) {
-                    // FloatVector + scalar
+                    // numeric vector + scalar
                     const a = self.as_fvec();
                     const scalar = other.as_num_double();
                     const result = a.single_add(scalar);
@@ -269,7 +266,7 @@ pub const Value = struct {
                     // Matrix + Matrix
                     const a = self.as_matrix();
                     const b = other.as_matrix();
-                    const result = a.add(b);
+                    const result = a.matrixAdd(b);
                     if (result == null) {
                         @panic("Matrix dimension mismatch for addition");
                     }
@@ -358,16 +355,16 @@ pub const Value = struct {
             },
             .VAL_OBJ => {
                 if (self.is_fvec() and other.is_fvec()) {
-                    // Both are FloatVectors
+                    // Both are numeric vectors
                     const a = self.as_fvec();
                     const b = other.as_fvec();
-                    const result = a.mul(b);
+                    const result = a.vectorMul(b);
                     return Value.init_obj(@ptrCast(result));
                 } else if (self.is_fvec() and other.is_prim_num()) {
-                    // FloatVector * scalar
+                    // numeric vector * scalar
                     const a = self.as_fvec();
                     const scalar = other.as_num_double();
-                    const result = a.scale(scalar);
+                    const result = a.vectorScale(scalar);
                     return Value.init_obj(@ptrCast(result));
                 } else if (self.is_matrix() and other.is_matrix()) {
                     // Matrix * Matrix
@@ -446,13 +443,13 @@ pub const Value = struct {
             },
             .VAL_OBJ => {
                 if (self.is_fvec() and other.is_fvec()) {
-                    // Both are FloatVectors
+                    // Both are numeric vectors
                     const a = self.as_fvec();
                     const b = other.as_fvec();
-                    const result = a.div(b);
+                    const result = a.vectorDiv(b);
                     return Value.init_obj(@ptrCast(result));
                 } else if (self.is_fvec() and other.is_prim_num()) {
-                    // FloatVector / scalar
+                    // numeric vector / scalar
                     const a = self.as_fvec();
                     const scalar = other.as_num_double();
                     const result = a.single_div(scalar);
@@ -525,15 +522,11 @@ pub const Value = struct {
     }
 
     pub fn is_fvec(self: Self) bool {
-        return self.is_obj_type(.OBJ_FVECTOR);
+        return self.is_obj_type(.OBJ_TENSOR) and self.as_tensor().vector_compat;
     }
 
     pub fn is_matrix(self: Self) bool {
-        return self.is_obj_type(.OBJ_MATRIX);
-    }
-
-    pub fn is_matrix_row(self: Self) bool {
-        return self.is_obj_type(.OBJ_MATRIX_ROW);
+        return self.is_obj_type(.OBJ_TENSOR) and self.as_tensor().matrix_compat;
     }
 
     pub fn is_range(self: Self) bool {
@@ -578,12 +571,21 @@ pub const Value = struct {
         return self.as.complex;
     }
 
-    pub fn as_fvec(self: Self) *FloatVector {
+    pub fn as_fvec(self: Self) *Tensor {
         return @ptrCast(@alignCast(self.as.obj));
     }
 
-    pub fn as_matrix(self: Self) *Matrix {
+    pub fn as_matrix(self: Self) *Tensor {
         return @ptrCast(@alignCast(self.as.obj));
+    }
+
+    pub fn numericSequence(self: Self) ?[]const f64 {
+        if (self.is_fvec()) return self.as_fvec().elements();
+        if (self.is_obj_type(.OBJ_TENSOR)) {
+            const tensor = self.as_tensor();
+            if (tensor.rank == 1 and tensor.dtype == .float) return tensor.data;
+        }
+        return null;
     }
 
     pub fn arrayElement(tensor: *Tensor, offset: usize) Self {
@@ -614,10 +616,6 @@ pub const Value = struct {
     }
 
     pub fn as_tensor(self: Self) *Tensor {
-        return @ptrCast(@alignCast(self.as.obj));
-    }
-
-    pub fn as_matrix_row(self: Self) *MatrixRow {
         return @ptrCast(@alignCast(self.as.obj));
     }
 
@@ -667,7 +665,7 @@ pub const Value = struct {
         return @ptrCast(@alignCast(self.as.obj));
     }
 
-    pub fn as_vector(self: Self) *object_h.FloatVector {
+    pub fn as_vector(self: Self) *object_h.Tensor {
         return @ptrCast(@alignCast(self.as.obj));
     }
 
@@ -717,6 +715,15 @@ pub fn valuesEqual(a: Value, b: Value) bool {
             {
                 const obj_a: *Obj = a.as.obj.?;
                 const obj_b: *Obj = b.as.obj.?;
+                if (a.numericSequence()) |left| {
+                    if (b.numericSequence()) |right| {
+                        if (left.len != right.len) return false;
+                        for (left, right) |x, y| {
+                            if (x != y) return false;
+                        }
+                        return true;
+                    }
+                }
                 if (obj_a.*.type != obj_b.*.type) return false;
                 switch (obj_a.*.type) {
                     .OBJ_STRING => {
@@ -755,18 +762,6 @@ pub fn valuesEqual(a: Value, b: Value) bool {
                             }
                             return true;
                         }
-                    },
-                    .OBJ_FVECTOR => {
-                        const vec_a: *FloatVector = @as(*FloatVector, @ptrCast(@alignCast(a.as.obj)));
-                        const vec_b: *FloatVector = @as(*FloatVector, @ptrCast(@alignCast(b.as.obj)));
-                        if (vec_a.*.count != vec_b.*.count) return false;
-
-                        var i: i32 = 0;
-                        while (i < vec_a.*.count) : (i += 1) {
-                            if (vec_a.*.data[@intCast(i)] != vec_b.*.data[@intCast(i)]) return false;
-                        }
-
-                        return true;
                     },
                     .OBJ_RANGE => {
                         const range_a = @as(*obj_range.ObjRange, @ptrCast(@alignCast(a.as.obj)));
@@ -931,7 +926,6 @@ fn objToString(value: Value) []const u8 {
             result = std.fmt.allocPrint(std.heap.page_allocator, "{s}}}", .{temp}) catch unreachable;
             return result;
         },
-        .OBJ_FVECTOR => return "<vector>",
         .OBJ_LINKED_LIST => return "<list>",
         .OBJ_PAIR => {
             const pair = @as(*object_h.ObjPair, @ptrCast(@alignCast(value.as.obj)));

@@ -60,13 +60,3 @@ pub fn rref(source: *Tensor) !struct { matrix: *Tensor, pivots: *Tensor } {
     for (indices.data, pivots[0..rank]) |*out, index| out.* = @floatFromInt(index);
     return .{ .matrix = matrix, .pivots = indices };
 }
-
-pub fn frobenius(source: *Tensor) !f64 {
-    var result: f64 = 0;
-    for (source.data) |value| {
-        if (!std.math.isFinite(value)) return error.InvalidArgument;
-        result = std.math.hypot(result, value);
-    }
-    if (!std.math.isFinite(result)) return error.NumericalFailure;
-    return result;
-}

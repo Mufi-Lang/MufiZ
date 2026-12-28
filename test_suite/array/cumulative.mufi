@@ -28,3 +28,16 @@ assert(middle[6], 12);
 assert(middle[7], 14);
 assert(nd.shape(nd.cumsum(nd.zeros({2, 0}), 0)), {2, 0});
 assert(nd.shape(nd.cumprod(nd.zeros({2, 0}))), {0});
+
+fun check_cumulative_extrema() {
+    var data = nd.reshape(nd.from_vector({3, 1, 2, 0, 5, -1}), {2, 3});
+    assert(nd.all(nd.cummin(data) == nd.from_vector({3, 1, 1, 0, 0, -1})), true);
+    assert(nd.all(nd.cummax(data) == nd.from_vector({3, 3, 3, 3, 5, 5})), true);
+    assert(nd.all(nd.flatten(nd.cummin(data, -1)) == nd.from_vector({3, 1, 1, 0, 0, -1})), true);
+    assert(nd.all(nd.flatten(nd.cummax(data, 0)) == nd.from_vector({3, 1, 2, 3, 5, 2})), true);
+    assert(nd.shape(nd.cummin(nd.zeros({2, 0}), 1)), {2, 0});
+    var nan = nd.ln(nd.from_vector({-1}))[0];
+    assert(nd.count_nonzero(nd.isnan(nd.cummax(nd.from_vector({1, nan, 3})))), 2);
+}
+
+check_cumulative_extrema();

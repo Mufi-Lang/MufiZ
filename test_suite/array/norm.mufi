@@ -1,0 +1,53 @@
+import array as nd;
+import math as numbers;
+
+var a = nd.reshape(nd.from_vector({3, 4, 0, 0, 5, 12}), {2, 3});
+assert(nd.all(nd.norm(a, -1) == nd.from_vector({5, 13})), true);
+var columns = nd.norm(a, 0);
+assert(nd.shape(columns), {3});
+assert(columns[0], 3);
+assert(numbers.abs(columns[1] - numbers.sqrt(41)) < 0.000000001, true);
+assert(columns[2], 12);
+assert(nd.norm(a), nd.norm_fro(a));
+assert(nd.norm(nd.from_vector({3, 4}), -1), 5);
+assert(nd.norm(nd.zeros({0})), 0);
+assert(nd.all(nd.norm(nd.zeros({2, 0}), 1) == 0), true);
+assert(nd.shape(nd.norm(nd.zeros({2, 0}), 0)), {0});
+
+var big = numbers.exp(700);
+var small = numbers.exp(-700);
+assert(nd.norm(nd.from_vector({big, 0})), big);
+assert(nd.norm(nd.from_vector({small, 0})), small);
+
+fun check_normalize_axes() {
+    var a = nd.reshape(nd.from_vector({3, 4, 0, 0, 5, 12}), {2, 3});
+    var rows = nd.normalize(a, -1);
+    assert(nd.shape(rows), {2, 3});
+    assert(numbers.abs(rows[0, 0] - 0.6) < 0.000000001, true);
+    assert(nd.max(nd.abs(nd.norm(rows, 1) - 1)) < 0.000000001, true);
+    var columns = nd.normalize(a, 0);
+    assert(nd.max(nd.abs(nd.norm(columns, 0) - 1)) < 0.000000001, true);
+    assert(nd.all(nd.normalize(nd.zeros({2, 3}), 0) == 0), true);
+    assert(nd.shape(nd.normalize(nd.zeros({0, 2}), 0)), {0, 2});
+    var huge = numbers.exp(709) * 2;
+    var wide = nd.normalize(nd.full({2, 2}, huge), 1);
+    assert(nd.max(nd.abs(nd.norm(wide, 1) - 1)) < 0.000000001, true);
+    assert(nd.all(nd.normalize(nd.from_vector({4}), -1) == 1), true);
+}
+
+check_normalize_axes();
+
+fun check_rms() {
+    var a = nd.reshape(nd.from_vector({3, -3, 4, -4}), {2, 2});
+    assert(nd.all(nd.rms(a, 1) == nd.from_vector({3, 4})), true);
+    assert(numbers.abs(nd.rms(a) - numbers.sqrt(12.5)) < 0.000000001, true);
+    assert(numbers.abs(nd.rms(a, 0)[1] - nd.rms(a)) < 0.000000001, true);
+    assert(nd.rms(nd.zeros({2})), 0);
+    assert(nd.shape(nd.rms(nd.zeros({0, 3}), -1)), {0});
+    var huge = numbers.exp(709) * 2;
+    assert(nd.rms(nd.from_vector({huge, -huge})), huge);
+    var tiny = numbers.exp(-700);
+    assert(nd.rms(nd.from_vector({tiny, -tiny})), tiny);
+}
+
+check_rms();

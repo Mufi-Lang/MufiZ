@@ -15,7 +15,7 @@ const object_h = @import("../object.zig");
 const ObjType = object_h.ObjType;
 const ObjLinkedList = object_h.LinkedList;
 const ObjHashTable = object_h.ObjHashTable;
-const FloatVector = object_h.FloatVector;
+const Tensor = object_h.Tensor;
 const fvector = @import("../objects/fvec.zig");
 const ObjRange = @import("../objects/range.zig").ObjRange;
 const valuesEqual = @import("../value.zig").valuesEqual;
@@ -45,18 +45,39 @@ fn fvec_impl(argc: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "fvec() capacity must be positive!", .{});
     }
 
-    const vec = fvector.FloatVector.init(@intCast(capacity));
+    const vec = Tensor.vectorInit(@intCast(capacity));
     return Value.init_obj(@ptrCast(vec));
 }
 
+fn growableArray(value: Value) ?*Tensor {
+    if (!Value.is_obj_type(value, .OBJ_TENSOR)) return null;
+    const tensor = value.as_tensor();
+    if (tensor.vector_compat) return null;
+    return if (tensor.growable_buffer != null) tensor else null;
+}
+
 fn push_impl(argc: i32, args: [*]Value) Value {
+    if (growableArray(args[0])) |array| {
+        const values = args[1..@intCast(argc)];
+        for (values) |value| {
+            if (!value.is_prim_num())
+                return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Array values must be numeric.", .{});
+        }
+        array.reserveGrowable(values.len) catch |err| return switch (err) {
+            error.OutOfMemory => stdlib_core.diagnosticError(error.OutOfMemory, "OUT_OF_MEMORY", "Could not grow array.", .{}),
+            else => stdlib_core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Array length exceeds the addressable range.", .{}),
+        };
+        for (values) |value| array.appendReserved(value.as_num_double());
+        return Value.init_nil();
+    }
+
     if (!Value.is_obj_type(args[0], .OBJ_LINKED_LIST) and
-        !Value.is_obj_type(args[0], .OBJ_FVECTOR))
+        !args[0].is_fvec())
     {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "First argument must be a list or vector!", .{});
     }
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         for (1..@intCast(argc)) |i| {
             if (!args[i].is_prim_num()) {
@@ -77,13 +98,19 @@ fn push_impl(argc: i32, args: [*]Value) Value {
 fn pop_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
+    if (growableArray(args[0])) |array| {
+        const value = array.popGrowable() catch
+            return stdlib_core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "Cannot pop from an empty array.", .{});
+        return Value.init_double(value);
+    }
+
     if (!Value.is_obj_type(args[0], .OBJ_LINKED_LIST) and
-        !Value.is_obj_type(args[0], .OBJ_FVECTOR))
+        !args[0].is_fvec())
     {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Argument must be a list or vector!", .{});
     }
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         if (execution.active != null and vector.count == 0) return stdlib_core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "Cannot pop from an empty vector.", .{});
         return Value.init_double(vector.pop());
@@ -97,12 +124,12 @@ fn push_front_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
     if (!Value.is_obj_type(args[0], .OBJ_LINKED_LIST) and
-        !Value.is_obj_type(args[0], .OBJ_FVECTOR))
+        !args[0].is_fvec())
     {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "First argument must be a list or vector!", .{});
     }
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         if (!args[1].is_prim_num()) {
             return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Vector values must be numeric!", .{});
@@ -120,16 +147,16 @@ fn pop_front_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
     if (!Value.is_obj_type(args[0], .OBJ_LINKED_LIST) and
-        !Value.is_obj_type(args[0], .OBJ_FVECTOR))
+        !args[0].is_fvec())
     {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Argument must be a list or vector!", .{});
     }
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         if (execution.active != null and vector.count == 0) return stdlib_core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "Cannot pop from an empty vector.", .{});
-        const value = vector.get(0);
-        _ = vector.remove(0);
+        const value = vector.vectorGet(0);
+        _ = vector.vectorRemove(0);
         return Value.init_double(value);
     } else {
         const list = args[0].as_linked_list();
@@ -140,6 +167,13 @@ fn pop_front_impl(argc: i32, args: [*]Value) Value {
 fn len_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
+    if (growableArray(args[0])) |array| {
+        const length = std.math.cast(i32, array.size()) orelse
+            return stdlib_core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "Array length exceeds the integer range.", .{});
+        return Value.init_int(length);
+    }
+
+
     switch (args[0].type) {
         .VAL_OBJ => {
             if (Value.is_obj_type(args[0], .OBJ_STRING)) {
@@ -148,7 +182,7 @@ fn len_impl(argc: i32, args: [*]Value) Value {
             } else if (Value.is_obj_type(args[0], .OBJ_LINKED_LIST)) {
                 const list = args[0].as_linked_list();
                 return Value.init_int(@intCast(list.count));
-            } else if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+            } else if (args[0].is_fvec()) {
                 const vector = args[0].as_vector();
                 return Value.init_int(@intCast(vector.count));
             } else if (Value.is_obj_type(args[0], .OBJ_PAIR)) {
@@ -188,11 +222,11 @@ fn get_impl(argc: i32, args: [*]Value) Value {
         const index = asIndex(args[1]) orelse return invalidIndexType();
         if (execution.active != null and (index < 0 or index >= list.count)) return outOfBounds(index, @intCast(list.count));
         return ObjLinkedList.get(list, index);
-    } else if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    } else if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         const index = asIndex(args[1]) orelse return invalidIndexType();
         if (index < 0 or (execution.active != null and index >= vector.count)) return outOfBounds(index, vector.count);
-        return Value.init_double(vector.get(@intCast(index)));
+        return Value.init_double(vector.vectorGet(@intCast(index)));
     } else if (Value.is_obj_type(args[0], .OBJ_HASH_TABLE)) {
         const table = args[0].as_hash_table();
         if (!args[1].is_string()) {
@@ -213,14 +247,14 @@ fn set_impl(argc: i32, args: [*]Value) Value {
         const index = asIndex(args[1]) orelse return invalidIndexType();
         if (execution.active != null and (index < 0 or index >= list.count)) return outOfBounds(index, @intCast(list.count));
         ObjLinkedList.set(list, index, args[2]);
-    } else if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    } else if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         const index = asIndex(args[1]) orelse return invalidIndexType();
         if (!args[2].is_prim_num()) {
             return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Vector values must be numeric!", .{});
         }
         if (index < 0 or (execution.active != null and index >= vector.count)) return outOfBounds(index, vector.count);
-        vector.set(@intCast(index), args[2].as_num_double());
+        vector.vectorSet(@intCast(index), args[2].as_num_double());
     } else if (Value.is_obj_type(args[0], .OBJ_HASH_TABLE)) {
         const table = args[0].as_hash_table();
         if (!args[1].is_string()) {
@@ -265,10 +299,16 @@ fn contains_impl(argc: i32, args: [*]Value) Value {
 fn clear_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
+    if (growableArray(args[0])) |array| {
+        array.clearGrowable();
+        return Value.init_nil();
+    }
+
+
     if (Value.is_obj_type(args[0], .OBJ_LINKED_LIST)) {
         const list = args[0].as_linked_list();
         ObjLinkedList.clear(list);
-    } else if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    } else if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         vector.clear();
     } else if (Value.is_obj_type(args[0], .OBJ_HASH_TABLE)) {
@@ -353,12 +393,15 @@ fn pairs_impl(argc: i32, args: [*]Value) Value {
 fn is_empty_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
+    if (growableArray(args[0])) |array| return Value.init_bool(array.size() == 0);
+
+
     switch (args[0].type) {
         .VAL_OBJ => {
             if (Value.is_obj_type(args[0], .OBJ_LINKED_LIST)) {
                 const list = args[0].as_linked_list();
                 return Value.init_bool(list.count == 0);
-            } else if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+            } else if (args[0].is_fvec()) {
                 const vector = args[0].as_vector();
                 return Value.init_bool(vector.count == 0);
             } else if (Value.is_obj_type(args[0], .OBJ_HASH_TABLE)) {
@@ -386,12 +429,12 @@ fn nth_impl(argc: i32, args: [*]Value) Value {
             return stdlib_core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Index out of bounds!", .{});
         }
         return list.get(index);
-    } else if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    } else if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         if (index < 0 or index >= @as(i32, @intCast(vector.count))) {
             return stdlib_core.diagnosticError(error.IndexOutOfBounds, "INDEX_OUT_OF_BOUNDS", "Index out of bounds!", .{});
         }
-        return Value.init_double(vector.get(@intCast(index)));
+        return Value.init_double(vector.vectorGet(@intCast(index)));
     } else if (Value.is_obj_type(args[0], .OBJ_PAIR)) {
         const pair = args[0].as_pair();
         return switch (index) {
@@ -415,7 +458,7 @@ fn linspace_impl(argc: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Count must be non-negative!", .{});
     }
 
-    const vector = fvector.FloatVector.linspace(start, end, count);
+    const vector = Tensor.linspace(start, end, count);
     return Value.init_obj(@ptrCast(vector));
 }
 
@@ -425,7 +468,7 @@ fn insert_impl(argc: i32, args: [*]Value) Value {
     const index = args[1].as_num_int();
     const value = args[2].as_num_double();
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         if (index < 0 or (execution.active != null and index > vector.count)) return outOfBounds(index, vector.count);
         vector.insert(@intCast(index), value);
@@ -455,11 +498,11 @@ fn remove_impl(argc: i32, args: [*]Value) Value {
     }
     const index = args[1].as_int();
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         if (index < 0 or (execution.active != null and index >= vector.count)) return outOfBounds(index, vector.count);
-        const removed_value = vector.get(@intCast(index));
-        _ = vector.remove(@intCast(index));
+        const removed_value = vector.vectorGet(@intCast(index));
+        _ = vector.vectorRemove(@intCast(index));
         return Value.init_double(removed_value);
     } else if (Value.is_obj_type(args[0], .OBJ_LINKED_LIST)) {
         const list = args[0].as_linked_list();
@@ -476,13 +519,13 @@ fn slice_impl(argc: i32, args: [*]Value) Value {
     const start_idx = args[1].as_num_int();
     const end_idx = args[2].as_num_int();
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         if (start_idx < 0 or end_idx < 0 or start_idx > end_idx) {
             return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Invalid slice indices!", .{});
         }
         if (execution.active != null and end_idx >= vector.count) return outOfBounds(end_idx, vector.count);
-        const sliced = vector.slice(@intCast(start_idx), @intCast(end_idx));
+        const sliced = vector.vectorSlice(@intCast(start_idx), @intCast(end_idx));
         return Value.init_obj(@ptrCast(sliced));
     } else {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Object does not support slice!", .{});
@@ -492,7 +535,7 @@ fn slice_impl(argc: i32, args: [*]Value) Value {
 fn merge_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR) and Value.is_obj_type(args[1], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec() and args[1].is_fvec()) {
         const vector1 = args[0].as_vector();
         const vector2 = args[1].as_vector();
         const merged = vector1.merge(vector2);
@@ -507,7 +550,7 @@ fn search_impl(argc: i32, args: [*]Value) Value {
 
     const search_value = args[1].as_num_double();
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         const index = vector.search(search_value);
         return Value.init_int(index);
@@ -522,7 +565,7 @@ fn search_impl(argc: i32, args: [*]Value) Value {
 fn sort_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         vector.sort();
     } else if (Value.is_obj_type(args[0], .OBJ_LINKED_LIST)) {
@@ -541,7 +584,7 @@ fn splice_impl(argc: i32, args: [*]Value) Value {
     const start_idx = args[1].as_num_int();
     const end_idx = args[2].as_num_int();
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         if (start_idx < 0 or end_idx < 0 or start_idx > end_idx) {
             return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Invalid splice indices!", .{});
@@ -557,9 +600,9 @@ fn splice_impl(argc: i32, args: [*]Value) Value {
 fn sum_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
-        return Value.init_double(vector.sum());
+        return Value.init_double(vector.vectorSum());
     } else {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Object does not support sum!", .{});
     }
@@ -568,10 +611,10 @@ fn sum_impl(argc: i32, args: [*]Value) Value {
 fn mean_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         if (execution.active != null and vector.count == 0) return stdlib_core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "mean() requires at least one element.", .{});
-        return Value.init_double(vector.mean());
+        return Value.init_double(vector.vectorMean());
     } else {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "Object does not support mean!", .{});
     }
@@ -580,7 +623,7 @@ fn mean_impl(argc: i32, args: [*]Value) Value {
 fn vari_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         if (execution.active != null and vector.count < 2) return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "variance() requires at least two elements.", .{});
         return Value.init_double(vector.variance());
@@ -592,7 +635,7 @@ fn vari_impl(argc: i32, args: [*]Value) Value {
 fn std_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         if (execution.active != null and vector.count < 2) return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "std_dev() requires at least two elements.", .{});
         return Value.init_double(vector.std_dev());
@@ -604,7 +647,7 @@ fn std_impl(argc: i32, args: [*]Value) Value {
 fn minl_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         if (execution.active != null and vector.count == 0) return stdlib_core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "min() requires at least one element.", .{});
         return Value.init_double(vector.min());
@@ -616,7 +659,7 @@ fn minl_impl(argc: i32, args: [*]Value) Value {
 fn maxl_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         if (execution.active != null and vector.count == 0) return stdlib_core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "max() requires at least one element.", .{});
         return Value.init_double(vector.max());
@@ -628,7 +671,7 @@ fn maxl_impl(argc: i32, args: [*]Value) Value {
 fn reverse_impl(argc: i32, args: [*]Value) Value {
     _ = argc;
 
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec()) {
         const vector = args[0].as_vector();
         vector.reverse();
     } else if (Value.is_obj_type(args[0], .OBJ_LINKED_LIST)) {
@@ -644,7 +687,7 @@ fn reverse_impl(argc: i32, args: [*]Value) Value {
 // ===== Phase 2: Vector Math Operations =====
 
 fn dot_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR) or !Value.is_obj_type(args[1], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec() or !args[1].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "dot() requires two vectors!", .{});
     }
     
@@ -655,16 +698,11 @@ fn dot_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "dot() requires vectors of same size!", .{});
     }
     
-    var dot_sum: f64 = 0.0;
-    for (0..v1.count) |i| {
-        dot_sum += v1.data[i] * v2.data[i];
-    }
-    
-    return Value.init_double(dot_sum);
+    return Value.init_double(v1.dot(v2));
 }
 
 fn cross_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR) or !Value.is_obj_type(args[1], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec() or !args[1].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "cross() requires two vectors!", .{});
     }
     
@@ -675,56 +713,38 @@ fn cross_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "cross() requires 3D vectors!", .{});
     }
     
-    const result = fvector.FloatVector.init(3);
-    result.data[0] = v1.data[1] * v2.data[2] - v1.data[2] * v2.data[1];
-    result.data[1] = v1.data[2] * v2.data[0] - v1.data[0] * v2.data[2];
-    result.data[2] = v1.data[0] * v2.data[1] - v1.data[1] * v2.data[0];
-    result.count = 3;
-    
-    return Value.init_obj(@ptrCast(result));
+    return Value.init_obj(@ptrCast(v1.cross(v2)));
 }
 
 fn magnitude_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "magnitude() requires a vector!", .{});
     }
     
-    const v = args[0].as_vector();
-    var mag_sum: f64 = 0.0;
-    for (0..v.count) |i| {
-        mag_sum += v.data[i] * v.data[i];
-    }
-    
-    return Value.init_double(@sqrt(mag_sum));
+    return Value.init_double(args[0].as_vector().magnitude());
 }
 
 fn normalize_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "normalize() requires a vector!", .{});
     }
     
     const v = args[0].as_vector();
-    var norm_sum: f64 = 0.0;
-    for (0..v.count) |i| {
-        norm_sum += v.data[i] * v.data[i];
-    }
-    
-    const mag = @sqrt(norm_sum);
+    const mag = v.magnitude();
     if (mag == 0.0) {
         return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Cannot normalize zero vector!", .{});
     }
     
-    const result = fvector.FloatVector.init(v.count);
-    for (0..v.count) |i| {
-        result.data[i] = v.data[i] / mag;
-    }
-    result.count = v.count;
+    const result = Tensor.vectorInit(v.count);
+    result.setGrowableLength(v.count);
+    Tensor.arithmeticInto(result.data[0..v.count], .{ .values = v.elements() }, .{ .scalar = mag }, .divide, false);
+
     
     return Value.init_obj(@ptrCast(result));
 }
 
 fn distance_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR) or !Value.is_obj_type(args[1], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec() or !args[1].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "distance() requires two vectors!", .{});
     }
     
@@ -735,17 +755,11 @@ fn distance_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "distance() requires vectors of same size!", .{});
     }
     
-    var dist_sum: f64 = 0.0;
-    for (0..v1.count) |i| {
-        const delta = v1.data[i] - v2.data[i];
-        dist_sum += delta * delta;
-    }
-    
-    return Value.init_double(@sqrt(dist_sum));
+    return Value.init_double(Tensor.distanceSlices(v1.elements(), v2.elements(), .squares));
 }
 
 fn angle_between_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR) or !Value.is_obj_type(args[1], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec() or !args[1].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "angle_between() requires two vectors!", .{});
     }
     
@@ -756,22 +770,10 @@ fn angle_between_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "angle_between() requires vectors of same size!", .{});
     }
     
-    // Compute dot product
-    var dot_prod: f64 = 0.0;
-    for (0..v1.count) |i| {
-        dot_prod += v1.data[i] * v2.data[i];
-    }
-    
-    // Compute magnitudes
-    var mag1: f64 = 0.0;
-    var mag2: f64 = 0.0;
-    for (0..v1.count) |i| {
-        mag1 += v1.data[i] * v1.data[i];
-        mag2 += v2.data[i] * v2.data[i];
-    }
-    mag1 = @sqrt(mag1);
-    mag2 = @sqrt(mag2);
-    
+    const dot_prod = v1.dot(v2);
+    const mag1 = v1.magnitude();
+    const mag2 = v2.magnitude();
+
     if (mag1 == 0.0 or mag2 == 0.0) {
         return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Cannot compute angle with zero vector!", .{});
     }
@@ -785,7 +787,7 @@ fn angle_between_impl(_: i32, args: [*]Value) Value {
 }
 
 fn project_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR) or !Value.is_obj_type(args[1], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec() or !args[1].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "project() requires two vectors!", .{});
     }
     
@@ -796,30 +798,23 @@ fn project_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "project() requires vectors of same size!", .{});
     }
     
-    // Compute dot products
-    var dot_v1_v2: f64 = 0.0;
-    var dot_v2_v2: f64 = 0.0;
-    for (0..v1.count) |i| {
-        dot_v1_v2 += v1.data[i] * v2.data[i];
-        dot_v2_v2 += v2.data[i] * v2.data[i];
-    }
-    
+    const dot_v1_v2 = v1.dot(v2);
+    const dot_v2_v2 = v2.dot(v2);
+
     if (dot_v2_v2 == 0.0) {
         return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Cannot project onto zero vector!", .{});
     }
     
-    const scalar = dot_v1_v2 / dot_v2_v2;
-    const result = fvector.FloatVector.init(v1.count);
-    for (0..v1.count) |i| {
-        result.data[i] = scalar * v2.data[i];
-    }
-    result.count = v1.count;
+    const result = Tensor.vectorInit(v1.count);
+    result.setGrowableLength(v1.count);
+    Tensor.projectionInto(result.data[0..v1.count], v1.elements(), v2.elements(), .{ .ordinary = dot_v1_v2 / dot_v2_v2 }, false) catch unreachable;
+
     
     return Value.init_obj(@ptrCast(result));
 }
 
 fn reject_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR) or !Value.is_obj_type(args[1], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec() or !args[1].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "reject() requires two vectors!", .{});
     }
     
@@ -830,26 +825,17 @@ fn reject_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "reject() requires vectors of same size!", .{});
     }
     
-    // Compute projection
-    var dot_v1_v2: f64 = 0.0;
-    var dot_v2_v2: f64 = 0.0;
-    for (0..v1.count) |i| {
-        dot_v1_v2 += v1.data[i] * v2.data[i];
-        dot_v2_v2 += v2.data[i] * v2.data[i];
-    }
-    
+    const dot_v1_v2 = v1.dot(v2);
+    const dot_v2_v2 = v2.dot(v2);
+
     if (dot_v2_v2 == 0.0) {
         return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Cannot reject from zero vector!", .{});
     }
     
-    const scalar = dot_v1_v2 / dot_v2_v2;
-    
-    // Compute rejection: v1 - proj
-    const result = fvector.FloatVector.init(v1.count);
-    for (0..v1.count) |i| {
-        result.data[i] = v1.data[i] - scalar * v2.data[i];
-    }
-    result.count = v1.count;
+    const result = Tensor.vectorInit(v1.count);
+    result.setGrowableLength(v1.count);
+    Tensor.projectionInto(result.data[0..v1.count], v1.elements(), v2.elements(), .{ .ordinary = dot_v1_v2 / dot_v2_v2 }, true) catch unreachable;
+
     
     return Value.init_obj(@ptrCast(result));
 }
@@ -858,7 +844,7 @@ fn lerp_impl(_: i32, args: [*]Value) Value {
     const t = args[2].as_num_double();
     
     // Check if both are vectors
-    if (Value.is_obj_type(args[0], .OBJ_FVECTOR) and Value.is_obj_type(args[1], .OBJ_FVECTOR)) {
+    if (args[0].is_fvec() and args[1].is_fvec()) {
         const v1 = args[0].as_vector();
         const v2 = args[1].as_vector();
         
@@ -866,11 +852,12 @@ fn lerp_impl(_: i32, args: [*]Value) Value {
             return stdlib_core.diagnosticError(error.DimensionMismatch, "DIMENSION_MISMATCH", "lerp() requires vectors of same size!", .{});
         }
         
-        const result = fvector.FloatVector.init(v1.count);
+        const result = Tensor.vectorInit(v1.count);
+        result.setGrowableLength(v1.count);
         for (0..v1.count) |i| {
-            result.data[i] = v1.data[i] * (1.0 - t) + v2.data[i] * t;
+            result.data[i] = Tensor.weightedInterpolate(v1.data[i], v2.data[i], t);
         }
-        result.count = v1.count;
+
         
         return Value.init_obj(@ptrCast(result));
     }
@@ -878,13 +865,13 @@ fn lerp_impl(_: i32, args: [*]Value) Value {
     // Scalar lerp
     const a = args[0].as_num_double();
     const b = args[1].as_num_double();
-    return Value.init_double(a * (1.0 - t) + b * t);
+    return Value.init_double(Tensor.weightedInterpolate(a, b, t));
 }
 
 // ===== Phase 3: Advanced Statistics & Data Analysis =====
 
 fn median_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "median() requires a vector!", .{});
     }
     
@@ -893,26 +880,14 @@ fn median_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "Cannot compute median of empty vector!", .{});
     }
     
-    // Clone and sort the vector
-    const sorted = fvector.FloatVector.init(v.count);
-    for (0..v.count) |i| {
-        sorted.data[i] = v.data[i];
-    }
-    sorted.count = v.count;
+    const sorted = v.vectorClone();
     sorted.sort();
-    
-    const mid = v.count / 2;
-    if (v.count % 2 == 0) {
-        // Even: average of two middle elements
-        return Value.init_double((sorted.data[mid - 1] + sorted.data[mid]) / 2.0);
-    } else {
-        // Odd: middle element
-        return Value.init_double(sorted.data[mid]);
-    }
+
+    return Value.init_double(Tensor.sortedMedian(sorted.elements(), true));
 }
 
 fn mode_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "mode() requires a vector!", .{});
     }
     
@@ -921,36 +896,14 @@ fn mode_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "Cannot compute mode of empty vector!", .{});
     }
     
-    // Clone and sort
-    const sorted = fvector.FloatVector.init(v.count);
-    for (0..v.count) |i| {
-        sorted.data[i] = v.data[i];
-    }
-    sorted.count = v.count;
+    const sorted = v.vectorClone();
     sorted.sort();
-    
-    // Find mode
-    var max_count: usize = 1;
-    var current_count: usize = 1;
-    var mode_value = sorted.data[0];
-    
-    for (1..sorted.count) |i| {
-        if (sorted.data[i] == sorted.data[i - 1]) {
-            current_count += 1;
-            if (current_count > max_count) {
-                max_count = current_count;
-                mode_value = sorted.data[i];
-            }
-        } else {
-            current_count = 1;
-        }
-    }
-    
-    return Value.init_double(mode_value);
+
+    return Value.init_double(Tensor.sortedMode(sorted.elements()));
 }
 
 fn percentile_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "percentile() requires a vector!", .{});
     }
     
@@ -965,26 +918,14 @@ fn percentile_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Percentile must be in range [0, 100]!", .{});
     }
     
-    // Clone and sort
-    const sorted = fvector.FloatVector.init(v.count);
-    for (0..v.count) |i| {
-        sorted.data[i] = v.data[i];
-    }
-    sorted.count = v.count;
+    const sorted = v.vectorClone();
     sorted.sort();
-    
-    // Linear interpolation method
-    const rank = (p / 100.0) * @as(f64, @floatFromInt(v.count - 1));
-    const lower_idx = @as(usize, @intFromFloat(@floor(rank)));
-    const upper_idx = @min(lower_idx + 1, v.count - 1);
-    const frac = rank - @floor(rank);
-    
-    const result = sorted.data[lower_idx] * (1.0 - frac) + sorted.data[upper_idx] * frac;
-    return Value.init_double(result);
+
+    return Value.init_double(Tensor.sortedQuantile(sorted.elements(), p / 100.0, true));
 }
 
 fn quantile_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "quantile() requires a vector!", .{});
     }
     
@@ -999,26 +940,14 @@ fn quantile_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Quantile must be in range [0, 1]!", .{});
     }
     
-    // Clone and sort
-    const sorted = fvector.FloatVector.init(v.count);
-    for (0..v.count) |i| {
-        sorted.data[i] = v.data[i];
-    }
-    sorted.count = v.count;
+    const sorted = v.vectorClone();
     sorted.sort();
-    
-    // Linear interpolation
-    const rank = q * @as(f64, @floatFromInt(v.count - 1));
-    const lower_idx = @as(usize, @intFromFloat(@floor(rank)));
-    const upper_idx = @min(lower_idx + 1, v.count - 1);
-    const frac = rank - @floor(rank);
-    
-    const result = sorted.data[lower_idx] * (1.0 - frac) + sorted.data[upper_idx] * frac;
-    return Value.init_double(result);
+
+    return Value.init_double(Tensor.sortedQuantile(sorted.elements(), q, true));
 }
 
 fn covariance_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR) or !Value.is_obj_type(args[1], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec() or !args[1].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "covariance() requires two vectors!", .{});
     }
     
@@ -1033,22 +962,12 @@ fn covariance_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "Cannot compute covariance of empty vectors!", .{});
     }
     
-    // Compute means
-    const mean1 = v1.mean();
-    const mean2 = v2.mean();
-    
-    // Compute covariance
-    var cov: f64 = 0.0;
-    for (0..v1.count) |i| {
-        cov += (v1.data[i] - mean1) * (v2.data[i] - mean2);
-    }
-    cov /= @as(f64, @floatFromInt(v1.count));
-    
-    return Value.init_double(cov);
+    const total = Tensor.centeredProductSum(v1.elements(), v2.elements(), v1.vectorMean(), v2.vectorMean());
+    return Value.init_double(total / @as(f64, @floatFromInt(v1.count)));
 }
 
 fn correlation_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR) or !Value.is_obj_type(args[1], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec() or !args[1].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "correlation() requires two vectors!", .{});
     }
     
@@ -1063,9 +982,6 @@ fn correlation_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.EmptyCollection, "EMPTY_COLLECTION", "Cannot compute correlation of empty vectors!", .{});
     }
     
-    // Compute means and standard deviations
-    const mean1 = v1.mean();
-    const mean2 = v2.mean();
     const std1 = v1.std_dev();
     const std2 = v2.std_dev();
     
@@ -1073,55 +989,44 @@ fn correlation_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "Cannot compute correlation with zero variance!", .{});
     }
     
-    // Compute correlation
-    var corr: f64 = 0.0;
-    for (0..v1.count) |i| {
-        corr += (v1.data[i] - mean1) * (v2.data[i] - mean2);
-    }
-    corr /= @as(f64, @floatFromInt(v1.count));
-    corr /= (std1 * std2);
-    
-    return Value.init_double(corr);
+    // Legacy correlation divides population covariance by sample deviations.
+    const total = Tensor.centeredProductSum(v1.elements(), v2.elements(), v1.vectorMean(), v2.vectorMean());
+    const population_covariance = total / @as(f64, @floatFromInt(v1.count));
+    return Value.init_double(population_covariance / (std1 * std2));
 }
 
 fn cumsum_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "cumsum() requires a vector!", .{});
     }
     
     const v = args[0].as_vector();
-    const result = fvector.FloatVector.init(v.count);
+    const result = Tensor.vectorInit(v.count);
+    result.setGrowableLength(v.count);
     
-    var cum: f64 = 0.0;
-    for (0..v.count) |i| {
-        cum += v.data[i];
-        result.data[i] = cum;
-    }
-    result.count = v.count;
+    Tensor.cumulativeSlice(result.data, v.elements(), v.count, 1, .sum, false, true);
+
     
     return Value.init_obj(@ptrCast(result));
 }
 
 fn cumprod_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "cumprod() requires a vector!", .{});
     }
     
     const v = args[0].as_vector();
-    const result = fvector.FloatVector.init(v.count);
+    const result = Tensor.vectorInit(v.count);
+    result.setGrowableLength(v.count);
     
-    var prod: f64 = 1.0;
-    for (0..v.count) |i| {
-        prod *= v.data[i];
-        result.data[i] = prod;
-    }
-    result.count = v.count;
+    Tensor.cumulativeSlice(result.data, v.elements(), v.count, 1, .product, false, true);
+
     
     return Value.init_obj(@ptrCast(result));
 }
 
 fn diff_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "diff() requires a vector!", .{});
     }
     
@@ -1130,17 +1035,17 @@ fn diff_impl(_: i32, args: [*]Value) Value {
         return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "diff() requires at least 2 elements!", .{});
     }
     
-    const result = fvector.FloatVector.init(v.count - 1);
-    for (0..v.count - 1) |i| {
-        result.data[i] = v.data[i + 1] - v.data[i];
-    }
-    result.count = v.count - 1;
+    const result = Tensor.vectorInit(v.count - 1);
+    result.setGrowableLength(v.count - 1);
+    const values = v.elements();
+    Tensor.subtractSlices(result.data[0 .. v.count - 1], values[0 .. v.count - 1], values[1..]);
+
     
     return Value.init_obj(@ptrCast(result));
 }
 
 fn histogram_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "histogram() requires a vector!", .{});
     }
     
@@ -1156,40 +1061,21 @@ fn histogram_impl(_: i32, args: [*]Value) Value {
     }
     
     const bins_count: usize = @intCast(bins);
-    // Find min and max
-    var min_val = v.data[0];
-    var max_val = v.data[0];
-    for (v.data[0..v.count]) |value| {
-        if (!std.math.isFinite(value)) return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "histogram() requires finite values.", .{});
-        min_val = @min(min_val, value);
-        max_val = @max(max_val, value);
-    }
-    
-    const bin_width = (max_val - min_val) / @as(f64, @floatFromInt(bins_count));
-    if (!std.math.isFinite(bin_width)) return stdlib_core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "histogram() input range is too large.", .{});
-    const result = fvector.FloatVector.init(bins_count);
-    
-    // Initialize bins to zero
-    for (0..bins_count) |i| {
-        result.data[i] = 0.0;
-    }
-    
-    // Count values in each bin
-    for (0..v.count) |i| {
-        var bin_idx: usize = 0;
-        if (bin_width > 0.0) {
-            bin_idx = @intFromFloat(@floor((v.data[i] - min_val) / bin_width));
-            if (bin_idx >= bins_count) bin_idx = bins_count - 1;
-        }
-        result.data[bin_idx] += 1.0;
-    }
-    result.count = bins_count;
+    const values = v.elements();
+    const histogram_plan = Tensor.Histogram.init(values, bins_count, true) catch |err| switch (err) {
+        error.NonFiniteValue => return stdlib_core.diagnosticError(error.InvalidArgument, "INVALID_ARGUMENT", "histogram() requires finite values.", .{}),
+        error.NumberOutOfRange => return stdlib_core.diagnosticError(error.NumberOutOfRange, "NUMBER_OUT_OF_RANGE", "histogram() input range is too large.", .{}),
+    };
+    const result = Tensor.vectorInit(bins_count);
+    result.setGrowableLength(bins_count);
+    histogram_plan.count(values, result.data[0..bins_count], true);
+
     
     return Value.init_obj(@ptrCast(result));
 }
 
 fn moving_average_impl(_: i32, args: [*]Value) Value {
-    if (!Value.is_obj_type(args[0], .OBJ_FVECTOR)) {
+    if (!args[0].is_fvec()) {
         return stdlib_core.diagnosticError(error.TypeMismatch, "TYPE_MISMATCH", "moving_average() requires a vector!", .{});
     }
     
@@ -1206,15 +1092,14 @@ fn moving_average_impl(_: i32, args: [*]Value) Value {
     }
     
     const count = v.count - window + 1;
-    const result = fvector.FloatVector.init(count);
-    for (0..count) |i| {
-        var avg: f64 = 0.0;
-        for (0..window) |j| {
-            avg += v.data[i + j];
-        }
-        result.data[i] = avg / @as(f64, @floatFromInt(window));
+    const result = Tensor.vectorInit(count);
+    result.setGrowableLength(count);
+    const values = v.elements();
+    const divisor: f64 = @floatFromInt(window);
+    for (result.data[0..count], 0..) |*value, start| {
+        value.* = Tensor.sumValues(values[start..][0..window]) / divisor;
     }
-    result.count = count;
+
     
     return Value.init_obj(@ptrCast(result));
 }
@@ -2084,6 +1969,7 @@ pub fn method(receiver: Value, name: []const u8) object_h.NativeFn {
     if (receiver.is_obj_type(.OBJ_LINKED_LIST)) {
         return findMethod(name, sequence ++ .{contains});
     }
+    if (!receiver.is_fvec() and growableArray(receiver) != null) return findMethod(name, .{ push, pop, len, is_empty, clear });
     if (receiver.is_fvec()) {
         return findMethod(name, sequence ++ .{
             slice,         splice,    merge,
@@ -2118,7 +2004,8 @@ pub fn supportsMethods(receiver: Value) bool {
     if (!receiver.is_obj()) return false;
     const object = receiver.as.obj orelse return false;
     return switch (object.type) {
-        .OBJ_HASH_TABLE, .OBJ_LINKED_LIST, .OBJ_FVECTOR, .OBJ_PAIR, .OBJ_STRING, .OBJ_RANGE => true,
+        .OBJ_HASH_TABLE, .OBJ_LINKED_LIST, .OBJ_PAIR, .OBJ_STRING, .OBJ_RANGE => true,
+        .OBJ_TENSOR => receiver.is_fvec() or growableArray(receiver) != null,
         else => false,
     };
 }

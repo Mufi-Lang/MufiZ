@@ -16,7 +16,7 @@ pub const Node = struct {
     prev: ?*Node,
 };
 
-/// LinkedList struct with bounded methods, following the FloatVector pattern
+/// LinkedList struct with bounded methods, following the numeric vector pattern
 pub const LinkedList = struct {
     obj: Obj,
     head: ?*Node,

@@ -1,3 +1,4 @@
+const Tensor = object_h.Tensor;
 const array_sequence = @import("array_sequence.zig");
 /// YAML Serializer/Deserializer Implementation using MufiZ Serde Interface
 ///
@@ -21,8 +22,6 @@ const array_sequence = @import("array_sequence.zig");
 /// - OBJ_STRING -> string (quoted if necessary)
 /// - OBJ_HASH_TABLE -> mapping
 /// - OBJ_LINKED_LIST -> sequence
-/// - OBJ_FVECTOR -> sequence of floats
-/// - OBJ_MATRIX -> sequence of sequences
 /// - OBJ_RANGE -> mapping with 'start', 'end', 'inclusive' keys
 /// - OBJ_PAIR -> mapping with 'key' and 'value'
 const std = @import("std");
@@ -36,8 +35,6 @@ const ObjType = object_h.ObjType;
 const ObjString = object_h.ObjString;
 const ObjHashTable = object_h.ObjHashTable;
 const LinkedList = object_h.LinkedList;
-const FloatVector = object_h.FloatVector;
-const Matrix = object_h.Matrix;
 const ObjRange = object_h.ObjRange;
 const ObjPair = object_h.ObjPair;
 
@@ -919,14 +916,6 @@ pub const YamlSerializer = struct {
                     .nonfinite = .yaml,
                 });
             },
-            .OBJ_FVECTOR => {
-                const fvec = @as(*FloatVector, @ptrCast(@alignCast(obj)));
-                try self.serializeFloatVector(fvec);
-            },
-            .OBJ_MATRIX => {
-                const matrix = @as(*Matrix, @ptrCast(@alignCast(obj)));
-                try self.serializeMatrix(matrix, options, context);
-            },
             .OBJ_RANGE => {
                 const range = @as(*ObjRange, @ptrCast(@alignCast(obj)));
                 try self.serializeRange(range, options, context);
@@ -1147,63 +1136,6 @@ pub const YamlSerializer = struct {
                     try self.output.append(self.allocator, '\n');
                 }
             }
-        }
-    }
-
-    fn serializeFloatVector(self: *Self, fvec: *FloatVector) !void {
-        if (self.flow_style) {
-            try self.output.append(self.allocator, '[');
-        }
-
-        for (fvec.data[0..fvec.count], 0..) |value, i| {
-            if (self.flow_style) {
-                if (i > 0) try self.output.appendSlice(self.allocator, ", ");
-            } else {
-                if (i > 0) try self.output.append(self.allocator, '\n');
-                try self.writeIndent();
-                try self.output.appendSlice(self.allocator, "- ");
-            }
-            try self.output.print(self.allocator, "{d}", .{value});
-        }
-
-        if (self.flow_style) {
-            try self.output.append(self.allocator, ']');
-        }
-    }
-
-    fn serializeMatrix(
-        self: *Self,
-        matrix: *Matrix,
-        options: SerializeOptions,
-        context: *SerdeContext,
-    ) SerdeError!void {
-        _ = options;
-        _ = context;
-
-        if (self.flow_style) {
-            try self.output.append(self.allocator, '[');
-        }
-
-        for (0..matrix.rows) |row| {
-            if (self.flow_style) {
-                if (row > 0) try self.output.appendSlice(self.allocator, ", ");
-                try self.output.append(self.allocator, '[');
-            } else {
-                if (row > 0) try self.output.append(self.allocator, '\n');
-                try self.writeIndent();
-                try self.output.appendSlice(self.allocator, "- [");
-            }
-
-            for (0..matrix.cols) |col| {
-                if (col > 0) try self.output.appendSlice(self.allocator, ", ");
-                try self.output.print(self.allocator, "{d}", .{matrix.get(row, col)});
-            }
-
-            try self.output.append(self.allocator, ']');
-        }
-
-        if (self.flow_style) {
-            try self.output.append(self.allocator, ']');
         }
     }
 

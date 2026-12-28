@@ -83,7 +83,7 @@ fn convertArray(items: []const std.json.Value, depth: u32, arrays: ArrayRepresen
         }
     }
 
-    const vector = object.FloatVector.init(items.len);
+    const vector = object.Tensor.vectorInit(items.len);
     const result = Value.init_obj(@ptrCast(vector));
     vm.push(result);
     defer _ = vm.pop();

@@ -57,3 +57,42 @@ fun check_substitutions() {
 
 check_dispersion();
 check_substitutions();
+
+fun check_nan_quantiles() {
+    var data = nd.reshape(nd.from_vector({nan, 1, 5, nan, nan, nan}), {2, 3});
+    assert(nd.nanmedian(data), 3);
+    assert(nd.nanquantile(data, 0.25), 2);
+    var rows = nd.nanmedian(data, -1);
+    assert(rows[0], 3);
+    assert(numbers.isnan(rows[1]), true);
+    assert(nd.nanquantile(data, 1, 1)[0], 5);
+    assert(nd.all(nd.isnan(nd.nanmedian(nd.zeros({2, 0}), 1))), true);
+    assert(numbers.isnan(nd.nanquantile(nd.zeros({0}), 0.5)), true);
+}
+
+check_nan_quantiles();
+
+fun check_nan_indices() {
+    var data = nd.reshape(nd.from_vector({nan, 2, 2, 7, nan, -1}), {2, 3});
+    assert(nd.nanargmin(data), 5);
+    assert(nd.nanargmax(data), 3);
+    assert(nd.all(nd.nanargmin(data, -1) == nd.from_vector({1, 2})), true);
+    assert(nd.all(nd.nanargmax(data, 0) == nd.from_vector({1, 0, 0})), true);
+    assert(nd.nanargmax(nd.from_vector({nan, -infinity})), 1);
+    assert(nd.nanargmin(nd.from_vector({nan, infinity})), 1);
+    assert(nd.shape(nd.nanargmax(nd.zeros({0, 2}), 1)), {0});
+}
+
+check_nan_indices();
+
+fun check_nan_cumulative() {
+    var data = nd.reshape(nd.from_vector({nan, 2, nan, 3, nan, 4}), {2, 3});
+    assert(nd.all(nd.nancumsum(data) == nd.from_vector({0, 2, 2, 5, 5, 9})), true);
+    assert(nd.all(nd.nancumprod(data) == nd.from_vector({1, 2, 2, 6, 6, 24})), true);
+    assert(nd.all(nd.flatten(nd.nancumsum(data, 0)) == nd.from_vector({0, 2, 0, 3, 2, 4})), true);
+    assert(nd.all(nd.flatten(nd.nancumprod(data, -1)) == nd.from_vector({1, 2, 2, 3, 3, 12})), true);
+    assert(nd.shape(nd.nancumsum(nd.zeros({2, 0}), 1)), {2, 0});
+    assert(numbers.isnan(nd.cumsum(data)[0]), true);
+}
+
+check_nan_cumulative();

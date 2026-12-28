@@ -45,3 +45,23 @@ fun check_stack_all() {
 }
 
 check_stack_all();
+
+fun check_unstack() {
+    var cube = nd.reshape(nd.arange(24), {2, 3, 4});
+    var parts = nd.unstack(cube, -2);
+    assert(nd.shape(parts[0]), {2, 4});
+    assert(parts[1][1, 2], 18);
+    assert(parts[2][0, 3], 11);
+    assert(nd.all(nd.stack_all(parts, 1) == cube), true);
+    var detached = parts[1];
+    detached[1, 2] = 99;
+    assert(cube[{1, 1, 2}], 18);
+
+    var flags = nd.unstack(cube > 10, 0);
+    assert(flags[0][0, 0], false);
+    assert(flags[1][0, 0], true);
+    assert(nd.shape(nd.unstack(nd.zeros({2, 0}))[0]), {0});
+    assert(nd.unstack(nd.zeros({0, 2})).len(), 0);
+}
+
+check_unstack();

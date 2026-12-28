@@ -44,3 +44,9 @@ legacy_multiply();
 var global_total = nd.from_vector({2});
 global_total += 3;
 assert(nd.get(global_total, {0}), 5);
+
+var elementwise_left = nd.full({2, 1}, 4);
+var elementwise_right = nd.from_vector({2, 4});
+assert(nd.all((elementwise_left .* elementwise_right) == elementwise_left * elementwise_right), true);
+assert(nd.all((elementwise_left ./ elementwise_right) == elementwise_left / elementwise_right), true);
+assert(nd.all((elementwise_left .^ elementwise_right) == nd.pow(elementwise_left, elementwise_right)), true);

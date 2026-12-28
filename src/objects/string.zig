@@ -21,7 +21,7 @@ const Vec16 = @Vector(16, u8);
 // Global empty string singleton to prevent repeated allocations
 var empty_string_singleton: ?*String = null;
 
-/// String struct with bounded methods, following the FloatVector/LinkedList pattern
+/// String struct with bounded methods, following the numeric vector/LinkedList pattern
 pub const String = struct {
     obj: Obj,
     length: usize,
