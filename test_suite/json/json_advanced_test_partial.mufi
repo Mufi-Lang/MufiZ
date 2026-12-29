@@ -97,7 +97,7 @@ fun test5_special_characters() {
     print("\n[Test 5] Special characters and escaping");
 
     // Test various escaped characters
-    var escaped_json = """ {"quote": "He said \"hello\"", "newline": "line1\nline2", "tab": "col1\tcol2"} """;
+    var escaped_json = ` {"quote": "He said \"hello\"", "newline": "line1\nline2", "tab": "col1\tcol2"} `;
     assert(json_is_valid(escaped_json), true);
 
     var escaped_obj = json_parse(escaped_json);

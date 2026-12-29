@@ -1134,6 +1134,31 @@ def main():
                     logger.error("Expected script output in %s", log_file)
                     return 1
             with open(basic_test_file, "w", encoding="utf-8") as script:
+                script.write(
+                    'import io as io;\n'
+                    r'print("A\nB\rC\tD");' '\n'
+                    r'io.print("quote:\" backslash:\\ literal:\\n unknown:\q");' '\n'
+                    r'io.println("\b\f\v\0");' '\n'
+                    r'io.printf("format {}\r\n", "X\tY");' '\n'
+                    r'print(`raw\n`);' '\n'
+                    r'print("""triple\nquoted""");'
+                )
+            expected_escapes = (
+                b'A\nB\rC\tD\nquote:" backslash:\\ literal:\\n unknown:\\q'
+                b'\x08\x0c\x0b\x00\nformat X\tY\r\nraw\\n\ntriple\nquoted\n'
+            )
+            result = subprocess.run(
+                [*interpreter, basic_test_file], capture_output=True, timeout=10,
+            )
+            if result.returncode or result.stdout != expected_escapes:
+                raise ValueError(f"Incorrect string escape output: {result}")
+            result = subprocess.run(
+                [*interpreter, basic_test_file, "--output-file", log_file],
+                capture_output=True, timeout=10,
+            )
+            if result.returncode or result.stdout or Path(log_file).read_bytes() != expected_escapes:
+                raise ValueError(f"Incorrect string escape output file: {result}")
+            with open(basic_test_file, "w", encoding="utf-8") as script:
                 script.write("var total=1+2; // keep this")
             result = subprocess.run(
                 [*interpreter, "fmt", basic_test_file], capture_output=True, text=True, timeout=10,

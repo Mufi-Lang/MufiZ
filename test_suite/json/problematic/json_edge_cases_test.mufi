@@ -58,18 +58,18 @@ fun test2_string_edge_cases() {
     assert(whitespace, "   ");
 
     // Escaped quotes
-    var escaped_quotes = json_parse(""" "\"Hello\"" """);
-    assert(escaped_quotes, """ "Hello" """);
+    var escaped_quotes = json_parse(` "\"Hello\"" `);
+    assert(escaped_quotes, "\"Hello\"");
 
     // Backslash variations
-    var backslash = json_parse(""" "\\" """);
+    var backslash = json_parse(` "\\" `);
     assert(backslash, "\\");
 
     // Control characters
-    var newline = json_parse(""" "line1\nline2" """);
+    var newline = json_parse(` "line1\nline2" `);
     assert(newline, "line1\nline2");
 
-    var tab = json_parse(""" "col1\tcol2" """);
+    var tab = json_parse(` "col1\tcol2" `);
     assert(tab, "col1\tcol2");
 
     print("✓ String edge cases passed");
@@ -177,23 +177,23 @@ fun test6_escape_sequences() {
     print("\n[Test 6] Escape sequences");
 
     // Basic escapes
-    var basic_escapes = json_parse(""" "{\"quote\", \\backslash\\, \/slash\/, \bbackspace\b, \fformfeed\f, \nnewline\n, \rreturn\r, \ttab\t}" """);
+    var basic_escapes = json_parse(` "{\"quote\", \\backslash\\, \/slash\/, \bbackspace\b, \fformfeed\f, \nnewline\n, \rreturn\r, \ttab\t}" `);
     // Just verify it parses without error
     assert(basic_escapes != nil, true);
 
     // Unicode escapes (if supported)
-    if (json_is_valid(""" "\u0041" """)) {
-        var unicode_a = json_parse(""" "\u0041" """);
+    if (json_is_valid(` "\u0041" `)) {
+        var unicode_a = json_parse(` "\u0041" `);
         assert(unicode_a, "A");
     }
 
-    if (json_is_valid(""" "\u0048\u0065\u006C\u006C\u006F" """)) {
-        var unicode_hello = json_parse(""" "\u0048\u0065\u006C\u006C\u006F" """);
+    if (json_is_valid(` "\u0048\u0065\u006C\u006C\u006F" `)) {
+        var unicode_hello = json_parse(` "\u0048\u0065\u006C\u006C\u006F" `);
         assert(unicode_hello, "Hello");
     }
 
     // Mixed escapes
-    var mixed = json_parse(""" "Line 1\nLine 2\tTabbed\"Quoted\"" """);
+    var mixed = json_parse(` "Line 1\nLine 2\tTabbed\"Quoted\"" `);
     assert(mixed != nil, true);
 
     print("✓ Escape sequences passed");
@@ -418,7 +418,7 @@ fun test13_extreme_strings() {
     assert(len(retrieved_str), 1000);
 
     // String with many escape sequences
-    var escaped_str = """ "\n\t\r\"\\" """;
+    var escaped_str = ` "\n\t\r\"\\" `;
     assert(json_is_valid(escaped_str), true);
     var parsed_escaped = json_parse(escaped_str);
     assert(parsed_escaped != nil, true);

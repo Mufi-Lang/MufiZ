@@ -18,25 +18,35 @@ The `mufiz pm docs` command generates beautiful HTML documentation for MufiZ pro
 
 ### 📋 Documentation Comment Style
 
-Use triple-slash comments (`///`) before functions and classes:
+Use `//! ` for module documentation and `/// ` immediately before a
+function or class. Within a comment, use a blank comment line to separate
+paragraphs. Markdown headings, emphasis, inline code, links, lists, quotes,
+and fenced code blocks render as HTML. Use sections such as **Examples**,
+**Errors**, and **Panics** where they help readers use the API.
 
-```mufi
-/// Calculate the factorial of a number
-/// Returns the factorial of n
-fun factorial(n) {
-    if (n <= 1) return 1;
-    return n * factorial(n - 1);
-}
+````mufi
+//! Numeric helpers for the application.
+//! See [the Mufi website](https://mufi-lang.org) for language documentation.
 
-/// A calculator class
-/// Provides basic arithmetic operations
-class Calculator {
-    /// Add two numbers
-    fun add(a, b) {
-        return a + b;
-    }
+/// Returns the larger of `left` and `right`.
+///
+/// # Examples
+///
+/// ```mufi
+/// assert(maximum(3, 5), 5);
+/// ```
+pub fun maximum(left, right) {
+    if (left > right) return left;
+    return right;
 }
-```
+````
+
+Fences tagged `mufi` get a **Run** button. Raw HTML is escaped. Relative links
+and page anchors are supported alongside HTTP, HTTPS, and mail links.
+
+The MufiZ language server also includes declaration comments in hover and
+completion. Clients that support Markdown receive the original formatting,
+including fenced code examples.
 
 ## Usage
 
@@ -48,6 +58,37 @@ From your project root directory:
 mufiz pm docs
 ```
 
+### Run Examples with a Pinned Compiler
+
+Set the exact compiler version in the `.project` section of `mufi.zon`.
+This is separate from the package's own version.
+
+```zig
+.project = .{
+    .entry_point = "src/main.mufi",
+    .mufiz_version = "0.13.0",
+},
+```
+
+New projects pin the compiler that created them. Existing manifests without
+a pin use the compiler that generated the docs.
+
+Keep reusable WASI CLI artifacts at
+`$HOME/.mufiz/compilers/<version>/mufiz.wasm`. On Windows, `USERPROFILE`
+is used when `HOME` is unset. `pm docs` copies the matching compiler into
+`docs/`, so examples run without contacting Mufi Studio. The same cached
+compiler can be reused across projects with that pin.
+
+A project-specific `.mufiz_wasm = "tools/mufiz.wasm",` entry inside
+`.project` takes precedence over the shared cache. If neither is available,
+the page loads the exact version from Mufi Studio on the first run. The
+runner checks the compiler's reported version before evaluating code.
+
+Serve the docs over HTTP for the **Run** button. Each example runs as a
+standalone script in an isolated browser worker and shows stdout and stderr
+beneath the code. The worker can access its virtual example file. Project
+files and dependencies are not mounted into it.
+
 ### View Documentation
 
 The documentation is generated in the `docs/` directory:
@@ -56,7 +97,7 @@ The documentation is generated in the `docs/` directory:
 # Open in browser
 open docs/index.html
 
-# Or start a local server
+# Start a local server to run examples
 python3 -m http.server -d docs
 # Then open http://localhost:8000
 ```

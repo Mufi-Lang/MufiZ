@@ -11,9 +11,19 @@ import unittest
 
 class LanguageServerTest(unittest.TestCase):
     def test_editor_session(self):
+        for markdown in (False, True):
+            with self.subTest(markdown=markdown):
+                self.run_editor_session(markdown)
+
+    def run_editor_session(self, markdown):
         with tempfile.TemporaryDirectory(prefix="mufi lsp ") as directory:
             root = Path(directory)
             (root / "helper.mufi").write_text(
+                '/// Doubles **x**.\n'
+                '///\n'
+                '/// ```mufi\n'
+                '///     print twice(2);\n'
+                '/// ```\n'
                 'pub fun twice(x) { return x * 2; }\nfun private() {}\n',
                 encoding="utf-8",
             )
@@ -26,7 +36,7 @@ class LanguageServerTest(unittest.TestCase):
             timeout = Timer(15, process.kill)
             timeout.start()
             try:
-                self.exercise(process, root)
+                self.exercise(process, root, markdown)
                 self.assertEqual(process.wait(timeout=5), 0)
             finally:
                 timeout.cancel()
@@ -36,7 +46,7 @@ class LanguageServerTest(unittest.TestCase):
                 process.stdin.close()
                 process.stdout.close()
 
-    def exercise(self, process, root):
+    def exercise(self, process, root, markdown):
         def send(method, params=None, id=None):
             message = {"jsonrpc": "2.0", "method": method}
             if params is not None:
@@ -97,7 +107,13 @@ class LanguageServerTest(unittest.TestCase):
             self.assertEqual(reply["id"], method)
             return reply["result"]
 
-        send("initialize", {"rootUri": root.as_uri()}, id=1)
+        initialize = {"rootUri": root.as_uri()}
+        if markdown:
+            initialize["capabilities"] = {"textDocument": {
+                "hover": {"contentFormat": ["markdown", "plaintext"]},
+                "completion": {"completionItem": {"documentationFormat": ["markdown"]}},
+            }}
+        send("initialize", initialize, id=1)
         capabilities = receive()["result"]["capabilities"]
         self.assertTrue(capabilities["definitionProvider"])
         self.assertTrue(capabilities["hoverProvider"])
@@ -130,7 +146,7 @@ class LanguageServerTest(unittest.TestCase):
         for line, character in ((1, 26), (2, 26), (3, 7)):
             result = definition(line, character)
             self.assertEqual(result["uri"], (root / "helper.mufi").as_uri())
-            self.assertEqual(result["range"]["start"], {"line": 0, "character": 8})
+            self.assertEqual(result["range"]["start"], {"line": 5, "character": 8})
         self.assertIsNone(definition(4, 14))
 
         members = completion(2, 25)
@@ -142,7 +158,14 @@ class LanguageServerTest(unittest.TestCase):
         })
         self.assertEqual(completion(3, 8)["twice"]["detail"], "twice(x)")
         self.assertEqual(set(completion(1, 27)), {"twice"})
-        self.assertEqual(inspect("hover", 2, 27)["contents"]["value"], "twice(x)")
+        documentation = "Doubles **x**.\n\n```mufi\n    print twice(2);\n```"
+        self.assertEqual(members["twice"]["documentation"],
+                         {"kind": "markdown", "value": documentation} if markdown else documentation)
+        header = "```mufi\ntwice(x)\n```" if markdown else "twice(x)"
+        self.assertEqual(inspect("hover", 2, 27)["contents"], {
+            "kind": "markdown" if markdown else "plaintext",
+            "value": f"{header}\n\n{documentation}",
+        })
         hints = inspect("signatureHelp", 2, 31)
         self.assertEqual(hints["signatures"][0]["label"], "twice(x)")
         self.assertEqual(hints["activeParameter"], 0)

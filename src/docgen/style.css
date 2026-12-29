@@ -379,3 +379,45 @@ a { color: var(--brand); text-underline-offset: .2em; }
     .header-divider, .breadcrumb-sep { display: none; }
     .item-row { padding-inline: 1rem; }
 }
+
+.doc-markdown h3, .doc-markdown h4, .doc-markdown h5, .doc-markdown h6 {
+    margin-block: 1.25em 0.45em;
+}
+
+.doc-markdown pre {
+    overflow-x: auto;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--shelf);
+}
+
+.doc-markdown pre code {
+    white-space: pre;
+}
+
+.doc-markdown ul, .doc-markdown ol {
+    padding-inline-start: 1.7em;
+}
+
+.doc-markdown blockquote {
+    margin-inline: 0;
+    padding-inline-start: 1rem;
+    border-inline-start: 3px solid var(--line);
+}
+
+.doc-markdown > :first-child { margin-block-start: 0; }
+.doc-markdown > :last-child { margin-block-end: 0; }
+
+.example-run {
+    color: var(--brand);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 0.2rem 0.65rem;
+    font: inherit;
+    cursor: pointer;
+}
+
+.example-run:disabled { opacity: 0.65; cursor: wait; }
+.doc-markdown .example-output { white-space: pre-wrap; }

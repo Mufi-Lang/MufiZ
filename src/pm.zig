@@ -144,10 +144,11 @@ fn generateZonContent(allocator: std.mem.Allocator, project_name: []const u8) ![
         \\    }},
         \\    .project = .{{
         \\        .entry_point = "src/main.mufi",
+        \\        .mufiz_version = "{d}.{d}.{d}",
         \\    }},
         \\}}
         \\
-    , .{project_name});
+    , .{ project_name, system.MAJOR, system.MINOR, system.PATCH });
 }
 
 /// Generate the content for src/main.mufi
@@ -955,7 +956,13 @@ pub fn docs(allocator: std.mem.Allocator) !void {
         extractEnumField(zon_content, ".name") orelse "project";
 
     // Generate documentation
-    try docgen.generateDocs(allocator, project_name);
+    const default_version = std.fmt.comptimePrint("{d}.{d}.{d}", .{ system.MAJOR, system.MINOR, system.PATCH });
+    const version = extractQuotedField(zon_content, ".mufiz_version") orelse default_version;
+    _ = std.SemanticVersion.parse(version) catch {
+        std.debug.print("Error: .mufiz_version must be an exact semantic version, such as {s}.\n", .{default_version});
+        return PMError.ZonReadError;
+    };
+    try docgen.generateDocs(allocator, project_name, version, extractQuotedField(zon_content, ".mufiz_wasm"));
 }
 
 /// Update project dependencies (ignore lockfile)

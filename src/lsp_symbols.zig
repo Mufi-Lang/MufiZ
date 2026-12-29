@@ -207,6 +207,7 @@ pub const Binding = struct {
     kind: enum(u8) { function = 3, variable = 6, class = 7, module = 9, keyword = 14, constant = 21 },
     imported: ?Import = null,
     signature: ?[]const u8 = null,
+    documentation: []const u8 = "",
 };
 
 pub const CompletionContext = struct {
@@ -229,14 +230,44 @@ fn declarationKind(token: Token) ?@FieldType(Binding, "kind") {
     };
 }
 
-fn appendDeclarations(a: Allocator, bindings: *std.ArrayList(Binding), tokens: []const Token, index: usize, limit: usize) !void {
+fn docComment(a: Allocator, source: []const u8, declaration_offset: usize) ![]const u8 {
+    const declaration_line = if (std.mem.lastIndexOfScalar(u8, source[0..declaration_offset], '\n')) |newline| newline + 1 else 0;
+    if (std.mem.trim(u8, source[declaration_line..declaration_offset], " \t").len != 0) return "";
+
+    var start = declaration_line;
+    while (start > 0) {
+        const end = start - 1;
+        const previous = if (std.mem.lastIndexOfScalar(u8, source[0..end], '\n')) |newline| newline + 1 else 0;
+        const line = std.mem.trimStart(u8, source[previous..end], " \t");
+        if (!std.mem.startsWith(u8, line, "///") or std.mem.startsWith(u8, line, "////")) break;
+        start = previous;
+    }
+    if (start == declaration_line) return "";
+
+    var documentation: std.ArrayList(u8) = .empty;
+    errdefer documentation.deinit(a);
+    var lines = std.mem.splitScalar(u8, source[start .. declaration_line - 1], '\n');
+    var first = true;
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, std.mem.trimStart(u8, raw, " \t")[3..], "\r");
+        if (!first) try documentation.append(a, '\n');
+        first = false;
+        try documentation.appendSlice(a, if (line.len != 0 and line[0] == ' ') line[1..] else line);
+    }
+    return documentation.toOwnedSlice(a);
+}
+
+fn appendDeclarations(a: Allocator, bindings: *std.ArrayList(Binding), source: []const u8, tokens: []const Token, index: usize, limit: usize) !void {
     const kind = declarationKind(tokens[index]) orelse return;
+    const declaration_token = if (index > 0 and tokens[index - 1].kind == .TOKEN_PUB) tokens[index - 1] else tokens[index];
+    const documentation = try docComment(a, source, declaration_token.start);
     var next = index + 1;
     while (next < tokens.len and tokens[next].kind == .TOKEN_IDENTIFIER and tokens[next].start < limit) : (next += 2) {
         try bindings.append(a, .{
             .name = tokens[next].text,
             .kind = kind,
             .signature = if (kind == .function) try functionSignature(a, tokens[next..]) else null,
+            .documentation = documentation,
         });
         if (tokens[index].kind != .TOKEN_SYM or next + 1 >= tokens.len or tokens[next + 1].kind != .TOKEN_COMMA) break;
     }
@@ -268,7 +299,7 @@ pub fn exports(a: Allocator, source: []const u8, public_only: bool) ![]const Bin
             .TOKEN_RIGHT_BRACE => depth -|= 1,
             else => {
                 if (depth != 0 or (public_only and (index == 0 or tokens[index - 1].kind != .TOKEN_PUB))) continue;
-                try appendDeclarations(a, &bindings, tokens, index, source.len);
+                try appendDeclarations(a, &bindings, source, tokens, index, source.len);
             },
         }
     }
@@ -400,7 +431,7 @@ pub fn completionContext(a: Allocator, source: []const u8, offset: usize) !?Comp
             },
             .TOKEN_RIGHT_BRACE => if (scopes.pop()) |len| bindings.shrinkRetainingCapacity(len),
             .TOKEN_IMPORT, .TOKEN_FROM => try appendImports(a, &bindings, tokens, index),
-            else => try appendDeclarations(a, &bindings, tokens, index, start),
+            else => try appendDeclarations(a, &bindings, source, tokens, index, end),
         }
     }
     return .{

@@ -94,6 +94,25 @@ zig build run-example
 
 See `examples/library_usage.zig` for a complete example of using MufiZ as a library.
 
+## Standard-library documentation
+
+Generate the Mufi standard-library reference from the compiler's registered
+exports.
+
+```sh
+zig build docs
+```
+
+Open `zig-out/docs/index.html` for module pages with signatures, return
+types, descriptions, and usage examples. The target runs a host-side
+generator, including when the configured compiler target is WASI. Use
+`mufiz pm docs` to generate documentation for a Mufi project.
+
+The [Standard Library Docs workflow](.github/workflows/docs.yml) publishes
+the reference to GitHub Pages from `main`. Under **Settings → Pages**, set
+the source to **GitHub Actions**. Pull requests into `main` or `next` build
+the docs for validation.
+
 ## WebAssembly and output
 
 Build the WASI interpreter and run the same integration suite used for the native CLI.
@@ -104,6 +123,10 @@ zig build wasm
 python3 test_suite.py --wasm
 wasmtime run --dir . zig-out/wasm/mufiz.wasm test_suite/test_simple.mufi
 ```
+
+Quoted strings recognize `\n`, `\r`, `\t`, `\b`, `\f`, `\v`, `\0`, `\\`,
+and escaped quotes. Use backtick strings for raw text, such as JSON snippets
+whose backslashes should reach the JSON parser.
 
 Script output goes to stdout. Use `--output-file log.txt` to write it to a fresh
 file instead. Compiler and runtime diagnostics go to stderr. Builds with

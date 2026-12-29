@@ -61,6 +61,7 @@ pub fn build(b: *std.Build) !void {
     b.step("check", "Check if MufiZ compiles").dependOn(&exe.step);
     setupRunStep(b, exe);
     setupTests(b, target, optimize, features, debug);
+    setupDocs(b, features, debug);
 
     const wasi_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,
@@ -97,6 +98,27 @@ pub fn build(b: *std.Build) !void {
             b.getInstallStep().dependOn(&install.step);
         }
     }
+}
+
+fn setupDocs(b: *std.Build, features: *std.Build.Step.Options, debug: *std.Build.Step.Options) void {
+    const generator = b.addExecutable(.{
+        .name = "mufiz-stdlib-docs",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/stdlib_docs.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+        }),
+    });
+    configureModule(generator.root_module, features, debug);
+
+    const run = b.addRunArtifact(generator);
+    const output = run.addOutputDirectoryArg2("mufi-stdlib-docs", .{});
+    const install = b.addInstallDirectory(.{
+        .source_dir = output,
+        .install_dir = .prefix,
+        .install_subdir = "docs",
+    });
+    b.step("docs", "Generate the Mufi standard-library reference").dependOn(&install.step);
 }
 
 fn createFeatureOptions(b: *std.Build) *std.Build.Step.Options {

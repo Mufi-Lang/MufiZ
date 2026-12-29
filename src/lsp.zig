@@ -57,11 +57,24 @@ const SignatureHelp = struct {
     const Parameter = struct { label: []const u8 };
 };
 
+const Documentation = struct {
+    text: []const u8,
+    markdown: bool = false,
+
+    pub fn jsonStringify(self: Documentation, writer: anytype) !void {
+        if (self.markdown) {
+            try writer.write(.{ .kind = "markdown", .value = self.text });
+        } else {
+            try writer.write(self.text);
+        }
+    }
+};
+
 const CompletionItem = struct {
     label: []const u8,
     kind: u8,
     detail: []const u8,
-    documentation: []const u8 = "",
+    documentation: Documentation,
     sortText: []const u8,
     textEdit: TextEdit,
 };
@@ -69,6 +82,7 @@ const CompletionItem = struct {
 const CompletionList = struct {
     arena: Allocator,
     context: symbols.CompletionContext,
+    markdown: bool,
     seen: std.StringHashMapUnmanaged(void) = .empty,
     items: std.ArrayList(CompletionItem) = .empty,
 
@@ -79,7 +93,10 @@ const CompletionList = struct {
             .label = binding.name,
             .kind = @backingInt(binding.kind),
             .detail = binding.signature orelse detail,
-            .documentation = documentation,
+            .documentation = .{
+                .text = if (binding.documentation.len != 0) binding.documentation else documentation,
+                .markdown = self.markdown and binding.documentation.len != 0,
+            },
             .sortText = try std.fmt.allocPrint(self.arena, "{s}{s}", .{ rank, binding.name }),
             .textEdit = .{ .range = self.context.range, .newText = binding.name },
         });
@@ -94,6 +111,8 @@ const StdlibCompletion = struct {
 };
 
 const Server = struct {
+    completion_markdown: bool = false,
+    hover_markdown: bool = false,
     allocator: Allocator,
     io: std.Io,
     writer: *std.Io.Writer,
@@ -269,7 +288,7 @@ const Server = struct {
         const doc = self.documents.get(uri) orelse return &.{};
         const offset = symbols.offsetAt(doc.text, position) orelse return &.{};
         const context = (try symbols.completionContext(a, doc.text, offset)) orelse return &.{};
-        var results: CompletionList = .{ .arena = a, .context = context };
+        var results: CompletionList = .{ .arena = a, .context = context, .markdown = self.completion_markdown };
         var functions: ?[]const StdlibCompletion = null;
         if (context.selecting_from) |imported| {
             try self.completeImport(a, uri, .{ .name = "", .kind = .module }, imported, &functions, &results);
@@ -355,11 +374,14 @@ const Server = struct {
             item.detail
         else
             try std.fmt.allocPrint(a, "{s} ({s})", .{ item.label, item.detail });
-        const value = if (item.documentation.len != 0)
-            try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ header, item.documentation })
+        const markdown = self.hover_markdown and item.documentation.text.len != 0;
+        const value = if (markdown)
+            try std.fmt.allocPrint(a, "```mufi\n{s}\n```\n\n{s}", .{ header, item.documentation.text })
+        else if (item.documentation.text.len != 0)
+            try std.fmt.allocPrint(a, "{s}\n\n{s}", .{ header, item.documentation.text })
         else
             header;
-        return .{ .contents = .{ .value = value }, .range = item.textEdit.range };
+        return .{ .contents = .{ .kind = if (markdown) "markdown" else "plaintext", .value = value }, .range = item.textEdit.range };
     }
 
     fn signatureHelp(self: *Server, a: Allocator, uri: []const u8, position: Position) !?SignatureHelp {
@@ -378,7 +400,7 @@ const Server = struct {
             if (label.len != 0) try parameters.append(a, .{ .label = label });
         }
         const signatures = try a.alloc(SignatureHelp.Signature, 1);
-        signatures[0] = .{ .label = item.detail, .documentation = item.documentation, .parameters = parameters.items };
+        signatures[0] = .{ .label = item.detail, .documentation = item.documentation.text, .parameters = parameters.items };
         return .{
             .signatures = signatures,
             .activeParameter = if (call.argument < parameters.items.len) call.argument else null,
@@ -447,6 +469,9 @@ const Server = struct {
             return true;
         }
         if (eql(method, "initialize")) {
+            const text_capabilities = field(field(params, "capabilities"), "textDocument");
+            self.hover_markdown = supportsMarkdown(field(field(text_capabilities, "hover"), "contentFormat"));
+            self.completion_markdown = supportsMarkdown(field(field(field(text_capabilities, "completion"), "completionItem"), "documentationFormat"));
             const diagnostics = field(field(params, "initializationOptions"), "publishDiagnostics");
             self.publish_diagnostics = diagnostics != .bool or diagnostics.bool;
             if (self.root) |root| self.allocator.free(root);
@@ -586,6 +611,16 @@ fn diagnosticRange(text: []const u8, diagnostic: Diagnostic) Range {
     const start = if (diagnostic.byte_span) |span| span.start else symbols.lineOffset(text, (diagnostic.line orelse 1) -| 1) +| ((diagnostic.column orelse 1) -| 1);
     const end = if (diagnostic.byte_span) |span| span.end else start +| (diagnostic.length orelse 1);
     return .{ .start = symbols.positionAt(text, start), .end = symbols.positionAt(text, @max(start, end)) };
+}
+
+fn supportsMarkdown(formats: Json) bool {
+    if (formats != .array) return false;
+    for (formats.array.items) |format| {
+        if (string(format)) |value| {
+            if (eql(value, "markdown")) return true;
+        }
+    }
+    return false;
 }
 
 fn field(object: Json, name: []const u8) Json {

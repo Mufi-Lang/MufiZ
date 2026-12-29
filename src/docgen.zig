@@ -1,3 +1,4 @@
+const markdown = @import("docgen/markdown.zig");
 const system = @import("system.zig");
 
 /// MufiZ Documentation Generator
@@ -97,6 +98,9 @@ pub const DocGenerator = struct {
     project_name: []const u8,
     output_dir: []const u8,
     modules: std.ArrayList(ModuleDoc),
+    index_description: []const u8 = "MufiZ project documentation",
+    compiler_version: []const u8 = "",
+    compiler_url: ?[]const u8 = null,
 
     pub fn init(allocator: std.mem.Allocator, project_name: []const u8, output_dir: []const u8) !DocGenerator {
         return DocGenerator{
@@ -167,16 +171,15 @@ pub const DocGenerator = struct {
         while (lines.next()) |line| : (line_num += 1) {
             const trimmed = std.mem.trim(u8, line, " \t\r");
 
-            // Check for doc comments (/// or /** */)
-            if (std.mem.startsWith(u8, trimmed, "///")) {
-                const comment_text = std.mem.trim(u8, trimmed[3..], " \t");
-                if (pending_doc_comment) |prev| {
-                    const combined = try std.fmt.allocPrint(self.allocator, "{s}\n{s}", .{ prev, comment_text });
-                    self.allocator.free(prev);
-                    pending_doc_comment = combined;
-                } else {
-                    pending_doc_comment = try self.allocator.dupe(u8, comment_text);
-                }
+            // Strip the delimiter and one conventional space, preserving Markdown indentation.
+            const doc_line = std.mem.trimStart(u8, std.mem.trimEnd(u8, line, "\r"), " \t");
+            if (std.mem.startsWith(u8, doc_line, "//!")) {
+                try self.appendDocLine(&module.doc_comment, doc_line[3..]);
+                module_doc_captured = true;
+                continue;
+            }
+            if (std.mem.startsWith(u8, doc_line, "///")) {
+                try self.appendDocLine(&pending_doc_comment, doc_line[3..]);
                 continue;
             }
 
@@ -229,6 +232,22 @@ pub const DocGenerator = struct {
         module.classes = try classes.toOwnedSlice(self.allocator);
 
         try self.modules.append(self.allocator, module);
+    }
+
+    fn appendDocLine(self: *DocGenerator, comment: *?[]const u8, raw: []const u8) !void {
+        const line = if (raw.len != 0 and raw[0] == ' ') raw[1..] else raw;
+        if (comment.*) |previous| {
+            comment.* = try std.fmt.allocPrint(self.allocator, "{s}\n{s}", .{ previous, line });
+            self.allocator.free(previous);
+        } else {
+            comment.* = try self.allocator.dupe(u8, line);
+        }
+    }
+
+    fn writeMarkdown(self: *DocGenerator, file: std.Io.File, text: []const u8, inline_only: bool) !void {
+        const html = try (if (inline_only) markdown.renderInline(self.allocator, text) else markdown.render(self.allocator, text));
+        defer self.allocator.free(html);
+        try file.writeStreamingAll(system.global_io, html);
     }
 
     fn parseFunction(self: *DocGenerator, line: []const u8, line_num: usize, doc_comment: ?[]const u8) !FunctionDoc {
@@ -293,11 +312,20 @@ pub const DocGenerator = struct {
     }
 
     /// Generate documentation
-    pub fn generate(self: *DocGenerator) !void {
+    pub fn generate(self: *DocGenerator, compiler_version: ?[]const u8, compiler_wasm_path: ?[]const u8) !void {
         // Create output directory
         std.Io.Dir.cwd().createDirPath(system.global_io, self.output_dir) catch |err| {
             if (err != error.PathAlreadyExists) return err;
         };
+
+        if (compiler_version) |version| {
+            self.compiler_version = version;
+            self.compiler_url = try self.generateExampleAssets(compiler_wasm_path);
+        }
+        defer {
+            if (self.compiler_url) |url| self.allocator.free(url);
+            self.compiler_url = null;
+        }
 
         // Generate index.html
         try self.generateIndex();
@@ -314,7 +342,6 @@ pub const DocGenerator = struct {
         // Generate search data (JSON)
         try self.generateSearchData();
 
-        std.debug.print("✅ Documentation generated at: {s}/index.html\n", .{self.output_dir});
     }
 
     fn generateIndex(self: *DocGenerator) !void {
@@ -389,8 +416,10 @@ pub const DocGenerator = struct {
         const main_h1 = try std.fmt.allocPrint(self.allocator, "{s}</h1>\n", .{self.project_name});
         defer self.allocator.free(main_h1);
         try file.writeStreamingAll(system.global_io, main_h1);
-        try file.writeStreamingAll(system.global_io, 
-            \\                <p class="page-description">MufiZ project documentation</p>
+        try file.writeStreamingAll(system.global_io, "                <p class=\"page-description\">");
+        try self.writeMarkdown(file, self.index_description, true);
+        try file.writeStreamingAll(system.global_io, "</p>\n");
+        try file.writeStreamingAll(system.global_io,
             \\            </div>
             \\
             \\            <section class="section">
@@ -412,11 +441,8 @@ pub const DocGenerator = struct {
             try file.writeStreamingAll(system.global_io, "                        <div class=\"item-desc\">\n");
             if (module.doc_comment) |dc| {
                 const first_line_end = std.mem.indexOfScalar(u8, dc, '\n') orelse dc.len;
-                const max_len = if (first_line_end > 120) 120 else first_line_end;
-                const preview = dc[0..max_len];
-                const p_tag = try std.fmt.allocPrint(self.allocator, "                            {s}\n", .{preview});
-                defer self.allocator.free(p_tag);
-                try file.writeStreamingAll(system.global_io, p_tag);
+                const preview = std.mem.trim(u8, dc[0..first_line_end], " \t");
+                try self.writeMarkdown(file, preview, true);
             }
             try file.writeStreamingAll(system.global_io, "                        </div>\n");
             try file.writeStreamingAll(system.global_io, "                    </div>\n");
@@ -457,6 +483,13 @@ pub const DocGenerator = struct {
         const mod_title = try std.fmt.allocPrint(self.allocator, "{s} - {s}</title>\n", .{ module.name, self.project_name });
         defer self.allocator.free(mod_title);
         try file.writeStreamingAll(system.global_io, mod_title);
+        if (self.compiler_url) |url| {
+            const example_tags = try std.fmt.allocPrint(self.allocator,
+                "<meta name=\"mufiz-docs-compiler\" data-version=\"{s}\" content=\"{s}\">\n<script type=\"module\" src=\"examples.js\"></script>\n",
+                .{ self.compiler_version, url });
+            defer self.allocator.free(example_tags);
+            try file.writeStreamingAll(system.global_io, example_tags);
+        }
         try file.writeStreamingAll(system.global_io, 
             \\    <script src="theme.js"></script>
             \\    <link rel="stylesheet" href="style.css">
@@ -564,10 +597,8 @@ pub const DocGenerator = struct {
         try file.writeStreamingAll(system.global_io, mod_h1);
 
         if (module.doc_comment) |dc| {
-            try file.writeStreamingAll(system.global_io, "                <div class=\"module-doc\">\n");
-            const mod_desc = try std.fmt.allocPrint(self.allocator, "                    <p>{s}</p>\n", .{dc});
-            defer self.allocator.free(mod_desc);
-            try file.writeStreamingAll(system.global_io, mod_desc);
+            try file.writeStreamingAll(system.global_io, "                <div class=\"module-doc doc-markdown\">\n");
+            try self.writeMarkdown(file, dc, false);
             try file.writeStreamingAll(system.global_io, "                </div>\n");
         }
 
@@ -607,6 +638,10 @@ pub const DocGenerator = struct {
                     try signature.appendSlice(self.allocator, param);
                 }
                 try signature.append(self.allocator, ')');
+                if (func.return_type) |return_type| {
+                    try signature.appendSlice(self.allocator, " -> ");
+                    try signature.appendSlice(self.allocator, return_type);
+                }
 
                 const func_sig = try std.fmt.allocPrint(self.allocator, "                            <code class=\"signature\">{s}</code>\n", .{signature.items});
                 defer self.allocator.free(func_sig);
@@ -614,10 +649,8 @@ pub const DocGenerator = struct {
                 try file.writeStreamingAll(system.global_io, "                        </div>\n");
 
                 if (func.doc_comment) |dc| {
-                    try file.writeStreamingAll(system.global_io, "                        <div class=\"item-desc\">\n");
-                    const func_p = try std.fmt.allocPrint(self.allocator, "                            {s}\n", .{dc});
-                    defer self.allocator.free(func_p);
-                    try file.writeStreamingAll(system.global_io, func_p);
+                    try file.writeStreamingAll(system.global_io, "                        <div class=\"item-desc doc-markdown\">\n");
+                    try self.writeMarkdown(file, dc, false);
                     try file.writeStreamingAll(system.global_io, "                        </div>\n");
                 }
 
@@ -657,10 +690,8 @@ pub const DocGenerator = struct {
                 try file.writeStreamingAll(system.global_io, "                        </div>\n");
 
                 if (class.doc_comment) |dc| {
-                    try file.writeStreamingAll(system.global_io, "                        <div class=\"item-desc\">\n");
-                    const class_p = try std.fmt.allocPrint(self.allocator, "                            {s}\n", .{dc});
-                    defer self.allocator.free(class_p);
-                    try file.writeStreamingAll(system.global_io, class_p);
+                    try file.writeStreamingAll(system.global_io, "                        <div class=\"item-desc doc-markdown\">\n");
+                    try self.writeMarkdown(file, dc, false);
                     try file.writeStreamingAll(system.global_io, "                        </div>\n");
                 }
 
@@ -703,6 +734,58 @@ pub const DocGenerator = struct {
         try file.writeStreamingAll(system.global_io, " { background-image: url(\"data:image/svg+xml;base64,");
         try file.writeStreamingAll(system.global_io, encoded);
         try file.writeStreamingAll(system.global_io, "\"); }\n");
+    }
+
+    fn writeExampleAsset(self: *DocGenerator, name: []const u8, content: []const u8) !void {
+        const path = try std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ self.output_dir, name });
+        defer self.allocator.free(path);
+        const file = try std.Io.Dir.cwd().createFile(system.global_io, path, .{});
+        defer file.close(system.global_io);
+        try file.writeStreamingAll(system.global_io, content);
+    }
+
+    fn generateExampleAssets(self: *DocGenerator, wasm_path: ?[]const u8) ![]u8 {
+        const cwd = std.Io.Dir.cwd();
+        const vendor_dir = try std.fmt.allocPrint(self.allocator, "{s}/wasi", .{self.output_dir});
+        defer self.allocator.free(vendor_dir);
+        try cwd.createDirPath(system.global_io, vendor_dir);
+        try self.writeExampleAsset("examples.js", @embedFile("docgen/examples.js"));
+        try self.writeExampleAsset("example-worker.js", @embedFile("docgen/example-worker.js"));
+        try self.writeExampleAsset("wasi/debug.js", @embedFile("docgen/wasi/debug.js"));
+        try self.writeExampleAsset("wasi/fd.js", @embedFile("docgen/wasi/fd.js"));
+        try self.writeExampleAsset("wasi/fs_mem.js", @embedFile("docgen/wasi/fs_mem.js"));
+        try self.writeExampleAsset("wasi/wasi.js", @embedFile("docgen/wasi/wasi.js"));
+        try self.writeExampleAsset("wasi/wasi_defs.js", @embedFile("docgen/wasi/wasi_defs.js"));
+        try self.writeExampleAsset("wasi/LICENSE-APACHE", @embedFile("docgen/wasi/LICENSE-APACHE"));
+        try self.writeExampleAsset("wasi/LICENSE-MIT", @embedFile("docgen/wasi/LICENSE-MIT"));
+
+        if (try self.readCompilerWasm(wasm_path)) |binary| {
+            defer self.allocator.free(binary);
+            if (!std.mem.startsWith(u8, binary, "\x00asm")) return error.InvalidCompilerWasm;
+            const name = try std.fmt.allocPrint(self.allocator, "mufiz-{s}.wasm", .{self.compiler_version});
+            errdefer self.allocator.free(name);
+            try self.writeExampleAsset(name, binary);
+            return name;
+        }
+        return std.fmt.allocPrint(self.allocator, "https://studio.mufi-lang.org/compilers/{s}/mufiz.wasm", .{self.compiler_version});
+    }
+
+    fn readCompilerWasm(self: *DocGenerator, project_path: ?[]const u8) !?[]u8 {
+        const cwd = std.Io.Dir.cwd();
+        const limit: std.Io.Limit = .limited(64 * 1024 * 1024);
+        if (project_path) |path|
+            return try cwd.readFileAlloc(system.global_io, path, self.allocator, limit);
+
+        const env = system.global_environ orelse return null;
+        const home = env.get("HOME") orelse env.get("USERPROFILE") orelse return null;
+        if (home.len == 0) return null;
+        const path = try std.fs.path.join(self.allocator, &.{ home, ".mufiz", "compilers", self.compiler_version, "mufiz.wasm" });
+        defer self.allocator.free(path);
+
+        return cwd.readFileAlloc(system.global_io, path, self.allocator, limit) catch |err| switch (err) {
+            error.FileNotFound => null,
+            else => return err,
+        };
     }
 
     fn generateThemeScript(self: *DocGenerator) !void {
@@ -802,7 +885,7 @@ pub const DocGenerator = struct {
 };
 
 /// Generate documentation for a MufiZ project
-pub fn generateDocs(allocator: std.mem.Allocator, project_name: []const u8) !void {
+pub fn generateDocs(allocator: std.mem.Allocator, project_name: []const u8, compiler_version: []const u8, wasm_path: ?[]const u8) !void {
     std.debug.print("📚 Generating documentation for '{s}'...\n", .{project_name});
 
     var doc_gen = try DocGenerator.init(allocator, project_name, "docs");
@@ -817,7 +900,8 @@ pub fn generateDocs(allocator: std.mem.Allocator, project_name: []const u8) !voi
     };
 
     // Generate documentation
-    try doc_gen.generate();
+    try doc_gen.generate(compiler_version, wasm_path);
+    std.debug.print("✅ Documentation generated at: {s}/index.html\n", .{doc_gen.output_dir});
 
     std.debug.print("\n💡 To view the documentation:\n", .{});
     std.debug.print("   Open docs/index.html in your browser\n", .{});

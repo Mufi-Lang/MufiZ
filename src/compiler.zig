@@ -1359,22 +1359,52 @@ pub fn ternary(canAssign: bool) void {
     // Patch the end jump
     patchJump(endJump);
 }
+fn quotedStringValue(bytes: []const u8) Value {
+    const delimiter: usize = if (std.mem.startsWith(u8, bytes, "\"\"\"")) 3 else 1;
+    const body = bytes[delimiter .. bytes.len - delimiter];
+    if (bytes[0] == '`' or std.mem.indexOfScalar(u8, body, '\\') == null)
+        return makeStringLiteralValue(body.ptr, body.len);
+
+    const allocator = mem_utils.getAllocator();
+    const decoded = allocator.alloc(u8, body.len) catch {
+        @"error"("Could not allocate decoded string literal.");
+        return Value.init_nil();
+    };
+    defer allocator.free(decoded);
+
+    var source: usize = 0;
+    var written: usize = 0;
+    while (source < body.len) {
+        if (body[source] == '\\' and source + 1 < body.len) {
+            const escaped: ?u8 = switch (body[source + 1]) {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'b' => 0x08,
+                'f' => 0x0c,
+                'v' => 0x0b,
+                '0' => 0,
+                '\\', '"', '\'' => body[source + 1],
+                else => null,
+            };
+            if (escaped) |byte| {
+                decoded[written] = byte;
+                source += 2;
+                written += 1;
+                continue;
+            }
+        }
+        decoded[written] = body[source];
+        written += 1;
+        source += 1;
+    }
+    return makeStringLiteralValue(decoded.ptr, written);
+}
+
 pub fn string(canAssign: bool) void {
     _ = canAssign;
-
-    var start = parser.previous.start + 1; // Skip opening quote
-    var length: i32 = if (parser.previous.length >= 2) parser.previous.length - 2 else 0;
-
-    // Handle triple-quoted strings differently
-    if (length >= 4 and start[0] == '"' and start[1] == '"') {
-        // For triple-quoted strings, skip the additional opening quotes and closing quotes
-        start += 2; // Skip the two additional opening quotes
-        if (length >= 4) {
-            length -= 4; // Remove two leading and two trailing quotes
-        }
-    }
-
-    emitConstant(Value.init_obj(@ptrCast(object_h.copyStringLiteral(start, @intCast(length)))));
+    const token = parser.previous;
+    emitConstant(quotedStringValue(token.start[0..@intCast(token.length)]));
 }
 
 pub fn fstring(canAssign: bool) void {
@@ -1547,9 +1577,8 @@ pub fn objectLiteral(canAssign: bool) void {
                 // Parse key - either a string literal or an identifier
                 if (match(.TOKEN_STRING)) {
                     // String literal is already parsed and on stack as a string
-                    emitConstant(Value.init_obj(@ptrCast(object_h.copyStringLiteral(parser.previous.start + 1, // Skip opening quote
-                        @intCast(parser.previous.length - 2) // Skip both quotes
-                    ))));
+                    const token = parser.previous;
+                    emitConstant(quotedStringValue(token.start[0..@intCast(token.length)]));
                 } else if (match(.TOKEN_IDENTIFIER)) {
                     // Convert identifier to string literal
                     const name = parser.previous.start[0..@intCast(parser.previous.length)];
