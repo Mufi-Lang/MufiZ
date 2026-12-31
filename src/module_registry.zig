@@ -107,7 +107,7 @@ pub fn deinit() void {
     dependency_map.deinit();
 
     if (last_import_globals) |*map| {
-        map.deinit();
+        @import("vm.zig").deinitGlobalSnapshot(map);
         last_import_globals = null;
     }
 
@@ -277,7 +277,7 @@ pub fn loadFileWithBase(path: []const u8, base_file: ?[]const u8) !void {
     const snapshot = try vm_module.snapshotGlobals(allocator);
     defer {
         var mut_s = snapshot;
-        mut_s.deinit();
+        vm_module.deinitGlobalSnapshot(&mut_s);
     }
 
     // Call the closure with 0 arguments (pushes a new frame)
@@ -297,7 +297,8 @@ pub fn loadFileWithBase(path: []const u8, base_file: ?[]const u8) !void {
 
     // Capture what was added
     if (last_import_globals) |*old| {
-        old.deinit();
+        vm_module.deinitGlobalSnapshot(old);
+        last_import_globals = null;
     }
     last_import_globals = try vm_module.getGlobalsSince(allocator, snapshot);
 }

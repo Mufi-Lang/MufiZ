@@ -1,24 +1,16 @@
 /// MufiZ Object System Module
 ///
 /// This module implements the object model for the MufiZ language.
-/// All heap-allocated values are represented as objects with reference counting
-/// and garbage collection support.
+/// All heap-allocated values share a header used by the tracing collector.
 ///
 /// ## Object Architecture
 ///
 /// ### Base Object Structure (Obj)
 /// All objects share a common header defined in objects/obj.zig:
-/// - type: ObjType enum identifying the specific object kind
-/// - refCount: Reference count for memory management
-/// - next: Linked list pointer for GC tracking
-/// - generation: Generational GC marker (Young/Middle/Old)
-/// - age: Object age for promotion between generations
-/// - isMarked: Mark bit for mark-and-sweep GC
-/// - cycleColor: Color for cycle detection algorithm
-/// - inCycleDetection: Flag for cycle detection in progress
-///
-/// Total size: 24 bytes (optimized from 48 bytes via field reordering)
-/// See docs/memory_layout_optimization.md for details.
+/// - type: Identifies the object's representation and trace edges
+/// - next: Links the VM's allocated objects
+/// - gray_next: Links objects waiting to be traced during a collection
+/// - isMarked: Tracks reachability for the current collection
 ///
 /// ### Object Types
 /// 1. **Functions and Closures**
@@ -48,9 +40,7 @@
 ///
 /// ### Memory Management
 /// - **Allocation**: All objects allocated via allocateObject()
-/// - **Reference Counting**: Hybrid RC + tracing GC approach
-/// - **Generational GC**: Young/Middle/Old generations for efficiency
-/// - **Cycle Detection**: Purple marking algorithm for reference cycles
+/// - **Collection**: A stop-the-world mark-and-sweep pass traces reachable objects
 ///
 /// ### Extending the Object System
 /// To add a new object type:
@@ -72,10 +62,8 @@
 /// - Factory functions remain in object.zig for centralized object creation
 ///
 /// ### Performance Notes
-/// - Object allocation is fast due to generational GC
 /// - String interning reduces memory for duplicate strings
 /// - SIMD optimizations integrated in strings and numeric arrays as bounded methods
-/// - Field reordering minimizes cache misses (24-byte headers)
 const std = @import("std");
 const print = @import("output.zig").print;
 
@@ -153,24 +141,8 @@ pub fn allocateObjectChecked(size: usize, type_: ObjType) error{OutOfMemory}!*Ob
     @memset(mem_slice, 0);
 
     const object: *Obj = @ptrCast(@alignCast(mem_slice.ptr));
-    object.*.type = type_;
-    object.*.isMarked = false;
-    object.*.next = vm_h.vm.objects;
-
-    // Initialize hybrid GC fields
-    object.*.refCount = 1;
-    object.*.generation = .Young;
-    object.*.age = 0;
-    object.*.inCycleDetection = false;
-    object.*.cycleColor = .White;
-
-    // Add to young generation list for generational GC
-    const memory_h = @import("memory.zig");
-    memory_h.gcData.youngGen.add(object);
-
-    vm_h.vm.objects = object;
-    // if (debug_opts.log_gc) print("{*} allocate {d} for {d}\n", .{@as(*ObjArray, @ptrCast(object)), size, @intFromEnum(type_)});
-
+    object.* = .{ .type = type_ };
+    @import("memory.zig").linkObject(object, size);
     return object;
 }
 
@@ -268,7 +240,7 @@ pub fn hashString(key: [*]const u8, length: usize) u64 {
 }
 
 pub fn takeString(chars: [*]u8, length: usize) *ObjString {
-    return String.take(chars[0..length], length);
+    return String.take(chars[0 .. length + 1], length);
 }
 
 pub fn copyString(chars: ?[*]const u8, length: usize) *ObjString {
@@ -280,7 +252,7 @@ pub fn copyString(chars: ?[*]const u8, length: usize) *ObjString {
     return String.copy(chars.?[0..length], length);
 }
 
-/// Copy string for native function names (uses arena allocation)
+/// Intern a native function name.
 pub fn copyNativeFunctionName(chars: ?[*]const u8, length: usize) *ObjString {
     if (chars == null) {
         return String.copyLiteral(&[_]u8{}, 0);
@@ -288,7 +260,7 @@ pub fn copyNativeFunctionName(chars: ?[*]const u8, length: usize) *ObjString {
     return String.copyLiteral(chars.?[0..length], length);
 }
 
-/// Copy string for string literals (uses arena allocation)
+/// Intern a string literal so unused literals can be collected.
 pub fn copyStringLiteral(chars: ?[*]const u8, length: usize) *ObjString {
     if (chars == null) {
         return String.copyLiteral(&[_]u8{}, 0);

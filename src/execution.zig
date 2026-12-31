@@ -80,6 +80,7 @@ pub const Suggestion = struct {
 
 pub const Diagnostic = struct {
     code: []const u8,
+    severity: enum { @"error", warning } = .@"error",
     phase: enum { compile, runtime },
     message: []const u8,
     path: ?[]const u8 = null,
@@ -96,6 +97,7 @@ pub const Diagnostic = struct {
 pub const ExecutionContext = struct {
     arena: std.heap.ArenaAllocator,
     records: std.ArrayList(Diagnostic) = .empty,
+    lint_warnings: ?*ExecutionContext = null,
     failure: ?InterpretError = null,
     status: ?enum { success, compile_error, runtime_error } = null,
     truncated: bool = false,
@@ -124,6 +126,10 @@ pub const ExecutionContext = struct {
 
     pub fn report(self: *ExecutionContext, failure: InterpretError, diagnostic: Diagnostic) void {
         if (self.failure == null) self.failure = failure;
+        self.addDiagnostic(diagnostic);
+    }
+
+    pub fn addDiagnostic(self: *ExecutionContext, diagnostic: Diagnostic) void {
         if (self.records.items.len >= 64 or self.truncated) {
             self.truncated = true;
             return;
@@ -196,7 +202,7 @@ pub fn writeJson(
     for (context.diagnostics()) |diagnostic| {
         try json.write(.{
             .code = diagnostic.code,
-            .severity = "error",
+            .severity = @tagName(diagnostic.severity),
             .phase = @tagName(diagnostic.phase),
             .message = diagnostic.message,
             .primarySpan = .{
@@ -310,12 +316,12 @@ pub fn writeDiagnosticDetails(writer: *std.Io.Writer, diagnostic: Diagnostic, by
 }
 
 /// Render typed failures for a human reader without changing the execution path.
-pub fn writeText(writer: *std.Io.Writer, context: *const ExecutionContext, failure: anyerror, source: ?SourceInput, io: std.Io) !void {
+pub fn writeText(writer: *std.Io.Writer, context: *const ExecutionContext, failure: ?anyerror, source: ?SourceInput, io: std.Io) !void {
     const allocator = std.heap.page_allocator;
 
     for (context.diagnostics()) |diagnostic| {
         if (diagnostic.path) |path| try writer.print("{s}:{d}:{d}: ", .{ path, diagnostic.line orelse 1, diagnostic.column orelse 1 });
-        try writer.print("error [{s}]: {s}\n", .{ diagnostic.code, diagnostic.message });
+        try writer.print("{s} [{s}]: {s}\n", .{ @tagName(diagnostic.severity), diagnostic.code, diagnostic.message });
         var loaded: ?[]u8 = null;
         defer if (loaded) |bytes| allocator.free(bytes);
         const bytes: ?[]const u8 = if (diagnostic.path) |path| blk: {
@@ -336,6 +342,8 @@ pub fn writeText(writer: *std.Io.Writer, context: *const ExecutionContext, failu
         if (diagnostic.stack_truncated) try writer.writeAll("  additional stack frames omitted\n");
     }
     if (context.truncated) try writer.writeAll("additional diagnostics omitted\n");
-    if (context.diagnostics().len == 0 or @as(?anyerror, context.failure) != @as(?anyerror, failure))
-        try writer.print("error: {s}\n", .{@errorName(failure)});
+    if (failure) |err| {
+        if (context.diagnostics().len == 0 or @as(?anyerror, context.failure) != failure)
+            try writer.print("error: {s}\n", .{@errorName(err)});
+    }
 }

@@ -18,52 +18,32 @@ const Obj = obj_h.Obj;
 // SIMD vector type for string operations (16 bytes at a time)
 const Vec16 = @Vector(16, u8);
 
-// Global empty string singleton to prevent repeated allocations
-var empty_string_singleton: ?*String = null;
-
 /// String struct with bounded methods, following the numeric vector/LinkedList pattern
 pub const String = struct {
     obj: Obj,
     length: usize,
     chars: []u8,
+    allocation_len: usize,
     hash: u64,
-    // Track which allocator was used for the chars to enable safe freeing
-    chars_allocator_type: AllocatorType,
+    chars_allocator: std.mem.Allocator,
 
     const Self = *@This();
-
-    pub const AllocatorType = enum {
-        GPA, // General Purpose Allocator (main allocator)
-        Arena, // VM Arena Allocator (for literals/constants)
-    };
 
     /// Creates a new string by taking ownership of the given character buffer
     /// The allocator parameter specifies which allocator was used to allocate chars
     pub fn takeWithAllocator(chars: []u8, length: usize, allocator: std.mem.Allocator) Self {
         const hash = String.hashChars(chars, length);
 
-        // Check if string already exists in intern table
         if (findString(chars, length, hash)) |interned| {
-            // Now we can safely free the incoming buffer with the correct allocator
-            // since we're tracking allocator types properly
-            if (chars.len > 0) {
-                // Free the buffer with the provided allocator
-                mem_utils.free(allocator, chars);
-            }
+            allocator.free(chars);
             return interned;
         }
-
-        // Determine allocator type
-        const allocator_type = if (isSameAllocator(allocator, mem_utils.getAllocator()))
-            AllocatorType.GPA
-        else
-            AllocatorType.Arena;
 
         return allocateString(.{
             .chars = chars,
             .length = length,
             .hash = hash,
-            .allocator_type = allocator_type,
+            .allocator = allocator,
         });
     }
 
@@ -78,14 +58,14 @@ pub const String = struct {
     pub fn copy(chars: []const u8, length: usize) Self {
         if (length == 0) {
             // Return singleton empty string if it exists
-            if (empty_string_singleton) |empty| {
+            if (vm.empty_string) |empty| {
                 return empty;
             }
 
             // Check if empty string already exists in intern table first
             const hash = hashChars(&[_]u8{}, 0);
             if (findString(&[_]u8{}, 0, hash)) |interned| {
-                empty_string_singleton = interned;
+                vm.empty_string = interned;
                 return interned;
             }
 
@@ -95,9 +75,9 @@ pub const String = struct {
                 .chars = empty_chars,
                 .length = 0,
                 .hash = hash,
-                .allocator_type = AllocatorType.GPA,
+                .allocator = mem_utils.getAllocator(),
             });
-            empty_string_singleton = empty;
+            vm.empty_string = empty;
             return empty;
         }
 
@@ -117,59 +97,16 @@ pub const String = struct {
         heapChars_slice[length] = 0; // Null terminate
 
         return allocateString(.{
-            .chars = heapChars_slice[0..length],
+            .chars = heapChars_slice,
             .length = length,
             .hash = hash,
-            .allocator_type = AllocatorType.GPA,
+            .allocator = allocator,
         });
     }
 
-    /// Creates a new string using arena allocation for literals/constants
+    /// Creates a new string for literals and constants
     pub fn copyLiteral(chars: []const u8, length: usize) Self {
-        if (length == 0) {
-            // Return existing empty string singleton if available
-            if (empty_string_singleton) |empty| {
-                return empty;
-            }
-
-            // Check if empty string already exists in intern table first
-            const hash = hashChars(&[_]u8{}, 0);
-            if (findString(&[_]u8{}, 0, hash)) |interned| {
-                empty_string_singleton = interned;
-                return interned;
-            }
-
-            // Only create new empty string if none exists - use a static buffer to avoid allocation
-            const empty_chars: []u8 = &[_]u8{}; // Static empty slice
-            const empty = allocateString(.{
-                .chars = empty_chars,
-                .length = 0,
-                .hash = hash,
-                .allocator_type = AllocatorType.Arena,
-            });
-            empty_string_singleton = empty;
-            return empty;
-        }
-
-        const hash = hashChars(chars, length);
-
-        // Check if string already exists in intern table
-        if (findString(chars, length, hash)) |interned| {
-            return interned;
-        }
-
-        // Use arena allocation for literals/constants
-        const vm_allocator = mem_utils.getVMArenaAllocator();
-        const heapChars = vm_allocator.alloc(u8, length + 1) catch @panic("Failed to allocate literal string");
-        @memcpy(heapChars[0..length], chars[0..length]);
-        heapChars[length] = 0; // Null terminate
-
-        return allocateString(.{
-            .chars = heapChars[0..length],
-            .length = length,
-            .hash = hash,
-            .allocator_type = AllocatorType.Arena,
-        });
+        return String.copy(chars, length);
     }
 
     /// Creates a string from a null-terminated C string
@@ -193,7 +130,7 @@ pub const String = struct {
         @memcpy(chars_slice[self.length..newLength], other.chars[0..other.length]);
         chars_slice[newLength] = 0; // Null terminate
 
-        return String.take(chars_slice[0..newLength], newLength);
+        return String.take(chars_slice, newLength);
     }
 
     /// Returns a substring (creates a new string)
@@ -263,7 +200,7 @@ pub const String = struct {
         }
         chars_slice[self.length] = 0; // Null terminate
 
-        return String.take(chars_slice[0..self.length], self.length);
+        return String.take(chars_slice, self.length);
     }
 
     /// Converts string to uppercase (creates a new string)
@@ -276,7 +213,7 @@ pub const String = struct {
         }
         chars_slice[self.length] = 0; // Null terminate
 
-        return String.take(chars_slice[0..self.length], self.length);
+        return String.take(chars_slice, self.length);
     }
 
     /// Trims whitespace from both ends (creates a new string)
@@ -375,7 +312,7 @@ pub const String = struct {
         }
 
         chars_slice[newLength] = 0; // Null terminate
-        return String.take(chars_slice[0..newLength], newLength);
+        return String.take(chars_slice, newLength);
     }
 
     /// Gets a character at the given index
@@ -882,16 +819,18 @@ const AllocStringParams = struct {
     chars: []u8,
     length: usize,
     hash: u64,
-    allocator_type: String.AllocatorType,
+    allocator: std.mem.Allocator,
 };
 
 // Allocates a new string object
 fn allocateString(params: AllocStringParams) *String {
     const string = @as(*String, @ptrCast(@alignCast(allocateObject(@sizeOf(String), .OBJ_STRING))));
     string.length = params.length;
-    string.chars = params.chars;
+    string.chars = params.chars[0..params.length];
+    string.allocation_len = params.chars.len;
     string.hash = params.hash;
-    string.chars_allocator_type = params.allocator_type;
+    string.chars_allocator = params.allocator;
+    @import("../memory.zig").noteAllocation(params.chars.len);
 
     // Intern the string
     push(Value.init_obj(@ptrCast(string)));
@@ -911,16 +850,3 @@ fn findString(chars: []const u8, length: usize, hash: u64) ?*String {
 
 // VM imports for string interning
 const vm = &vm_h.vm;
-
-// Helper function to check if an allocator is the main GPA allocator
-fn isMainAllocator(allocator: std.mem.Allocator, main_allocator: std.mem.Allocator) bool {
-    // Compare vtable pointers - main allocator should have consistent vtable
-    return @intFromPtr(allocator.vtable) == @intFromPtr(main_allocator.vtable);
-}
-
-// Helper function to safely check if two allocators are the same
-fn isSameAllocator(a: std.mem.Allocator, b: std.mem.Allocator) bool {
-    // Compare both the function pointer and the context pointer
-    return (@intFromPtr(a.ptr) == @intFromPtr(b.ptr)) and
-        (@intFromPtr(a.vtable) == @intFromPtr(b.vtable));
-}

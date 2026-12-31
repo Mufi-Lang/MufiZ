@@ -22,7 +22,13 @@ pub const Module = struct {
 
     /// Set a member in the module
     pub fn setMember(self: *Module, name: []const u8, value: Value) !void {
-        try self.members.put(name, value);
+        if (self.members.getPtr(name)) |existing| {
+            existing.* = value;
+            return;
+        }
+        const owned_name = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(owned_name);
+        try self.members.put(owned_name, value);
     }
 
     /// Check if a member exists in the module
@@ -32,6 +38,8 @@ pub const Module = struct {
 
     /// Free the module's resources
     pub fn deinit(self: *Module) void {
+        var names = self.members.keyIterator();
+        while (names.next()) |name| self.allocator.free(name.*);
         self.members.deinit();
     }
 };

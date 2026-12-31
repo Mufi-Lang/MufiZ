@@ -12,6 +12,7 @@ const pm = @import("pm.zig");
 const system = @import("system.zig");
 const output = @import("output.zig");
 const execution = @import("execution.zig");
+const gc_profile = @import("gc_profile.zig");
 
 // Interpreter exit codes (re-exported from library)
 pub const OK: u8 = mufiz.OK;
@@ -56,22 +57,38 @@ pub fn main(init: std.process.Init) !u8 {
         return handlePmCommand(args_list.items[2..], gpa_allocator);
     }
 
-    // Initialize the MufiZ library with leak detection and safety checks
+    const args = try cli_parser.parseArgs(args_list.items);
+    const profile_file = if (!args.help and !args.version)
+        if (args.gc_stats) |path| try std.Io.Dir.cwd().createFile(init.io, path, .{ .exclusive = true }) else null
+    else
+        null;
+    defer if (profile_file) |file| file.close(init.io);
+    var profile_writer: std.Io.File.Writer = undefined;
+    if (profile_file) |file| {
+        profile_writer = file.writerStreaming(init.io, &.{});
+        gc_profile.start(&profile_writer.interface, init.io, mufiz.mem_utils.getAllocator());
+    }
+    defer if (profile_file != null) gc_profile.stop();
+
     try mufiz.init(.{
         .enable_leak_detection = true,
         .enable_tracking = true,
         .enable_safety = true,
     });
-    defer mufiz.deinit();
-
-    if (!features.sandbox and args_list.items.len == 2 and std.mem.eql(u8, args_list.items[1], "lsp")) {
-        return @import("lsp.zig").serve(init.io, gpa_allocator);
+    if (args.gc_growth) |percent| mufiz.memory.setGrowthPercent(percent);
+    defer {
+        mufiz.memory.writeProfileSummary();
+        mufiz.deinit();
     }
 
-    const args = try cli_parser.parseArgs(args_list.items);
+    if (!features.sandbox and args.lsp and !args.help and !args.version)
+        return @import("lsp.zig").serve(init.io, gpa_allocator);
 
     if (!features.sandbox and !args.help and !args.version and args.run != null)
         return runScript(args, init.io, gpa_allocator);
+
+    if (!features.sandbox and !args.help and !args.version and args.lint)
+        return @import("lint.zig").run(args.lint_path, args.fix, args.diagnostics_json, init.io, gpa_allocator);
 
     const log = if (args.output_file) |path|
         try std.Io.Dir.cwd().createFile(init.io, path, .{})

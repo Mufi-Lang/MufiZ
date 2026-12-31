@@ -270,6 +270,52 @@ class LanguageServerTest(unittest.TestCase):
         self.assertEqual(completion(8, 14), {})
         self.assertEqual(completion(9, 18), {})
         self.assertNotIn("local", completion(11, 6))
+        send("textDocument/didChange", {
+            "textDocument": {**document, "version": 7},
+            "contentChanges": [{"text": (
+                'import math as unused;\n'
+                'fun demo() { var ignored = 1; return; print 2; }'
+            )}],
+        })
+        warnings = diagnostics(7)
+        self.assertEqual(len(warnings), 3)
+        self.assertTrue(all(item["severity"] == 2 for item in warnings))
+        self.assertEqual({item["data"]["code"] for item in warnings}, {
+            "UNUSED_IMPORT", "UNUSED_VARIABLE", "UNREACHABLE_CODE",
+        })
+        variable_warning = next(item for item in warnings if item["data"]["code"] == "UNUSED_VARIABLE")
+        send("textDocument/codeAction", {
+            "textDocument": document, "range": variable_warning["range"],
+            "context": {"diagnostics": [variable_warning]},
+        }, id="rename-unused")
+        reply = receive()
+        self.assertEqual(reply["id"], "rename-unused")
+        self.assertEqual(len(reply["result"]), 1)
+        change = reply["result"][0]["edit"]["documentChanges"][0]
+        self.assertEqual(change["textDocument"], {**document, "version": 7})
+        self.assertEqual(change["edits"], [{"range": variable_warning["range"], "newText": "_ignored"}])
+
+        send("textDocument/didChange", {
+            "textDocument": {**document, "version": 8},
+            "contentChanges": [{"text": "from math import sin, cos;\nprint cos(1);"}],
+        })
+        unused_import, = diagnostics(8)
+        send("textDocument/codeAction", {
+            "textDocument": document, "range": unused_import["range"],
+            "context": {"diagnostics": [unused_import]},
+        }, id="remove-unused")
+        reply = receive()
+        self.assertEqual(reply["id"], "remove-unused")
+        self.assertEqual(len(reply["result"]), 1)
+        self.assertEqual(reply["result"][0]["edit"]["documentChanges"][0]["edits"], [{
+            "range": {"start": {"line": 0, "character": 17}, "end": {"line": 0, "character": 22}},
+            "newText": "",
+        }])
+        send("textDocument/didChange", {
+            "textDocument": {**document, "version": 9},
+            "contentChanges": [{"text": "fun demo() { return; }"}],
+        })
+        self.assertEqual(diagnostics(9), [])
         send("textDocument/didClose", {"textDocument": document})
         self.assertEqual(diagnostics(), [])
         send("shutdown", id=2)

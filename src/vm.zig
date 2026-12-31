@@ -106,13 +106,10 @@ pub const VM = struct {
 
     strings: Table,
     initString: ?*ObjString = null,
+    empty_string: ?*ObjString = null,
     openUpvalues: ?*ObjUpvalue = null,
-    bytesAllocated: u128 = 0,
-    nextGC: u128 = 1024 * 1024,
     objects: ?*Obj = null,
-    grayCount: i32 = 0,
-    grayCapacity: i32 = 0,
-    grayStack: ?[*][*]Obj = null,
+    gc: memory_h.Collector = .{},
     source_code: []const u8 = "",
     source_file: []const u8 = "script",
 };
@@ -129,13 +126,7 @@ pub fn initVM() void {
     vm.frameCapacity = 64;
 
     resetStack();
-    vm.objects = null;
-    vm.bytesAllocated = 0;
-    vm.nextGC = 1024 * 1024;
-
-    vm.grayCount = 0;
-    vm.grayCapacity = 0;
-    vm.grayStack = null;
+    vm.gc = .{};
 
     initTable(&vm.globals);
     initTable(&vm.globalConstants);
@@ -181,13 +172,14 @@ inline fn next_frame_count() i32 {
 /// Create a snapshot of currently defined global variable names
 pub fn snapshotGlobals(allocator: std.mem.Allocator) !std.StringHashMap(void) {
     var snapshot = std.StringHashMap(void).init(allocator);
+    errdefer deinitGlobalSnapshot(&snapshot);
     if (vm.globals.entries) |entries| {
         var i: usize = 0;
         while (i < vm.globals.capacity) : (i += 1) {
             if (entries[i].key) |key| {
                 if (!entries[i].deleted) {
                     const name = key.chars[0..key.length];
-                    try snapshot.put(name, {});
+                    try putSnapshotEntry(&snapshot, name, {});
                 }
             }
         }
@@ -198,6 +190,7 @@ pub fn snapshotGlobals(allocator: std.mem.Allocator) !std.StringHashMap(void) {
 /// Get all globals defined since the given snapshot
 pub fn getGlobalsSince(allocator: std.mem.Allocator, snapshot: std.StringHashMap(void)) !std.StringHashMap(Value) {
     var new_globals = std.StringHashMap(Value).init(allocator);
+    errdefer deinitGlobalSnapshot(&new_globals);
     if (vm.globals.entries) |entries| {
         var i: usize = 0;
         while (i < vm.globals.capacity) : (i += 1) {
@@ -205,13 +198,30 @@ pub fn getGlobalsSince(allocator: std.mem.Allocator, snapshot: std.StringHashMap
                 if (!entries[i].deleted) {
                     const name = key.chars[0..key.length];
                     if (!snapshot.contains(name)) {
-                        try new_globals.put(name, entries[i].value);
+                        try putSnapshotEntry(&new_globals, name, entries[i].value);
                     }
                 }
             }
         }
     }
     return new_globals;
+}
+
+// Snapshots can outlive the interned string that originally owned a name.
+fn putSnapshotEntry(map: anytype, name: []const u8, value: anytype) !void {
+    if (map.getPtr(name)) |existing| {
+        existing.* = value;
+        return;
+    }
+    const owned = try map.allocator.dupe(u8, name);
+    errdefer map.allocator.free(owned);
+    try map.put(owned, value);
+}
+
+pub fn deinitGlobalSnapshot(map: anytype) void {
+    var names = map.keyIterator();
+    while (names.next()) |name| map.allocator.free(name.*);
+    map.deinit();
 }
 
 /// Collect a runtime failure before its frames are reset.
@@ -448,6 +458,7 @@ pub fn freeVM() void {
     freeTable(&vm.globalNames);
     freeTable(&vm.strings);
     vm.initString = null;
+    vm.empty_string = null;
     freeObjects();
     const allocator = mem_utils.getAllocator();
     allocator.free(vm.frames);
@@ -505,7 +516,9 @@ pub fn interpret(source: [*]const u8) InterpretResult {
     if (!call(closure, 0)) {
         return .INTERPRET_RUNTIME_ERROR;
     }
-    return run();
+    const result = run();
+    memory_h.collectIfRequested();
+    return result;
 }
 pub inline fn push(value: Value) void {
     vm.stack[vm.stackTop] = value;
@@ -3063,7 +3076,7 @@ fn opImportModule() InterpretResult {
     if (!is_builtin) {
         snapshot = snapshotGlobals(allocator) catch null;
     }
-    defer if (snapshot) |*s| s.deinit();
+    defer if (snapshot) |*s| deinitGlobalSnapshot(s);
 
     registry.loadModule(module_name) catch |err| {
         reportModuleLoadFailure(err, "Failed to load module '{s}'", .{module_name});
@@ -3079,7 +3092,7 @@ fn opImportModule() InterpretResult {
     }
     defer if (new_globals) |*ng| {
         // Only free the map structure, not the values (they are in VM)
-        ng.deinit();
+        deinitGlobalSnapshot(ng);
     };
 
     // Populate the module with its members (constants and functions)
@@ -3596,6 +3609,7 @@ pub fn run() InterpretResult {
     vm.currentFrame = &vm.frames[@intCast(vm.frameCount - 1)];
 
     while (true) {
+        memory_h.collectIfRequested();
         const frame = vm.currentFrame.?;
         if (debug_opts.trace_exec) {
             print("          ", .{});
@@ -3634,6 +3648,7 @@ pub fn runUntil(target_depth: i32) InterpretResult {
     }
 
     while (vm.frameCount > target_depth) {
+        memory_h.collectIfRequested();
         const frame = vm.currentFrame.?;
         const instruction = frame.ip[0];
         frame.ip += 1;

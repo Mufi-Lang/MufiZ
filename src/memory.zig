@@ -1,26 +1,14 @@
-/// MufiZ Memory Management and Garbage Collection Module
-/// This module implements the garbage collector for the MufiZ VM.
-/// It provides:
-/// - Generational garbage collection (young, middle, old generations)
-/// - Mark-and-sweep algorithm
-/// - Cycle detection for circular references
-/// - Memory pressure monitoring
-/// - Incremental collection support
+//! Stop-the-world tracing collector. Collection runs only at VM safe points.
 const std = @import("std");
-const system = @import("system.zig");
 const print = std.debug.print;
-const exit = std.process.exit;
-
 const debug_opts = @import("debug");
-
+const profile = @import("gc_profile.zig");
 const chunk_h = @import("chunk.zig");
 const mem_utils = @import("mem_utils.zig");
 const object_h = @import("object.zig");
 const Obj = object_h.Obj;
 const Node = object_h.Node;
 const ObjHashTable = object_h.ObjHashTable;
-const fvec = @import("objects/fvec.zig");
-const __obj = @import("objects/obj.zig");
 const table_h = @import("table.zig");
 const markTable = table_h.markTable;
 const freeTable = table_h.freeTable;
@@ -28,645 +16,325 @@ const value_h = @import("value.zig");
 const Value = value_h.Value;
 const vm_h = @import("vm.zig");
 
-pub const GC_HEAP_GROW_FACTOR = 2;
+const minimum_budget = 1024 * 1024;
+pub const default_growth_percent: u16 = 50;
 
-pub const GCState = enum(i32) {
-    GC_IDLE = 0,
-    GC_MARK_ROOTS = 1,
-    GC_TRACING = 2,
-    GC_SWEEPING = 3,
+pub const Collector = struct {
+    gray_head: ?*Obj = null,
+    requested: bool = false,
+    collecting: bool = false,
+    allocated_since_collection: usize = 0,
+    budget: usize = minimum_budget,
+    live_bytes: usize = 0,
+    growth_percent: u16 = default_growth_percent,
+    objects: usize = 0,
+    collections: usize = 0,
+    reclaimed: usize = 0,
 };
 
-pub const GCData = struct {
-    state: GCState = .GC_IDLE,
-    rootIndex: usize = 0,
-    sweepingObject: ?*Obj = null,
-
-    // Generational GC data
-    youngGen: ObjectList = .{},
-    middleGen: ObjectList = .{},
-    oldGen: ObjectList = .{},
-
-    // Cycle detection
-    cycleRoots: ObjectList = .{},
-
-    // Collection counters
-    youngCollections: u32 = 0,
-    middleCollections: u32 = 0,
-    oldCollections: u32 = 0,
-};
-
-pub const ObjectList = struct {
-    head: ?*Obj = null,
-    count: usize = 0,
-
-    pub fn add(self: *ObjectList, obj: *Obj) void {
-        obj.next = self.head;
-        self.head = obj;
-        self.count += 1;
-    }
-
-    pub fn remove(self: *ObjectList, obj: *Obj) void {
-        if (self.head == obj) {
-            self.head = obj.next;
-            self.count -= 1;
-            return;
-        }
-
-        var current = self.head;
-        while (current) |curr| {
-            if (curr.next == obj) {
-                curr.next = obj.next;
-                self.count -= 1;
-                return;
-            }
-            current = curr.next;
-        }
-    }
-};
-
-pub var gcData: GCData = .{};
-// Debug functions for monitoring GC activity
-pub fn printGCStats() void {
-    if (debug_opts.log_gc) {
-        print("=== GC Statistics ===\n", .{});
-        print("Young generation: {d} objects\n", .{gcData.youngGen.count});
-        print("Middle generation: {d} objects\n", .{gcData.middleGen.count});
-        print("Old generation: {d} objects\n", .{gcData.oldGen.count});
-        print("Cycle roots: {d} objects\n", .{gcData.cycleRoots.count});
-        print("Young collections: {d}\n", .{gcData.youngCollections});
-        print("Middle collections: {d}\n", .{gcData.middleCollections});
-        print("Old collections: {d}\n", .{gcData.oldCollections});
-        print("Bytes allocated: {d}\n", .{vm_h.vm.bytesAllocated});
-        print("Next GC threshold: {d}\n", .{vm_h.vm.nextGC});
-        print("====================\n", .{});
-    }
+fn allocationBudget(live_bytes: usize, growth_percent: u16) usize {
+    const allowance = @as(u128, live_bytes) * growth_percent / 100;
+    return @max(minimum_budget, @as(usize, @intCast(@min(allowance, std.math.maxInt(usize)))));
 }
 
-pub fn debugObjectGeneration(obj: *Obj, action: []const u8) void {
-    if (debug_opts.log_gc) {
-        print("[{s}] Object {p} - Gen: {any}, Age: {d}, RefCount: {d}\n", .{ action, @as(*anyopaque, @ptrCast(obj)), obj.generation, obj.age, obj.refCount });
-    }
+pub fn setGrowthPercent(percent: u16) void {
+    const gc = &vm_h.vm.gc;
+    gc.growth_percent = percent;
+    gc.budget = allocationBudget(gc.live_bytes, percent);
+    gc.requested = gc.requested or gc.allocated_since_collection >= gc.budget;
 }
 
-//todo: fix collect garbage debugging
-pub fn reallocate(pointer: ?*anyopaque, oldSize: usize, newSize: usize) ?*anyopaque {
-    const allocator = mem_utils.getAllocator();
-
-    if (newSize > oldSize) {
-        if (debug_opts.stress_gc) collectGarbage();
-
-        const delta = newSize - oldSize;
-        vm_h.vm.bytesAllocated += delta;
-    } else if (oldSize > newSize) {
-        const delta = oldSize - newSize;
-        if (vm_h.vm.bytesAllocated >= delta) {
-            vm_h.vm.bytesAllocated -= delta;
-        } else {
-            // Accounting bug - prevent underflow
-            vm_h.vm.bytesAllocated = 0;
-        }
-    }
-
-    if (newSize == 0) {
-        // Freeing memory - subtract oldSize from bytesAllocated
-        if (vm_h.vm.bytesAllocated >= oldSize) {
-            vm_h.vm.bytesAllocated -= oldSize;
-        } else {
-            // Accounting bug - prevent underflow
-            vm_h.vm.bytesAllocated = 0;
-        }
-        if (pointer != null) {
-            const old_slice = @as([*]u8, @ptrCast(pointer))[0..oldSize];
-            mem_utils.free(allocator, old_slice);
-        }
-        return null;
-    }
-
-    if (vm_h.vm.bytesAllocated > vm_h.vm.nextGC) {
-        collectGarbage();
-    }
-
-    var result: ?*anyopaque = null;
-
-    if (pointer == null) {
-        // Act like malloc
-        const new_memory = mem_utils.alloc(allocator, u8, newSize) catch null;
-        result = if (new_memory) |mem| mem.ptr else null;
-    } else {
-        // Reallocate existing memory
-        const old_slice = @as([*]u8, @ptrCast(pointer))[0..oldSize];
-        const new_memory = mem_utils.realloc(allocator, old_slice, newSize) catch null;
-        result = if (new_memory) |mem| mem.ptr else null;
-    }
-
-    if (result == null and newSize > 0) {
-        std.debug.print("Memory allocation failed. Attempted to allocate {} bytes.\n", .{newSize});
-        collectGarbage();
-
-        // Try again after GC
-        if (pointer == null) {
-            const new_memory = mem_utils.alloc(allocator, u8, newSize) catch null;
-            result = if (new_memory) |mem| mem.ptr else null;
-        } else {
-            const old_slice = @as([*]u8, @ptrCast(pointer))[0..oldSize];
-            const new_memory = mem_utils.realloc(allocator, old_slice, newSize) catch null;
-            result = if (new_memory) |mem| mem.ptr else null;
-        }
-
-        if (result == null) {
-            std.debug.print("Critical error: Memory allocation failed after garbage collection attempt.\n", .{});
-            std.process.exit(1);
-        }
-    }
-
-    return result;
+pub fn linkObject(object: *Obj, size: usize) void {
+    object.next = vm_h.vm.objects;
+    vm_h.vm.objects = object;
+    vm_h.vm.gc.objects += 1;
+    noteAllocation(size);
 }
 
-// Reference counting operations
-pub fn incRef(object: ?*Obj) void {
-    if (object == null) return;
-    const obj = object.?;
-    obj.refCount += 1;
-
-    if (debug_opts.log_gc) {
-        print("{p} inc ref to {d}\n", .{ @as(*anyopaque, @ptrCast(obj)), obj.refCount });
-    }
+/// Allocation may happen while Zig temporaries hold objects. Defer tracing to a safe point.
+pub fn noteAllocation(size: usize) void {
+    const gc = &vm_h.vm.gc;
+    gc.allocated_since_collection +|= size;
+    gc.requested = gc.requested or debug_opts.stress_gc or gc.allocated_since_collection >= gc.budget;
 }
 
-pub fn decRef(object: ?*Obj) void {
-    if (object == null) return;
-    const obj = object.?;
-
-    if (obj.refCount == 0) return;
-    obj.refCount -= 1;
-
-    if (debug_opts.log_gc) {
-        print("{p} dec ref to {d}\n", .{ @as(*anyopaque, @ptrCast(obj)), obj.refCount });
-    }
-
-    // If ref count hits zero, immediately free (unless it might be in a cycle)
-    if (obj.refCount == 0) {
-        if (obj.cycleColor == .Purple) {
-            // Don't free immediately - might be in cycle, let cycle collector handle it
-            addToCycleRoots(obj);
-        } else {
-            freeObject(obj);
-        }
-    }
-}
-
-pub fn addToCycleRoots(obj: *Obj) void {
-    if (obj.inCycleDetection) return;
-    obj.inCycleDetection = true;
-    gcData.cycleRoots.add(obj);
+pub inline fn collectIfRequested() void {
+    if (vm_h.vm.gc.requested) collectGarbage();
 }
 
 pub fn markObject(object: ?*Obj) void {
-    if (object == null) return;
-
-    const obj = object.?;
+    const obj = object orelse return;
     if (obj.isMarked) return;
-
-    if (debug_opts.log_gc) {
-        print("{p} mark ", .{@as(*anyopaque, @ptrCast(obj))});
-        value_h.printValue(value_h.Value.init_obj(obj));
-        print("\n", .{});
-    }
-
     obj.isMarked = true;
-    if (vm_h.vm.grayCapacity < (vm_h.vm.grayCount + 1)) {
-        vm_h.vm.grayCapacity = if (vm_h.vm.grayCapacity < 8) 8 else vm_h.vm.grayCapacity * 2;
-        const old_capacity: usize = @intCast(@divTrunc(vm_h.vm.grayCapacity, 2));
-        const new_capacity: usize = @intCast(vm_h.vm.grayCapacity);
-        vm_h.vm.grayStack = @ptrCast(@alignCast(mem_utils.c_realloc(@ptrCast(vm_h.vm.grayStack), @sizeOf(*Obj) * old_capacity, @sizeOf(*Obj) * new_capacity)));
-    }
-    vm_h.vm.grayCount += 1;
-    if (vm_h.vm.grayStack) |stack| {
-        stack[@intCast(vm_h.vm.grayCount - 1)] = @ptrCast(@alignCast(obj));
-    }
+    obj.gray_next = vm_h.vm.gc.gray_head;
+    vm_h.vm.gc.gray_head = obj;
 }
 
 pub fn markValue(value: Value) void {
-    if (value.type == .VAL_OBJ)
-        markObject(value.as.obj);
+    if (value.type == .VAL_OBJ) markObject(value.as.obj);
 }
 
+fn markRoots() void {
+    const vm = &vm_h.vm;
+    for (vm.stack[0..vm.stackTop]) |value| markValue(value);
+    for (vm.frames[0..@intCast(vm.frameCount)]) |frame| markObject(&frame.closure.obj);
+
+    markTable(&vm.globals);
+    markTable(&vm.globalConstants);
+    markTable(&vm.publicGlobals);
+    markTable(&vm.globalNames);
+    for (vm.globalValues[0..vm.globalCount]) |value| markValue(value);
+    if (vm.initString) |name| markObject(&name.obj);
+    if (vm.empty_string) |empty| markObject(&empty.obj);
+
+    var upvalue = vm.openUpvalues;
+    while (upvalue) |open| : (upvalue = open.next) markObject(&open.obj);
+
+    if (@import("module_registry.zig").last_import_globals) |globals| {
+        var values = globals.valueIterator();
+        while (values.next()) |value| markValue(value.*);
+    }
+}
+
+/// Call with all live objects visible to the VM. The gray stack is intrusive so
+/// tracing can finish even when the allocator cannot supply more memory.
 pub fn collectGarbage() void {
-    // First try cycle collection
-    collectCycles();
+    const gc = &vm_h.vm.gc;
+    if (gc.collecting) return;
+    gc.collecting = true;
+    defer gc.collecting = false;
 
-    // Then do generational collection based on allocation pressure
-    if (shouldCollectYoung()) {
-        collectGeneration(.Young);
-        gcData.youngCollections += 1;
+    const profiling = profile.active();
+    const heap_before = if (profiling) heapFootprint() else undefined;
+    const bytes_before = if (profiling) profile.memory().runtime.current else 0;
+    const allocation_debt = gc.allocated_since_collection;
+    const roots_start = if (profiling) profile.now() else 0;
+    markRoots();
+    const trace_start = if (profiling) profile.now() else 0;
+    while (gc.gray_head) |obj| {
+        gc.gray_head = obj.gray_next;
+        obj.gray_next = null;
+        blackenObject(obj);
     }
+    const sweep_start = if (profiling) profile.now() else 0;
+    // The intern table is weak. Remove dead entries while their keys are valid.
+    table_h.tableRemoveWhite(&vm_h.vm.strings);
 
-    if (shouldCollectMiddle()) {
-        collectGeneration(.Middle);
-        gcData.middleCollections += 1;
-    }
-
-    if (shouldCollectOld()) {
-        collectGeneration(.Old);
-        gcData.oldCollections += 1;
-    }
-
-    // Fallback to traditional GC if needed
-    while (gcData.state != .GC_IDLE) {
-        incrementalGC();
-    }
-}
-
-pub fn shouldCollectYoung() bool {
-    return gcData.youngGen.count > 100 or vm_h.vm.bytesAllocated > vm_h.vm.nextGC;
-}
-
-pub fn shouldCollectMiddle() bool {
-    return gcData.youngCollections % 5 == 0 and gcData.middleGen.count > 50;
-}
-
-pub fn shouldCollectOld() bool {
-    return gcData.middleCollections % 10 == 0 and gcData.oldGen.count > 25;
-}
-
-pub fn collectGeneration(gen: __obj.Generation) void {
-    if (debug_opts.log_gc) {
-        print("Starting collection for generation {any}\n", .{gen});
-        printGCStats();
-    }
-
-    const list = switch (gen) {
-        .Young => &gcData.youngGen,
-        .Middle => &gcData.middleGen,
-        .Old => &gcData.oldGen,
-    };
-
-    const startTime = std.time.milliTimestamp();
-    const initialCount = list.count;
-
-    // Mark phase - mark all reachable objects
-    markRootsForGeneration(gen);
-
-    // Sweep phase - free unmarked objects and age survivors
-    sweepGeneration(list, gen);
-
-    if (debug_opts.log_gc) {
-        const endTime = std.time.milliTimestamp();
-        const collected = initialCount - list.count;
-        print("Generation {any} collection completed in {d}ms\n", .{ gen, endTime - startTime });
-        print("Collected {d} objects, {d} remaining\n", .{ collected, list.count });
-        printGCStats();
-    }
-}
-
-pub fn markRootsForGeneration(gen: __obj.Generation) void {
-    // Mark stack roots
-    for (0..vm_h.vm.stackTop) |i| {
-        markValueForGeneration(vm_h.vm.stack[i], gen);
-    }
-
-    // Mark frame roots
-    for (0..@intCast(vm_h.vm.frameCount)) |i| {
-        markObjectForGeneration(@ptrCast(@alignCast(vm_h.vm.frames[i].closure)), gen);
-    }
-
-    // Mark global roots
-    markTableForGeneration(&vm_h.vm.globals, gen);
-    markTableForGeneration(&vm_h.vm.globalNames, gen);
-    markTableForGeneration(&vm_h.vm.publicGlobals, gen);
-    markObjectForGeneration(@ptrCast(@alignCast(vm_h.vm.initString)), gen);
-}
-
-pub fn markValueForGeneration(value: Value, gen: __obj.Generation) void {
-    if (value.type == .VAL_OBJ and value.as.obj != null) {
-        markObjectForGeneration(value.as.obj, gen);
-    }
-}
-
-pub fn markObjectForGeneration(object: ?*Obj, gen: __obj.Generation) void {
-    if (object == null) return;
-    const obj = object.?;
-
-    // Only mark objects in this generation or younger
-    if (@intFromEnum(obj.generation) > @intFromEnum(gen)) return;
-
-    if (obj.isMarked) return;
-    obj.isMarked = true;
-
-    // Add to gray stack for processing
-    if (vm_h.vm.grayCapacity < (vm_h.vm.grayCount + 1)) {
-        vm_h.vm.grayCapacity = if (vm_h.vm.grayCapacity < 8) 8 else vm_h.vm.grayCapacity * 2;
-        const old_capacity: usize = @intCast(@divTrunc(vm_h.vm.grayCapacity, 2));
-        const new_capacity: usize = @intCast(vm_h.vm.grayCapacity);
-        vm_h.vm.grayStack = @ptrCast(@alignCast(mem_utils.c_realloc(@ptrCast(vm_h.vm.grayStack), @sizeOf(*Obj) * old_capacity, @sizeOf(*Obj) * new_capacity)));
-    }
-    vm_h.vm.grayCount += 1;
-    if (vm_h.vm.grayStack) |stack| {
-        stack[@intCast(vm_h.vm.grayCount - 1)] = @ptrCast(@alignCast(obj));
-    }
-}
-
-pub fn markTableForGeneration(table: *table_h.Table, gen: __obj.Generation) void {
-    if (table.entries) |entries| {
-        for (0..@intCast(table.capacity)) |i| {
-            const entry = &entries[i];
-            markObjectForGeneration(@ptrCast(@alignCast(entry.key)), gen);
-            markValueForGeneration(entry.value, gen);
-        }
-    }
-}
-
-pub fn sweepGeneration(list: *ObjectList, gen: __obj.Generation) void {
-    var current = list.head;
-    var prev: ?*Obj = null;
-
-    while (current) |obj| {
-        const next = obj.next;
-
+    const before = gc.objects;
+    var survivors: HeapFootprint = .{};
+    var link = &vm_h.vm.objects;
+    while (link.*) |obj| {
         if (obj.isMarked) {
-            // Object survived - age it and potentially promote
+            survivors.addObject(obj);
             obj.isMarked = false;
-            obj.age += 1;
-
-            if (shouldPromote(obj, gen)) {
-                promoteObject(obj, gen);
-                // Remove from current list
-                if (prev) |p| {
-                    p.next = next;
-                } else {
-                    list.head = next;
-                }
-                list.count -= 1;
-            } else {
-                prev = obj;
-            }
+            link = &obj.next;
         } else {
-            // Object is garbage - remove and free
-            if (prev) |p| {
-                p.next = next;
-            } else {
-                list.head = next;
-            }
-            list.count -= 1;
+            link.* = obj.next;
             freeObject(obj);
+            gc.objects -= 1;
         }
-
-        current = next;
+    }
+    const end = if (profiling) profile.now() else 0;
+    gc.collections +|= 1;
+    gc.reclaimed +|= before - gc.objects;
+    gc.allocated_since_collection = 0;
+    survivors.total();
+    gc.live_bytes = survivors.total_bytes;
+    gc.budget = allocationBudget(gc.live_bytes, gc.growth_percent);
+    gc.requested = false;
+    if (debug_opts.log_gc) print("GC: {d} reclaimed, {d} live\n", .{ before - gc.objects, gc.objects });
+    if (profiling) {
+        const heap_after = survivors;
+        var trace_counts: TraceCounts = .{};
+        var live = vm_h.vm.objects;
+        while (live) |obj| : (live = obj.next) trace_counts.count(obj);
+        const measured = profile.memory();
+        profile.write(.{
+            .kind = "collection",
+            .index = gc.collections,
+            .objects_reclaimed = before - gc.objects,
+            .objects_live = gc.objects,
+            .allocation_debt_bytes = allocation_debt,
+            .next_budget_bytes = gc.budget,
+            .next_heap_target_bytes = gc.live_bytes +| gc.budget,
+            .growth_percent = gc.growth_percent,
+            .heap_before = heap_before,
+            .heap_after = heap_after,
+            .managed_reclaimed_bytes = heap_before.total_bytes -| heap_after.total_bytes,
+            .allocator_before_bytes = bytes_before,
+            .memory = measured,
+            .root_ns = profile.elapsed(roots_start, trace_start),
+            .trace_ns = profile.elapsed(trace_start, sweep_start),
+            .trace_counts = trace_counts,
+            .sweep_ns = profile.elapsed(sweep_start, end),
+            .pause_ns = profile.elapsed(roots_start, end),
+        });
     }
 }
 
-pub fn shouldPromote(obj: *Obj, currentGen: __obj.Generation) bool {
-    return switch (currentGen) {
-        .Young => obj.age >= 3,
-        .Middle => obj.age >= 10,
-        .Old => false,
+const TraceCounts = struct {
+    objects: usize = 0,
+    small_objects: usize = 0,
+    small_reference_objects: usize = 0,
+    pointer_free_objects: usize = 0,
+
+    fn count(self: *TraceCounts, obj: *const Obj) void {
+        self.objects += 1;
+        const pointer_free = switch (obj.type) {
+            .OBJ_NATIVE, .OBJ_STRING, .OBJ_RANGE, .OBJ_SYMBOL => true,
+            .OBJ_TENSOR => blk: {
+                const tensor: *const object_h.Tensor = @ptrCast(@alignCast(obj));
+                break :blk tensor.view_owner == null;
+            },
+            else => false,
+        };
+        if (pointer_free) self.pointer_free_objects += 1;
+        // This threshold covers the common string, closure and collection headers.
+        if (objectBytes(obj.type) <= 128) {
+            self.small_objects += 1;
+            if (!pointer_free) self.small_reference_objects += 1;
+        }
+    }
+};
+
+fn objectBytes(kind: object_h.ObjType) usize {
+    return switch (kind) {
+        .OBJ_BOUND_METHOD => @sizeOf(object_h.ObjBoundMethod),
+        .OBJ_CLASS => @sizeOf(object_h.ObjClass),
+        .OBJ_CLOSURE => @sizeOf(object_h.ObjClosure),
+        .OBJ_FUNCTION => @sizeOf(object_h.ObjFunction),
+        .OBJ_INSTANCE => @sizeOf(object_h.ObjInstance),
+        .OBJ_NATIVE => @sizeOf(object_h.ObjNative),
+        .OBJ_STRING => @sizeOf(object_h.ObjString),
+        .OBJ_UPVALUE => @sizeOf(object_h.ObjUpvalue),
+        .OBJ_LINKED_LIST => @sizeOf(object_h.LinkedList),
+        .OBJ_HASH_TABLE => @sizeOf(ObjHashTable),
+        .OBJ_RANGE => @sizeOf(object_h.ObjRange),
+        .OBJ_PAIR => @sizeOf(object_h.ObjPair),
+        .OBJ_MODULE => @sizeOf(object_h.ObjModule),
+        .OBJ_SYMBOL => @sizeOf(object_h.ObjSymbol),
+        .OBJ_TENSOR => @sizeOf(object_h.Tensor),
     };
 }
 
-pub fn promoteObject(obj: *Obj, fromGen: __obj.Generation) void {
-    const newGen: __obj.Generation = switch (fromGen) {
-        .Young => .Middle,
-        .Middle => .Old,
-        .Old => .Old,
-    };
+pub const HeapFootprint = struct {
+    objects_bytes: usize = 0,
+    string_bytes: usize = 0,
+    array_data_bytes: usize = 0,
+    array_metadata_bytes: usize = 0,
+    collection_nodes_bytes: usize = 0,
+    tables_estimated_bytes: usize = 0,
+    bytecode_bytes: usize = 0,
+    closure_slots_bytes: usize = 0,
+    total_bytes: usize = 0,
 
-    obj.generation = newGen;
-    obj.age = 0;
-
-    const targetList = switch (newGen) {
-        .Young => &gcData.youngGen,
-        .Middle => &gcData.middleGen,
-        .Old => &gcData.oldGen,
-    };
-
-    targetList.add(obj);
-
-    debugObjectGeneration(obj, "PROMOTE");
-}
-
-// Cycle collection using purple-gray-black algorithm
-pub fn collectCycles() void {
-    if (debug_opts.log_gc) {
-        print("Starting cycle collection with {d} roots\n", .{gcData.cycleRoots.count});
-    }
-
-    const startTime = std.time.milliTimestamp();
-    const initialRoots = gcData.cycleRoots.count;
-    var cyclesCollected: u32 = 0;
-
-    // Mark possible cycle roots
-    var current = gcData.cycleRoots.head;
-    while (current) |obj| {
-        if (obj.cycleColor == .Purple) {
-            markCycleRoots(obj);
+    fn addObject(self: *HeapFootprint, obj: *const Obj) void {
+        self.objects_bytes +|= objectBytes(obj.type);
+        switch (obj.type) {
+            .OBJ_STRING => {
+                const string: *const object_h.ObjString = @ptrCast(@alignCast(obj));
+                self.string_bytes +|= string.allocation_len;
+            },
+            .OBJ_TENSOR => {
+                const array: *const object_h.Tensor = @ptrCast(@alignCast(obj));
+                self.array_metadata_bytes +|= (array.shape.len + array.stride.len) * @sizeOf(usize);
+                if (array.view_owner == null)
+                    self.array_data_bytes +|= (array.growable_buffer orelse array.data).len * @sizeOf(f64) +
+                        array.mask_data.len * @sizeOf(bool);
+            },
+            .OBJ_LINKED_LIST => {
+                const list: *const object_h.LinkedList = @ptrCast(@alignCast(obj));
+                self.collection_nodes_bytes +|= @as(usize, @intCast(list.count)) * @sizeOf(Node);
+            },
+            .OBJ_HASH_TABLE => {
+                const table: *const ObjHashTable = @ptrCast(@alignCast(obj));
+                self.tables_estimated_bytes +|= hashTableEstimate(*object_h.ObjString, Value, table.map.capacity());
+            },
+            .OBJ_CLASS => {
+                const class: *const object_h.ObjClass = @ptrCast(@alignCast(obj));
+                self.tables_estimated_bytes +|= plainTableBytes(class.methods);
+            },
+            .OBJ_INSTANCE => {
+                const instance: *const object_h.ObjInstance = @ptrCast(@alignCast(obj));
+                self.tables_estimated_bytes +|= plainTableBytes(instance.fields);
+            },
+            .OBJ_MODULE => {
+                const module: *const object_h.ObjModule = @ptrCast(@alignCast(obj));
+                self.tables_estimated_bytes +|= hashTableEstimate([]const u8, Value, module.members.capacity());
+                var names = module.members.keyIterator();
+                while (names.next()) |name| self.tables_estimated_bytes +|= name.len;
+            },
+            .OBJ_FUNCTION => {
+                const function: *const object_h.ObjFunction = @ptrCast(@alignCast(obj));
+                const chunk = &function.chunk;
+                self.bytecode_bytes +|= @as(usize, @intCast(chunk.capacity)) * (@sizeOf(u8) + @sizeOf(i32)) +
+                    @as(usize, @intCast(chunk.constants.capacity)) * @sizeOf(Value) +
+                    chunk.name_hints.capacity * @sizeOf(chunk_h.NameHint);
+                for (chunk.name_hints.items) |hint| {
+                    if (hint.candidate) |candidate| self.bytecode_bytes +|= candidate.len;
+                }
+                if (chunk.inline_caches) |caches|
+                    self.tables_estimated_bytes +|= hashTableEstimate(usize, chunk_h.InlineCache, caches.capacity());
+            },
+            .OBJ_CLOSURE => {
+                const closure: *const object_h.ObjClosure = @ptrCast(@alignCast(obj));
+                self.closure_slots_bytes +|= @as(usize, @intCast(closure.upvalueCount)) * @sizeOf(?*object_h.ObjUpvalue);
+            },
+            else => {},
         }
-        current = obj.next;
     }
 
-    // Scan for cycles
-    current = gcData.cycleRoots.head;
-    while (current) |obj| {
-        if (obj.cycleColor == .Gray) {
-            scanCycles(obj);
-        }
-        current = obj.next;
+    fn total(self: *HeapFootprint) void {
+        self.total_bytes = self.objects_bytes +| self.string_bytes +| self.array_data_bytes +|
+            self.array_metadata_bytes +| self.collection_nodes_bytes +| self.tables_estimated_bytes +|
+            self.bytecode_bytes +| self.closure_slots_bytes;
     }
+};
 
-    // Collect white objects (garbage cycles)
-    current = gcData.cycleRoots.head;
-    var prev: ?*Obj = null;
-    while (current) |obj| {
-        const next = obj.next;
-
-        if (obj.cycleColor == .White) {
-            collectWhite(obj);
-            cyclesCollected += 1;
-            // Remove from cycle roots
-            if (prev) |p| {
-                p.next = next;
-            } else {
-                gcData.cycleRoots.head = next;
-            }
-            gcData.cycleRoots.count -= 1;
-        } else {
-            obj.cycleColor = .Black;
-            obj.inCycleDetection = false;
-            prev = obj;
-        }
-
-        current = next;
-    }
-
-    if (debug_opts.log_gc) {
-        const endTime = std.time.milliTimestamp();
-        print("Cycle collection completed in {d}ms\n", .{endTime - startTime});
-        print("Processed {d} roots, collected {d} cycles\n", .{ initialRoots, cyclesCollected });
-    }
+fn plainTableBytes(table: table_h.Table) usize {
+    return table.capacity * @sizeOf(table_h.Entry);
 }
 
-pub fn markCycleRoots(obj: *Obj) void {
-    if (obj.cycleColor != .Purple) return;
-    obj.cycleColor = .Gray;
-
-    // Decrement ref count of children
-    decrementChildren(obj);
-
-    // Add children to processing queue
-    addChildrenToCycleDetection(obj);
+// HashMap capacity includes empty slots. Count its key/value storage and one
+// metadata byte per slot. The private header and alignment padding are outside this estimate.
+fn hashTableEstimate(comptime K: type, comptime V: type, capacity: usize) usize {
+    return capacity * (1 + @sizeOf(K) + @sizeOf(V));
 }
 
-pub fn scanCycles(obj: *Obj) void {
-    if (obj.cycleColor != .Gray) return;
-
-    if (obj.refCount > 0) {
-        // Object is still reachable
-        scanBlack(obj);
-    } else {
-        // Object might be in a cycle
-        obj.cycleColor = .White;
-        scanChildrenForCycles(obj);
-    }
+pub fn heapFootprint() HeapFootprint {
+    var stats: HeapFootprint = .{};
+    var current = vm_h.vm.objects;
+    while (current) |obj| : (current = obj.next) stats.addObject(obj);
+    stats.total();
+    return stats;
 }
 
-pub fn scanBlack(obj: *Obj) void {
-    obj.cycleColor = .Black;
-    scanChildrenBlack(obj);
-}
-
-pub fn scanChildrenBlack(obj: *Obj) void {
-    // Implementation depends on object type - similar to blackenObject
-    switch (obj.type) {
-        .OBJ_CLOSURE => {
-            const closure: *object_h.ObjClosure = @ptrCast(@alignCast(obj));
-            if (closure.function.obj.cycleColor != .Black) scanBlack(&closure.function.obj);
-            if (closure.upvalues) |upvalues| {
-                for (0..@intCast(closure.upvalueCount)) |i| {
-                    if (upvalues[i]) |upvalue| {
-                        if (upvalue.obj.cycleColor != .Black) scanBlack(&upvalue.obj);
-                    }
-                }
-            }
-        },
-        else => {}, // Add other object types as needed
-    }
-}
-
-pub fn scanChildrenForCycles(obj: *Obj) void {
-    // Similar to scanChildrenBlack but marks children as white if gray
-    switch (obj.type) {
-        .OBJ_CLOSURE => {
-            const closure: *object_h.ObjClosure = @ptrCast(@alignCast(obj));
-            if (closure.function.obj.cycleColor == .Gray) scanCycles(&closure.function.obj);
-            if (closure.upvalues) |upvalues| {
-                for (0..@intCast(closure.upvalueCount)) |i| {
-                    if (upvalues[i]) |upvalue| {
-                        if (upvalue.obj.cycleColor == .Gray) scanCycles(&upvalue.obj);
-                    }
-                }
-            }
-        },
-        else => {},
-    }
-}
-
-pub fn collectWhite(obj: *Obj) void {
-    if (obj.cycleColor == .White and !obj.isMarked) {
-        obj.cycleColor = .Black; // Prevent recursive collection
-        collectWhiteChildren(obj);
-        freeObject(obj);
-    }
-}
-
-pub fn collectWhiteChildren(obj: *Obj) void {
-    // Free children that are also white
-    switch (obj.type) {
-        .OBJ_CLOSURE => {
-            const closure: *object_h.ObjClosure = @ptrCast(@alignCast(obj));
-            collectWhite(&closure.function.obj);
-            if (closure.upvalues) |upvalues| {
-                for (0..@intCast(closure.upvalueCount)) |i| {
-                    if (upvalues[i]) |upvalue| {
-                        collectWhite(&upvalue.obj);
-                    }
-                }
-            }
-        },
-        else => {},
-    }
-}
-
-pub fn decrementChildren(obj: *Obj) void {
-    // Decrement ref count of all children
-    switch (obj.type) {
-        .OBJ_CLOSURE => {
-            const closure: *object_h.ObjClosure = @ptrCast(@alignCast(obj));
-            closure.function.obj.refCount -= 1;
-            if (closure.upvalues) |upvalues| {
-                for (0..@intCast(closure.upvalueCount)) |i| {
-                    if (upvalues[i]) |upvalue| {
-                        upvalue.obj.refCount -= 1;
-                    }
-                }
-            }
-        },
-        else => {},
-    }
-}
-
-pub fn addChildrenToCycleDetection(obj: *Obj) void {
-    // Add children to cycle detection if they're purple
-    switch (obj.type) {
-        .OBJ_CLOSURE => {
-            const closure: *object_h.ObjClosure = @ptrCast(@alignCast(obj));
-            if (closure.function.obj.cycleColor == .Purple) {
-                addToCycleRoots(&closure.function.obj);
-            }
-            if (closure.upvalues) |upvalues| {
-                for (0..@intCast(closure.upvalueCount)) |i| {
-                    if (upvalues[i]) |upvalue| {
-                        if (upvalue.obj.cycleColor == .Purple) {
-                            addToCycleRoots(&upvalue.obj);
-                        }
-                    }
-                }
-            }
-        },
-        else => {},
-    }
+pub fn writeProfileSummary() void {
+    if (!profile.active()) return;
+    const vm = &vm_h.vm;
+    profile.write(.{
+        .kind = "summary",
+        .collections = vm.gc.collections,
+        .objects_reclaimed = vm.gc.reclaimed,
+        .resident_objects = vm.gc.objects,
+        .resident_heap = heapFootprint(),
+        .last_live_bytes = vm.gc.live_bytes,
+        .next_budget_bytes = vm.gc.budget,
+        .next_heap_target_bytes = vm.gc.live_bytes +| vm.gc.budget,
+        .growth_percent = vm.gc.growth_percent,
+        .vm_storage_bytes = @sizeOf(vm_h.VM) + vm.frames.len * @sizeOf(vm_h.CallFrame) +
+            vm.globalValues.len * @sizeOf(Value) + plainTableBytes(vm.globals) + plainTableBytes(vm.globalNames) +
+            plainTableBytes(vm.globalConstants) + plainTableBytes(vm.publicGlobals) + plainTableBytes(vm.strings),
+        .memory = profile.memory(),
+    });
 }
 
 pub fn freeObjects() void {
-    // Free traditional object list only (hybrid GC objects are also in this list)
-    var object: ?*Obj = vm_h.vm.objects;
-    while (object) |current| {
-        const next = current.next;
-        freeObject(@ptrCast(@alignCast(current)));
-        object = next;
+    while (vm_h.vm.objects) |object| {
+        vm_h.vm.objects = object.next;
+        freeObject(object);
     }
-
-    // Clear hybrid GC lists without freeing (objects already freed above)
-    gcData.youngGen.head = null;
-    gcData.youngGen.count = 0;
-    gcData.middleGen.head = null;
-    gcData.middleGen.count = 0;
-    gcData.oldGen.head = null;
-    gcData.oldGen.count = 0;
-    gcData.cycleRoots.head = null;
-    gcData.cycleRoots.count = 0;
-
-    if (vm_h.vm.grayStack) |stack| {
-        mem_utils.c_free(@ptrCast(stack), @sizeOf(*Obj) * @as(usize, @intCast(vm_h.vm.grayCapacity)));
-        vm_h.vm.grayStack = null;
-        vm_h.vm.grayCapacity = 0;
-        vm_h.vm.grayCount = 0;
-    }
-}
-
-pub fn freeObjectList(list: *ObjectList) void {
-    // Clear the list without freeing objects (they're freed via vm.objects list)
-    list.head = null;
-    list.count = 0;
+    vm_h.vm.gc = .{};
 }
 
 pub fn freeObject(object: *Obj) void {
@@ -718,17 +386,8 @@ pub fn freeObject(object: *Obj) void {
         .OBJ_STRING => {
             const string: *object_h.ObjString = @ptrCast(@alignCast(object));
 
-            if (string.chars.len > 0) {
-                // Use the correct allocator based on how the chars were allocated
-                const chars_allocator = switch (string.chars_allocator_type) {
-                    .GPA => mem_utils.getAllocator(),
-                    .Arena => mem_utils.getVMArenaAllocator(),
-                };
-
-                // String chars were allocated with length + 1 for null terminator
-                // but stored as slice of length. We need to free the original allocation size.
-                const chars_with_null = string.chars.ptr[0 .. string.length + 1];
-                mem_utils.free(chars_allocator, chars_with_null);
+            if (string.allocation_len > 0) {
+                string.chars_allocator.free(string.chars.ptr[0..string.allocation_len]);
             }
 
             // The string object itself is always allocated with GPA via allocateObject
@@ -757,9 +416,6 @@ pub fn freeObject(object: *Obj) void {
             mem_utils.free(allocator, range_slice);
         },
         .OBJ_PAIR => {
-            const pair: *object_h.ObjPair = @ptrCast(@alignCast(object));
-            pair.key.release();
-            pair.value.release();
             const allocator = mem_utils.getAllocator();
             const pair_slice = @as([*]u8, @ptrCast(object))[0..@sizeOf(object_h.ObjPair)];
             mem_utils.free(allocator, pair_slice);
@@ -786,12 +442,6 @@ pub fn freeObject(object: *Obj) void {
 }
 
 pub fn blackenObject(object: *Obj) void {
-    if (debug_opts.log_gc) {
-        print("{p} blacken ", .{@as(*anyopaque, @ptrCast(object))});
-        value_h.printValue(value_h.Value.init_obj(object));
-        print("\n", .{});
-    }
-
     switch (object.*.type) {
         .OBJ_BOUND_METHOD => {
             const bound: *object_h.ObjBoundMethod = @ptrCast(@alignCast(object));
@@ -802,10 +452,10 @@ pub fn blackenObject(object: *Obj) void {
             // ObjRange has no GC-managed fields to mark
         },
         .OBJ_CLASS => {
-            var klass: *object_h.ObjClass = @ptrCast(@alignCast(object));
-            _ = &klass;
+            const klass: *object_h.ObjClass = @ptrCast(@alignCast(object));
             markObject(@ptrCast(@alignCast(klass.*.name)));
-            markTable(&klass.*.methods);
+            markTable(&klass.methods);
+            if (klass.superclass) |parent| markObject(&parent.obj);
         },
         .OBJ_CLOSURE => {
             const closure: *object_h.ObjClosure = @ptrCast(@alignCast(object));
@@ -819,7 +469,8 @@ pub fn blackenObject(object: *Obj) void {
         .OBJ_FUNCTION => {
             const function: *object_h.ObjFunction = @ptrCast(@alignCast(object));
             markObject(@ptrCast(@alignCast(function.*.name)));
-            markArray(&function.*.chunk.constants);
+            if (function.source_file) |file| markObject(&file.obj);
+            markArray(&function.chunk.constants);
         },
         .OBJ_INSTANCE => {
             const instance: *object_h.ObjInstance = @ptrCast(@alignCast(object));
@@ -863,7 +514,7 @@ pub fn blackenObject(object: *Obj) void {
             if (tensor.view_owner) |owner| markObject(@ptrCast(owner));
         },
 
-        else => {},
+        .OBJ_NATIVE, .OBJ_STRING => {},
     }
 }
 
@@ -888,83 +539,23 @@ pub fn markArray(array: *value_h.ValueArray) void {
     }
 }
 
-pub fn incrementalGC() void {
-    const INCREMENT_LIMIT: i32 = 500;
+test "allocation budget grows from surviving bytes with a minimum and saturation" {
+    try std.testing.expectEqual(minimum_budget, allocationBudget(0, 100));
+    try std.testing.expectEqual(2 * minimum_budget, allocationBudget(4 * minimum_budget, 50));
+    try std.testing.expectEqual(4 * minimum_budget, allocationBudget(4 * minimum_budget, 100));
+    try std.testing.expectEqual(minimum_budget, allocationBudget(4 * minimum_budget, 0));
+    try std.testing.expectEqual(std.math.maxInt(usize) / 2, allocationBudget(std.math.maxInt(usize), 50));
+    try std.testing.expectEqual(std.math.maxInt(usize), allocationBudget(std.math.maxInt(usize), 1000));
+}
 
-    var workDone: i32 = 0;
-    while (workDone < INCREMENT_LIMIT) {
-        switch (gcData.state) {
-            .GC_IDLE => {
-                gcData.state = .GC_MARK_ROOTS;
-                gcData.rootIndex = 0;
-                gcData.sweepingObject = null;
-            },
-            .GC_MARK_ROOTS => {
-                while ((gcData.rootIndex < vm_h.vm.stackTop) and (workDone < INCREMENT_LIMIT)) : (gcData.rootIndex +%= 1) {
-                    markValue(vm_h.vm.stack[gcData.rootIndex]);
-                    workDone += 1;
-                }
-                if (gcData.rootIndex >= vm_h.vm.stackTop) {
-                    for (0..@intCast(vm_h.vm.frameCount)) |i| {
-                        markObject(@ptrCast(@alignCast(vm_h.vm.frames[i].closure)));
-                    }
-                    markTable(&vm_h.vm.globals);
-                    markTable(&vm_h.vm.globalNames);
-                    markTable(&vm_h.vm.publicGlobals);
-                    markTable(&vm_h.vm.strings);
-                    markObject(@ptrCast(@alignCast(vm_h.vm.initString)));
-
-                    var upvalue: ?*object_h.ObjUpvalue = vm_h.vm.openUpvalues;
-
-                    while (upvalue) |current| {
-                        markObject(@ptrCast(@alignCast(current)));
-                        upvalue = current.next;
-                    }
-
-                    gcData.state = .GC_TRACING;
-                }
-            },
-            .GC_TRACING => {
-                while ((vm_h.vm.grayCount > 0) and (workDone < INCREMENT_LIMIT)) {
-                    vm_h.vm.grayCount -= 1;
-                    if (vm_h.vm.grayStack) |stack| {
-                        const object = stack[@intCast(vm_h.vm.grayCount)];
-                        blackenObject(@ptrCast(@alignCast(object)));
-                        workDone += 1;
-                    }
-                }
-                if (vm_h.vm.grayCount == 0) {
-                    gcData.state = .GC_SWEEPING;
-                    gcData.sweepingObject = vm_h.vm.objects;
-                }
-            },
-            .GC_SWEEPING => {
-                while ((gcData.sweepingObject != null) and (workDone < INCREMENT_LIMIT)) {
-                    if (gcData.sweepingObject) |current| {
-                        const next: ?*Obj = current.next;
-                        if (!current.isMarked) {
-                            freeObject(@ptrCast(@alignCast(current)));
-                            vm_h.vm.objects = next;
-                        } else {
-                            current.isMarked = false;
-                        }
-                        gcData.sweepingObject = next;
-                        workDone += 1;
-                    }
-                }
-                if (gcData.sweepingObject == null) {
-                    gcData.state = .GC_IDLE;
-                    // Safe calculation of nextGC
-                    if (vm_h.vm.bytesAllocated > std.math.maxInt(usize) / 2) {
-                        vm_h.vm.nextGC = std.math.maxInt(usize);
-                    } else {
-                        vm_h.vm.nextGC = vm_h.vm.bytesAllocated * 2;
-                    }
-                }
-            },
-        }
-        if (gcData.state == .GC_IDLE) {
-            break;
-        }
-    }
+test "trace census distinguishes pointer-free headers from reference-bearing headers" {
+    const string: Obj = .{ .type = .OBJ_STRING };
+    const list: Obj = .{ .type = .OBJ_LINKED_LIST };
+    var census: TraceCounts = .{};
+    census.count(&string);
+    census.count(&list);
+    try std.testing.expectEqual(@as(usize, 2), census.objects);
+    try std.testing.expectEqual(@as(usize, 2), census.small_objects);
+    try std.testing.expectEqual(@as(usize, 1), census.small_reference_objects);
+    try std.testing.expectEqual(@as(usize, 1), census.pointer_free_objects);
 }

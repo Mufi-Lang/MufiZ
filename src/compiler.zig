@@ -155,11 +155,39 @@ pub const ParseRule = struct {
     infix: ParseFn = null,
     precedence: Precedence,
 };
+const LintBinding = enum { variable, import };
+
+const LintImport = struct {
+    name: Token,
+    removal: ?execution.ByteSpan,
+    top_level: bool,
+    warn_unused: bool,
+};
+
+const lint_rules = @import("lint_rules.zig");
+const LintState = struct {
+    warnings: *execution.ExecutionContext,
+    imports: std.ArrayList(LintImport) = .empty,
+    global_references: std.StringHashMapUnmanaged(void) = .empty,
+    incomplete: bool = false,
+    locals: std.ArrayList(Token) = .empty,
+    conditions: std.ArrayList(lint_rules.ConditionPair) = .empty,
+    comparisons: std.ArrayList(lint_rules.Comparison) = .empty,
+    assignments: std.ArrayList(lint_rules.AssignmentPair) = .empty,
+    loop_assignments: std.ArrayList(execution.ByteSpan) = .empty,
+};
+
+var lint_state: ?*LintState = null;
+var lint_expression_start: ?Token = null;
+
 pub const Local = struct {
     name: Token,
     depth: i32,
     isCaptured: bool,
     isConst: bool = false,
+    lint_binding: ?LintBinding = null,
+    lint_read: bool = false,
+    lint_written: bool = false,
 };
 pub const Upvalue = struct {
     index: u8,
@@ -265,6 +293,93 @@ fn tokenByteSpan(token: *const Token) ?execution.ByteSpan {
     const length: usize = @intCast(token.length);
     if (length > end - at) return null;
     return .{ .start = at - start, .end = at - start + length };
+}
+
+fn lintSpan(first: Token, last: Token) ?execution.ByteSpan {
+    const start = tokenByteSpan(&first) orelse return null;
+    const end = tokenByteSpan(&last) orelse return null;
+    if (end.end < start.start) return null;
+    return .{ .start = start.start, .end = end.end };
+}
+
+fn lintWarning(token: Token, code: []const u8, message: []const u8, suggestion: ?execution.Suggestion) void {
+    const lint = lint_state orelse return;
+    const span = tokenByteSpan(&token) orelse return;
+    lint.warnings.addDiagnostic(.{
+        .code = code,
+        .severity = .warning,
+        .phase = .compile,
+        .message = message,
+        .path = parser.currentFile,
+        .line = @intCast(token.line),
+        .column = calculateTokenColumn(&token, scanner_h.getSourceStart()),
+        .byte_span = span,
+        .suggestions = if (suggestion) |fix| &.{fix} else &.{},
+    });
+}
+
+fn lintUnused(token: Token, binding: LintBinding, suggestion: ?execution.Suggestion) void {
+    if (lint_state == null or token.length <= 0 or token.start[0] == '_') return;
+    const name = token.start[0..@intCast(token.length)];
+    const message = std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "unused {s} `{s}`", .{ @tagName(binding), name }) catch {
+        lint_state.?.warnings.truncated = true;
+        return;
+    };
+    lintWarning(token, switch (binding) {
+        .variable => "UNUSED_VARIABLE",
+        .import => "UNUSED_IMPORT",
+    }, message, suggestion);
+}
+
+fn lintLocal(token: Token, binding: LintBinding) void {
+    if (lint_state == null or current.?.scopeDepth == 0 or parser.hadError) return;
+    const local = &current.?.locals[@intCast(current.?.localCount - 1)];
+    if (local.name.start == token.start) local.lint_binding = binding;
+}
+
+fn lintImport(token: Token, removal: ?execution.ByteSpan, warn_unused: bool) void {
+    const lint = lint_state orelse return;
+    lint.imports.append(compiler_arena.getCompilerAllocator(), .{
+        .name = token,
+        .removal = removal,
+        .top_level = current.?.type_ == .TYPE_SCRIPT and current.?.scopeDepth == 0,
+        .warn_unused = warn_unused,
+    }) catch {
+        lint.incomplete = true;
+    };
+}
+
+fn lintSource() []const u8 {
+    const start = scanner_h.getSourceStart();
+    return start[0 .. @intFromPtr(scanner_h.scanner.source_end) - @intFromPtr(start)];
+}
+
+fn lintPrefixFix(local: Local) ?execution.Suggestion {
+    // Write-only bindings still have references, so a declaration-only edit would break them.
+    if (local.lint_written or local.name.length <= 0 or local.name.start[0] == '_') return null;
+    const span = tokenByteSpan(&local.name) orelse return null;
+    const replacement = std.fmt.allocPrint(compiler_arena.getCompilerAllocator(), "_{s}", .{lintSource()[span.start..span.end]}) catch return null;
+    // Conservatively avoid introducing a name that could collide with or capture another reference.
+    if (std.mem.indexOf(u8, lintSource(), replacement) != null) return null;
+    return .{ .message = "Prefix the unused binding with an underscore", .fix = replacement, .edit = span };
+}
+
+fn lintUnusedLocal(local: Local) void {
+    if (local.lint_binding) |binding| {
+        if (!local.lint_read) lintUnused(local.name, binding, lintPrefixFix(local));
+    }
+}
+
+fn lintImportRemoval(first: Token, second: Token, remove_first: bool) ?execution.ByteSpan {
+    const left = tokenByteSpan(&first) orelse return null;
+    const right = tokenByteSpan(&second) orelse return null;
+    if (left.end > right.start) return null;
+    // Keep comments and multiline layout intact.
+    if (!std.mem.eql(u8, std.mem.trim(u8, lintSource()[left.end..right.start], " \t"), ",")) return null;
+    return if (remove_first)
+        .{ .start = left.start, .end = right.start }
+    else
+        .{ .start = left.end, .end = right.end };
 }
 
 pub fn errorAt(token: *Token, message: [*]const u8) void {
@@ -542,6 +657,8 @@ pub fn initCompiler(compiler: *Compiler, type_: FunctionType) void {
     // Create first local slot - used for 'self' in methods
     const local: *Local = &current.?.locals[0];
     current.?.localCount = 1;
+    local.lint_read = false;
+    local.lint_written = false;
 
     if (type_ == .TYPE_METHOD or type_ == .TYPE_INITIALIZER) {
         // For methods, initialize first local as 'self'
@@ -569,6 +686,9 @@ pub fn endCompiler() *ObjFunction {
         }
     }
 
+    if (lint_state != null) {
+        for (current.?.locals[1..@intCast(current.?.localCount)]) |local| lintUnusedLocal(local);
+    }
     current = current.?.enclosing;
     return function_1;
 }
@@ -578,7 +698,9 @@ pub fn beginScope() void {
 pub fn endScope() void {
     current.?.scopeDepth -= 1;
     while ((current.?.localCount > 0) and (current.?.locals[@as(c_uint, @intCast(current.?.localCount - 1))].depth > current.?.scopeDepth)) {
-        if (current.?.locals[@as(c_uint, @intCast(current.?.localCount - 1))].isCaptured) {
+        const local = current.?.locals[@intCast(current.?.localCount - 1)];
+        if (lint_state != null) lintUnusedLocal(local);
+        if (local.isCaptured) {
             emitByte(@intFromEnum(OpCode.OP_CLOSE_UPVALUE));
         } else {
             emitByte(@intFromEnum(OpCode.OP_POP));
@@ -589,7 +711,7 @@ pub fn endScope() void {
 pub fn expression() void {
     parsePrecedence(PREC_ASSIGNMENT);
 }
-pub fn statement() void {
+fn statement() bool {
     switch (parser.current.type) {
         .TOKEN_PRINT => {
             advance();
@@ -605,19 +727,22 @@ pub fn statement() void {
         },
         .TOKEN_IF => {
             advance();
-            ifStatement();
+            return ifStatement(null);
         },
         .TOKEN_RETURN => {
             advance();
             returnStatement();
+            return true;
         },
         .TOKEN_BREAK => {
             advance();
             breakStatement();
+            return true;
         },
         .TOKEN_CONTINUE => {
             advance();
             continueStatement();
+            return true;
         },
         .TOKEN_SWITCH => {
             advance();
@@ -630,13 +755,27 @@ pub fn statement() void {
         .TOKEN_LEFT_BRACE => {
             advance();
             beginScope();
-            block();
+            const exits = block();
             endScope();
+            return exits;
         },
-        else => expressionStatement(),
+        else => {
+            const first = parser.current;
+            expressionStatement();
+            if (lint_state) |state| {
+                if (current.?.innermostLoop != null and first.type == .TOKEN_IDENTIFIER) {
+                    if (lintSpan(first, parser.previous)) |span|
+                        state.loop_assignments.append(compiler_arena.getCompilerAllocator(), span) catch {
+                            state.incomplete = true;
+                        };
+                }
+            }
+        },
     }
+    return false;
 }
-pub fn declaration() void {
+fn declaration() bool {
+    var exits = false;
     if (match(.TOKEN_PUB)) {
         pubDeclaration();
     } else if (match(.TOKEN_CLASS)) {
@@ -654,11 +793,12 @@ pub fn declaration() void {
     } else if (match(.TOKEN_FROM)) {
         fromImportStatement();
     } else {
-        statement();
+        exits = statement();
     }
     if (parser.panicMode) {
         synchronize();
     }
+    return exits;
 }
 pub fn getRule(type_: TokenType) ParseRule {
     return switch (type_) {
@@ -758,6 +898,11 @@ pub fn getRule(type_: TokenType) ParseRule {
 }
 
 pub fn parsePrecedence(precedence: Precedence) void {
+    const previous_start = lint_expression_start;
+    if (lint_state != null) lint_expression_start = parser.current;
+    defer if (lint_state != null) {
+        lint_expression_start = previous_start;
+    };
     advance();
     const prefixRule: ParseFn = getRule(parser.previous.type).prefix;
 
@@ -845,14 +990,17 @@ pub fn addUpvalue(compiler: *Compiler, index_1: u8, isLocal: bool) i32 {
         break :blk tmp;
     };
 }
-pub fn resolveUpvalue(compiler: *Compiler, name: *Token) i32 {
+fn resolveUpvalue(compiler: *Compiler, name: *Token, lint_read: bool) i32 {
     if (compiler.*.enclosing == null) return -1;
     const local: i32 = resolveLocal(compiler.*.enclosing.?, name);
     if (local != -1) {
-        compiler.*.enclosing.?.locals[@as(c_uint, @intCast(local))].isCaptured = true;
+        const captured = &compiler.enclosing.?.locals[@intCast(local)];
+        captured.isCaptured = true;
+        captured.lint_read = captured.lint_read or lint_read;
+        captured.lint_written = captured.lint_written or (lint_state != null and !lint_read);
         return addUpvalue(compiler, @as(u8, @bitCast(@as(i8, @truncate(local)))), true);
     }
-    const upvalue: i32 = resolveUpvalue(compiler.*.enclosing.?, name);
+    const upvalue: i32 = resolveUpvalue(compiler.*.enclosing.?, name, lint_read);
     if (upvalue != -1) {
         return addUpvalue(compiler, @as(u8, @bitCast(@as(i8, @truncate(upvalue)))), false);
     }
@@ -889,6 +1037,14 @@ fn addLocalWithConst(name: Token, isConst: bool) void {
     local.*.depth = -1;
     local.*.isCaptured = false;
     local.*.isConst = isConst;
+    local.*.lint_binding = null;
+    local.*.lint_read = false;
+    local.*.lint_written = false;
+    if (lint_state) |state| {
+        if (tokenByteSpan(&name) != null) state.locals.append(compiler_arena.getCompilerAllocator(), name) catch {
+            state.incomplete = true;
+        };
+    }
 
     // Track this variable for suggestion system
     const varName = name.start[0..@intCast(name.length)];
@@ -1128,9 +1284,28 @@ pub fn and_(canAssign: bool) void {
 }
 pub fn binary(canAssign: bool) void {
     _ = canAssign;
-    const operatorType: TokenType = parser.previous.type;
+    const operator = parser.previous;
+    const operatorType = operator.type;
+    const left_start = lint_expression_start;
+    const right_start = parser.current;
     const rule: ParseRule = getRule(operatorType);
     parsePrecedence(rule.precedence +% 1);
+    if (lint_state) |state| {
+        if (operatorType == .TOKEN_EQUAL_EQUAL or operatorType == .TOKEN_BANG_EQUAL) {
+            const left = tokenByteSpan(&(left_start orelse unreachable));
+            const op = tokenByteSpan(&operator);
+            const right = lintSpan(right_start, parser.previous);
+            if (left != null and op != null and right != null)
+                state.comparisons.append(compiler_arena.getCompilerAllocator(), .{
+                    .left = .{ .start = left.?.start, .end = op.?.start },
+                    .operator = op.?,
+                    .right = right.?,
+                    .equal = operatorType == .TOKEN_EQUAL_EQUAL,
+                }) catch {
+                    state.incomplete = true;
+                };
+        }
+    }
 
     switch (operatorType) {
         .TOKEN_BANG_EQUAL => emitByte(@intFromEnum(OpCode.OP_NOT_EQUAL)),
@@ -1819,6 +1994,7 @@ pub fn namedVariable(name: Token, canAssign: bool) void {
     var setOp: u8 = undefined;
     var arg: i32 = resolveLocal(current.?, @constCast(&name));
     var isLocal: bool = false;
+    const lint_read = lint_state != null and !(canAssign and check(.TOKEN_EQUAL));
 
     const name_slice = name.start[0..@intCast(name.length)];
 
@@ -1826,13 +2002,21 @@ pub fn namedVariable(name: Token, canAssign: bool) void {
         getOp = @intFromEnum(OpCode.OP_GET_LOCAL);
         setOp = @intFromEnum(OpCode.OP_SET_LOCAL);
         isLocal = true;
+        const local = &current.?.locals[@intCast(arg)];
+        local.lint_read = local.lint_read or lint_read;
+        local.lint_written = local.lint_written or (lint_state != null and !lint_read);
     } else if ((blk: {
-        arg = resolveUpvalue(current.?, @constCast(&name));
+        arg = resolveUpvalue(current.?, @constCast(&name), lint_read);
         break :blk arg;
     }) != -1) {
         getOp = @intFromEnum(OpCode.OP_GET_UPVALUE);
         setOp = @intFromEnum(OpCode.OP_SET_UPVALUE);
     } else {
+        if (lint_state) |lint| {
+            lint.global_references.put(compiler_arena.getCompilerAllocator(), name_slice, {}) catch {
+                lint.incomplete = true;
+            };
+        }
         const name_idx = identifierConstant(@constCast(&name));
         const name_str_val = currentChunk().constants.values[name_idx];
         const name_obj = @as(*object_h.ObjString, @ptrCast(@alignCast(name_str_val.as.obj)));
@@ -2062,11 +2246,43 @@ pub fn unary(canAssign: bool) void {
     if (features.constant_folding) _ = foldUnary(operatorType);
 }
 
-pub fn block() void {
+fn block() bool {
+    var terminated = false;
+    var warned = false;
+    var previous: ?execution.ByteSpan = null;
     while (!check(.TOKEN_RIGHT_BRACE) and !check(.TOKEN_EOF)) {
-        declaration();
+        const first = parser.current;
+        if (lint_state != null and terminated and !warned) {
+            lintWarning(first, "UNREACHABLE_CODE", "unreachable code after unconditional control transfer", null);
+            warned = true;
+        }
+        // Capture only adjacent declarations in this exact statement list.
+        if (lint_state) |state| {
+            if (previous) |span| {
+                if (first.type == .TOKEN_IDENTIFIER) {
+                    for (current.?.locals[1..@intCast(current.?.localCount)]) |local| {
+                        var token = first;
+                        var name = local.name;
+                        if (!identifiersEqual(&token, &name)) continue;
+                        if (tokenByteSpan(&first)) |start|
+                            state.assignments.append(compiler_arena.getCompilerAllocator(), .{ .earlier = span, .later = start.start }) catch {
+                                state.incomplete = true;
+                            };
+                        break;
+                    }
+                }
+            }
+        }
+        const exits = declaration();
+        if (lint_state != null and !terminated and !exits and
+            (first.type == .TOKEN_IDENTIFIER or first.type == .TOKEN_VAR))
+            previous = lintSpan(first, parser.previous)
+        else
+            previous = null;
+        terminated = terminated or exits;
     }
     consume(.TOKEN_RIGHT_BRACE, "Expect '}' after block.");
+    return terminated;
 }
 pub fn function(type_: FunctionType) void {
     var compiler: Compiler = undefined;
@@ -2080,13 +2296,14 @@ pub fn function(type_: FunctionType) void {
                 errorAtCurrent("Can't have more than 255 parameters.");
             }
             const constant = parseVariable("Expect parameter name.");
+            lintLocal(parser.previous, .variable);
             defineVariable(constant);
             if (!match(.TOKEN_COMMA)) break;
         }
     }
     consume(.TOKEN_RIGHT_PAREN, "Expect ')' after parameters.");
     consume(.TOKEN_LEFT_BRACE, "Expect '{' before function body.");
-    block();
+    _ = block();
     const function_1 = endCompiler();
     emitBytes(@intFromEnum(OpCode.OP_CLOSURE), makeConstant(Value.init_obj(@ptrCast(function_1))));
     var i: i32 = 0;
@@ -2193,6 +2410,7 @@ pub fn moduleImportStatement() void {
 
     // If there's an alias, emit it too
     if (alias) |aliasToken| {
+        lintImport(aliasToken, null, true);
         var mutableAliasToken = aliasToken;
         const aliasConstant = identifierConstant(&mutableAliasToken);
         declareVariable();
@@ -2204,6 +2422,7 @@ pub fn moduleImportStatement() void {
             markInitialized();
         }
     } else {
+        lintImport(moduleName, null, false);
         emitBytes(@intFromEnum(OpCode.OP_IMPORT_MODULE), nameConstant);
     }
 }
@@ -2232,6 +2451,7 @@ pub fn fileImportStatement() void {
     emitByte(@intFromEnum(OpCode.OP_POP));
 
     if (alias) |aliasToken| {
+        lintImport(aliasToken, null, true);
         // import "file.mufi" as helpers;
         // Now create a module object with only pub members from the already-executed file
         const aliasConstant = makeConstant(makeStringValue(aliasToken.start, @intCast(aliasToken.length)));
@@ -2255,8 +2475,9 @@ pub fn fromImportStatement() void {
 
     consume(.TOKEN_IMPORT, "Expect 'import' after module name.");
 
-    // Parse list of function names
-    var count: u8 = 0; // Track number of imports (reserved for future validation/limits)
+    const can_remove_member = lint_state != null and
+        @import("module_registry.zig").isBuiltInModule(moduleName.start[0..@intCast(moduleName.length)]);
+    var previous_name: ?Token = null;
     while (true) {
         consume(.TOKEN_IDENTIFIER, "Expect function name.");
         const funcName = parser.previous;
@@ -2269,11 +2490,18 @@ pub fn fromImportStatement() void {
         emitByte(moduleConstant);
         emitByte(funcConstant);
 
-        count += 1;
-
-        if (!match(.TOKEN_COMMA)) {
-            break;
-        }
+        const has_next = match(.TOKEN_COMMA);
+        const removal = if (!can_remove_member)
+            null
+        else if (has_next)
+            lintImportRemoval(funcName, parser.current, true)
+        else if (previous_name) |previous|
+            lintImportRemoval(previous, funcName, false)
+        else
+            null;
+        lintImport(funcName, removal, true);
+        if (!has_next) break;
+        previous_name = funcName;
     }
 
     consume(.TOKEN_SEMICOLON, "Expect ';' after import statement.");
@@ -2301,6 +2529,7 @@ pub fn fromFileImportStatement() void {
     while (true) {
         consume(.TOKEN_IDENTIFIER, "Expect function name.");
         const funcName = parser.previous;
+        lintImport(funcName, null, true);
 
         const pathConst = makeConstant(makeStringValue(pathStart, @intCast(pathLength)));
         const funcConst = makeConstant(makeStringValue(funcName.start, @intCast(funcName.length)));
@@ -2467,6 +2696,7 @@ pub fn funDeclaration() void {
 }
 pub fn varDeclaration() void {
     const global = parseVariable("Expect variable name.");
+    lintLocal(parser.previous, .variable);
 
     // Check for optional type annotation: ": typename"
     if (match(.TOKEN_COLON)) {
@@ -2514,6 +2744,7 @@ pub fn symDeclaration() void {
 
 pub fn constDeclaration() void {
     const global = parseConstVariable("Expect constant name.");
+    lintLocal(parser.previous, .variable);
 
     // Constants MUST be initialized
     if (!match(.TOKEN_EQUAL)) {
@@ -2569,7 +2800,7 @@ pub fn forStatement() void {
         loop.start = incrementStart; // Update loop start for continue to jump to increment
         patchJump(bodyJump);
     }
-    statement();
+    _ = statement();
     emitLoop(loopStart);
     if (exitJump != -1) {
         patchJump(exitJump);
@@ -2620,6 +2851,7 @@ pub fn foreachStatement() void {
     // Declare the loop item variable
     const itemSlot = current.?.localCount;
     addLocal(itemName);
+    lintLocal(itemName, .variable);
     markInitialized();
     emitByte(@intFromEnum(OpCode.OP_NIL));
 
@@ -2650,7 +2882,7 @@ pub fn foreachStatement() void {
     current.?.innermostLoop = &loop;
 
     // Execute the loop body
-    statement();
+    _ = statement();
 
     // Continue point: increment index (continue jumps here)
     const incrementStart: i32 = @intCast(currentChunk().*.count);
@@ -2686,20 +2918,41 @@ pub fn foreachStatement() void {
     endScope();
 }
 
-pub fn ifStatement() void {
+const LintCondition = struct { span: execution.ByteSpan, previous: ?*const LintCondition };
+
+fn ifStatement(previous: ?*const LintCondition) bool {
     consume(.TOKEN_LEFT_PAREN, "Expect '(' after 'if'.");
+    const start = parser.current;
     expression();
+    const condition = lintSpan(start, parser.previous);
     consume(.TOKEN_RIGHT_PAREN, "Expect ')' after condition.");
+    if (lint_state) |state| {
+        if (condition) |span| {
+            var parent = previous;
+            while (parent) |earlier| : (parent = earlier.previous) {
+                state.conditions.append(compiler_arena.getCompilerAllocator(), .{ .earlier = earlier.span, .later = span }) catch {
+                    state.incomplete = true;
+                };
+            }
+        }
+    }
     const thenJump = emitJump(@intFromEnum(OpCode.OP_JUMP_IF_FALSE));
     emitByte(@intFromEnum(OpCode.OP_POP));
-    statement();
+    const then_exits = statement();
     const elseJump = emitJump(@intFromEnum(OpCode.OP_JUMP));
     patchJump(thenJump);
     emitByte(@intFromEnum(OpCode.OP_POP));
+    var else_exits = false;
     if (match(.TOKEN_ELSE)) {
-        statement();
+        if (lint_state != null and condition != null and match(.TOKEN_IF)) {
+            const chain: LintCondition = .{ .span = condition.?, .previous = previous };
+            else_exits = ifStatement(&chain);
+        } else {
+            else_exits = statement();
+        }
     }
     patchJump(elseJump);
+    return then_exits and else_exits;
 }
 pub fn printStatement() void {
     expression();
@@ -2754,7 +3007,7 @@ pub fn whileStatement() void {
     consume(.TOKEN_RIGHT_PAREN, "Expect ')' after condition.");
     const exitJump = emitJump(@intFromEnum(OpCode.OP_JUMP_IF_FALSE));
     emitByte(@intFromEnum(OpCode.OP_POP));
-    statement();
+    _ = statement();
     emitLoop(loopStart);
     patchJump(exitJump);
     emitByte(@intFromEnum(OpCode.OP_POP));
@@ -2830,7 +3083,7 @@ fn parseSwitchCaseBody(endJumps: *[256]i32, endJumpCount: *usize) void {
                 recordEndJump(endJumps, endJumpCount);
                 break;
             } else {
-                statement();
+                _ = statement();
             }
         }
         consume(.TOKEN_RIGHT_BRACE, "Expect '}' after case body.");
@@ -2891,7 +3144,7 @@ pub fn switchStatement() void {
             // Parse default body
             if (match(.TOKEN_LEFT_BRACE)) {
                 beginScope();
-                block();
+                _ = block();
                 endScope();
             } else {
                 expression();
@@ -3005,6 +3258,16 @@ pub fn compile(source: [*]const u8, file_path: ?[]const u8) ?*ObjFunction {
     // Initialize compiler arena for temporary allocations
     compiler_arena.initCompilerArena();
     defer compiler_arena.deinitCompilerArena();
+    var lint: LintState = undefined;
+    const previous_lint = lint_state;
+    lint_state = null;
+    defer lint_state = previous_lint;
+    if (execution.active) |context| {
+        if (context.lint_warnings) |warnings| {
+            lint = .{ .warnings = warnings };
+            lint_state = &lint;
+        }
+    }
 
     // NOTE: Removed resetGlobals() - it was clearing stdlib functions!
     // TODO: Implement proper separation between stdlib and user globals
@@ -3093,8 +3356,45 @@ pub fn compile(source: [*]const u8, file_path: ?[]const u8) ?*ObjFunction {
     parser.panicMode = false;
     advance();
     while (!match(.TOKEN_EOF)) {
-        declaration();
+        _ = declaration();
     }
     const function_1 = endCompiler();
+    if (!parser.hadError) {
+        if (lint_state) |state| {
+            if (state.incomplete) {
+                state.warnings.truncated = true;
+            } else {
+                for (state.locals.items) |local| {
+                    for (state.imports.items) |item| {
+                        if (!item.top_level or @intFromPtr(item.name.start) >= @intFromPtr(local.start)) continue;
+                        var name = item.name;
+                        var binding = local;
+                        if (!identifiersEqual(&name, &binding)) continue;
+                        lintWarning(local, "SHADOWED_IMPORT", "local binding shadows an imported name",
+                            .{ .message = "Rename the local binding to keep the import accessible." });
+                        break;
+                    }
+                }
+                lint_rules.run(compiler_arena.getCompilerAllocator(), lintSource(), parser.currentFile, state.warnings, .{
+                    .conditions = state.conditions.items,
+                    .comparisons = state.comparisons.items,
+                    .assignments = state.assignments.items,
+                    .loop_assignments = state.loop_assignments.items,
+                    .locals = state.locals.items,
+                }) catch {
+                    state.warnings.truncated = true;
+                };
+                for (state.imports.items) |item| {
+                    const name = item.name.start[0..@intCast(item.name.length)];
+                    if (!item.warn_unused or state.global_references.contains(name)) continue;
+                    const suggestion: ?execution.Suggestion = if (item.removal) |span|
+                        .{ .message = "Remove the unused import from the list", .fix = "", .edit = span }
+                    else
+                        null;
+                    lintUnused(item.name, .import, suggestion);
+                }
+            }
+        }
+    }
     return if (parser.hadError) null else function_1;
 }

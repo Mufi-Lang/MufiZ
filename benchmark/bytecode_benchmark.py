@@ -58,18 +58,21 @@ def check_output(command, code, stdout, stderr):
     return stdout, stderr
 
 
-def sample(command):
+def sample(command, *, stdin=None):
     start = time.perf_counter()
-    result = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=TIMEOUT)
+    result = subprocess.run(command, cwd=ROOT, input=stdin, capture_output=True, timeout=TIMEOUT)
     elapsed = time.perf_counter() - start
     return elapsed, check_output(command, result.returncode, result.stdout, result.stderr)
 
 
-def sample_peak_rss(command):
+def sample_peak_rss(command, *, stdin=None):
     # Separate the RSS runs from timing. File-backed streams allow the child
     # to complete while wait4 collects its per-process resource usage.
-    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-        with subprocess.Popen(command, cwd=ROOT, stdout=stdout, stderr=stderr) as process:
+    with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        if stdin is not None:
+            source.write(stdin)
+            source.seek(0)
+        with subprocess.Popen(command, cwd=ROOT, stdin=source if stdin is not None else None, stdout=stdout, stderr=stderr) as process:
             deadline = time.monotonic() + TIMEOUT
             while True:
                 pid, status, usage = os.wait4(process.pid, os.WNOHANG)

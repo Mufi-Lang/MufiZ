@@ -238,9 +238,7 @@ pub fn tableDelete(table: *Table, key: ?*ObjString) bool {
     }
 
     // Mark as tombstone
-    entry.key = null;
-    entry.deleted = true;
-    table.count -= 1;
+    removeEntry(table, entry);
 
     return true;
 }
@@ -285,15 +283,21 @@ pub fn tableFindString(table: *Table, chars: [*]const u8, length: usize, hash: u
     return null;
 }
 
-pub fn tableRemoveWhite(table: *Table) void {
-    if (table.entries == null) return;
+fn removeEntry(table: *Table, entry: *Entry) void {
+    entry.* = Entry.init();
+    entry.deleted = true;
+    table.count -= 1;
+}
 
-    for (0..table.capacity) |i| {
-        const entry = &table.entries.?[i];
-        if (entry.isActive() and !entry.key.?.obj.isMarked) {
-            _ = tableDelete(table, entry.key);
-        }
+pub fn tableRemoveWhite(table: *Table) void {
+    const entries = table.entries orelse return;
+    var tombstones: usize = 0;
+    for (entries[0..table.capacity]) |*entry| {
+        if (entry.isActive() and !entry.key.?.obj.isMarked) removeEntry(table, entry);
+        if (entry.isTombstone()) tombstones += 1;
     }
+    // Keep misses cheap when the weak table has seen many short-lived strings.
+    if (tombstones >= table.capacity / 4) adjustCapacity(table, @intCast(table.capacity));
 }
 
 inline fn markValue(value: Value) void {
@@ -305,10 +309,10 @@ pub fn markTable(table: *Table) void {
 
     for (0..table.capacity) |i| {
         const entry = &table.entries.?[i];
-        if (entry.key) |key| {
-            markObject(@ptrCast(key));
+        if (entry.isActive()) {
+            markObject(@ptrCast(entry.key.?));
+            markValue(entry.value);
         }
-        markValue(entry.value);
     }
 }
 

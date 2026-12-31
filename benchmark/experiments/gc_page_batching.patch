@@ -1,0 +1,85 @@
+--- a/src/memory.zig
++++ b/src/memory.zig
+@@ -19,8 +19,17 @@
+ const minimum_budget = 1024 * 1024;
+ pub const default_growth_percent: u16 = 50;
+ 
++// Experimental direct-mapped queues group small gray objects by 4 KiB address page.
++const page_slot_count = 64;
++const PageBatch = struct {
++    page: usize = 0,
++    head: ?*Obj = null,
++};
++
+ pub const Collector = struct {
+     gray_head: ?*Obj = null,
++    page_batches: [page_slot_count]PageBatch = @splat(.{}),
++    pending_pages: u64 = 0,
+     requested: bool = false,
+     collecting: bool = false,
+     allocated_since_collection: usize = 0,
+@@ -66,8 +75,23 @@
+     const obj = object orelse return;
+     if (obj.isMarked) return;
+     obj.isMarked = true;
+-    obj.gray_next = vm_h.vm.gc.gray_head;
+-    vm_h.vm.gc.gray_head = obj;
++    const gc = &vm_h.vm.gc;
++    if (objectBytes(obj.type) <= 128) {
++        const page = @intFromPtr(obj) >> 12;
++        const index: u6 = @truncate(page);
++        const batch = &gc.page_batches[index];
++        const pending = @as(u64, 1) << index;
++        if (gc.pending_pages & pending == 0 or batch.page == page) {
++            batch.page = page;
++            obj.gray_next = batch.head;
++            batch.head = obj;
++            gc.pending_pages |= pending;
++            return;
++        }
++    }
++
++    obj.gray_next = gc.gray_head;
++    gc.gray_head = obj;
+ }
+ 
+ pub fn markValue(value: Value) void {
+@@ -111,10 +135,25 @@
+     const roots_start = if (profiling) profile.now() else 0;
+     markRoots();
+     const trace_start = if (profiling) profile.now() else 0;
+-    while (gc.gray_head) |obj| {
+-        gc.gray_head = obj.gray_next;
+-        obj.gray_next = null;
+-        blackenObject(obj);
++    var batches: usize = 0;
++    var batched_objects: usize = 0;
++    while (gc.pending_pages != 0 or gc.gray_head != null) {
++        if (gc.pending_pages != 0) {
++            const index: u6 = @intCast(@ctz(gc.pending_pages));
++            const batch = &gc.page_batches[index];
++            if (profiling) batches += 1;
++            while (batch.head) |obj| {
++                batch.head = obj.gray_next;
++                obj.gray_next = null;
++                if (profiling) batched_objects += 1;
++                blackenObject(obj);
++            }
++            gc.pending_pages &= ~(@as(u64, 1) << index);
++        } else if (gc.gray_head) |obj| {
++            gc.gray_head = obj.gray_next;
++            obj.gray_next = null;
++            blackenObject(obj);
++        }
+     }
+     const sweep_start = if (profiling) profile.now() else 0;
+     // The intern table is weak. Remove dead entries while their keys are valid.
+@@ -166,6 +205,8 @@
+             .root_ns = profile.elapsed(roots_start, trace_start),
+             .trace_ns = profile.elapsed(trace_start, sweep_start),
+             .trace_counts = trace_counts,
++            .page_batches = batches,
++            .page_batched_objects = batched_objects,
+             .sweep_ns = profile.elapsed(sweep_start, end),
+             .pause_ns = profile.elapsed(roots_start, end),
+         });

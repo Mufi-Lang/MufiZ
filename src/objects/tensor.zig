@@ -221,6 +221,7 @@ pub const Tensor = struct {
         tensor.mask_data = mask;
         tensor.growable_buffer = null;
         tensor.view_owner = null;
+        @import("../memory.zig").noteAllocation((shape.len + stride.len) * @sizeOf(usize) +| (data.len *| @sizeOf(f64)) +| mask.len);
         return tensor;
     }
 
@@ -242,6 +243,7 @@ pub const Tensor = struct {
         view.mask_data = if (self.dtype == .boolean) self.mask_data[start..][0..columns] else &.{};
         view.growable_buffer = null;
         view.view_owner = self;
+        @import("../memory.zig").noteAllocation((shape.len + stride.len) * @sizeOf(usize));
         return view;
     }
 
@@ -268,6 +270,7 @@ pub const Tensor = struct {
         const capacity = @max(needed, @min(max_capacity, @max(8, buffer.len +| (buffer.len / 2))));
         const length = self.data.len;
         self.growable_buffer = try mem_utils.getAllocator().realloc(buffer, capacity);
+        @import("../memory.zig").noteAllocation((capacity - buffer.len) * @sizeOf(f64));
         self.setGrowableLength(length);
     }
 

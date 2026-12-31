@@ -7,7 +7,13 @@ pub const Args = struct {
     version: bool = false,
     run: ?[]const u8 = null,
     repl: bool = false,
+    lsp: bool = false,
+    gc_stats: ?[]const u8 = null,
+    gc_growth: ?u16 = null,
     fmt: ?[]const u8 = null,
+    lint: bool = false,
+    lint_path: ?[]const u8 = null,
+    fix: bool = false,
     analyze_bytecode: ?[]const u8 = null,
     trace_sequences: ?[]const u8 = null,
     diagnostics_json: bool = false,
@@ -41,6 +47,18 @@ pub fn parseArgs(argv: []const []const u8) !Args {
             i += 1;
             if (i == argv.len) return error.MissingOutputPath;
             args.output_file = argv[i];
+        } else if (options and mem.eql(u8, arg, "--gc-growth")) {
+            i += 1;
+            if (i == argv.len) return error.MissingGcGrowth;
+            const percent = std.fmt.parseInt(u16, argv[i], 10) catch return error.InvalidGcGrowth;
+            if (percent > 1000) return error.InvalidGcGrowth;
+            args.gc_growth = percent;
+        } else if (options and mem.eql(u8, arg, "--gc-stats")) {
+            i += 1;
+            if (i == argv.len) return error.MissingOutputPath;
+            args.gc_stats = argv[i];
+        } else if (options and mem.eql(u8, arg, "--fix")) {
+            args.fix = true;
         } else if (options and mem.eql(u8, arg, "--diagnostics=json")) {
             args.diagnostics_json = true;
         } else if (options and mem.startsWith(u8, arg, "-")) {
@@ -60,10 +78,15 @@ pub fn parseArgs(argv: []const []const u8) !Args {
         if (!first_is_literal and mem.eql(u8, first, "fmt")) {
             if (operand_count != 2) return error.MissingScriptPath;
             args.fmt = operands[1];
+        } else if (!first_is_literal and mem.eql(u8, first, "lint")) {
+            args.lint = true;
+            if (operand_count == 2) args.lint_path = operands[1];
         } else {
             if (operand_count != 1) return error.UnexpectedArgument;
             if (!first_is_literal and mem.eql(u8, first, "repl")) {
                 args.repl = true;
+            } else if (!first_is_literal and mem.eql(u8, first, "lsp")) {
+                args.lsp = true;
             } else {
                 args.run = first;
             }
@@ -74,7 +97,12 @@ pub fn parseArgs(argv: []const []const u8) !Args {
         @intFromBool(args.analyze_bytecode != null) +
         @intFromBool(args.trace_sequences != null);
     if (action_count > 1) return error.ConflictingCommands;
-    if (args.diagnostics_json and args.run == null) return error.ExpectedScriptRun;
+    if (args.gc_stats != null and args.output_file != null and mem.eql(u8, args.gc_stats.?, args.output_file.?)) return error.ConflictingOutputPaths;
+    if ((args.gc_stats != null or args.gc_growth != null) and args.run == null and !args.repl and !args.lsp) return error.ExpectedGcProfileCommand;
+    if (args.lsp and args.output_file != null) return error.UnexpectedOutputFile;
+    if (args.fix and !args.lint) return error.ExpectedLintCommand;
+    if (args.lint and args.output_file != null) return error.UnexpectedOutputFile;
+    if (args.diagnostics_json and args.run == null and !args.lint) return error.ExpectedScriptRun;
     return args;
 }
 
@@ -85,6 +113,7 @@ pub fn printHelp() void {
         \\USAGE:
         \\    mufiz [OPTIONS] <file.mufi>
         \\    mufiz fmt <file.mufi|dir>     Format a file or walk a directory recursively
+        \\    mufiz lint [file.mufi] [--fix] Check a file or the current project and optionally apply verified quick fixes
         \\    mufiz repl                    Start the interactive REPL
         \\
         \\OPTIONS:
@@ -93,6 +122,8 @@ pub fn printHelp() void {
         \\    --analyze-bytecode <str>     Report bytecode size and instruction frequencies
         \\    --trace-sequences <str>      Trace instruction sequences for optimization analysis
         \\    --diagnostics=json          Write structured script diagnostics to stderr
+        \\    --gc-growth <percent>        Allocation allowance as a percentage of live heap (0–1000)
+        \\    --gc-stats <path>            Write a JSON Lines GC profile for a script, REPL, or language-server session
         \\    --output-file <path>         Write script output and opcode traces to a file
     ;
     std.debug.print("{s}\n", .{help_text});

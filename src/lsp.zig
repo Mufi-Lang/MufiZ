@@ -172,9 +172,14 @@ const Server = struct {
     fn diagnose(self: *Server, a: Allocator, uri: []const u8, doc: Document) !void {
         var context = mufiz.ExecutionContext.init(a);
         defer context.deinit();
+        var warnings = mufiz.ExecutionContext.init(a);
+        defer warnings.deinit();
+        context.lint_warnings = &warnings;
         const path = symbols.pathFromUri(a, uri) catch uri;
         var diagnostics: std.ArrayList(LspDiagnostic) = .empty;
-        mufiz.checkWithContext(&context, .{ .path = path, .bytes = doc.text }) catch |err| {
+        const records = if (mufiz.checkWithContext(&context, .{ .path = path, .bytes = doc.text }))
+            warnings.diagnostics()
+        else |err| records: {
             if (context.diagnostics().len == 0) {
                 const message = if (err == error.InvalidSource) "Source contains a NUL byte." else @errorName(err);
                 try diagnostics.append(a, .{
@@ -183,13 +188,15 @@ const Server = struct {
                     .data = .{ .code = @errorName(err), .phase = .compile, .message = message },
                 });
             }
+            break :records context.diagnostics();
         };
-        for (context.diagnostics()) |diagnostic| {
+        for (records) |diagnostic| {
             var message: std.Io.Writer.Allocating = .init(a);
             try message.writer.print("{s}\n", .{diagnostic.message});
             try execution.writeDiagnosticDetails(&message.writer, diagnostic, doc.text);
             try diagnostics.append(a, .{
                 .range = diagnosticRange(doc.text, diagnostic),
+                .severity = if (diagnostic.severity == .warning) 2 else 1,
                 .message = std.mem.trimEnd(u8, message.written(), "\n"),
                 .data = diagnostic,
             });
@@ -237,11 +244,17 @@ const Server = struct {
         const doc = self.documents.get(uri) orelse return &.{};
         var context = mufiz.ExecutionContext.init(a);
         defer context.deinit();
+        var warnings = mufiz.ExecutionContext.init(a);
+        defer warnings.deinit();
+        context.lint_warnings = &warnings;
         const path = symbols.pathFromUri(a, uri) catch uri;
-        mufiz.checkWithContext(&context, .{ .path = path, .bytes = doc.text }) catch {};
+        const records = if (mufiz.checkWithContext(&context, .{ .path = path, .bytes = doc.text }))
+            warnings.diagnostics()
+        else |_|
+            context.diagnostics();
 
         var actions: std.ArrayList(CodeAction) = .empty;
-        for (context.diagnostics()) |diagnostic| {
+        for (records) |diagnostic| {
             const range = diagnosticRange(doc.text, diagnostic);
             if (before(range.end, requested.start) or before(requested.end, range.start)) continue;
             for (diagnostic.suggestions) |suggestion| {

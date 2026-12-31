@@ -16,12 +16,16 @@ fn ensureGPAInitialized() void {
 pub fn initAllocator(config: allocator_mod.AllocatorConfig) void {
     _ = config; // Ignore config for now
     ensureGPAInitialized();
-    arena_allocator = std.heap.ArenaAllocator.init(getAllocator());
+    arena_allocator = std.heap.ArenaAllocator.init(@import("gc_profile.zig").arenaAllocator(baseAllocator()));
     is_initialized = true;
 }
 
 /// Get the global allocator - use this throughout the codebase
 pub fn getAllocator() std.mem.Allocator {
+    return @import("gc_profile.zig").allocator(baseAllocator());
+}
+
+fn baseAllocator() std.mem.Allocator {
     if (builtin.target.cpu.arch == .wasm32) return std.heap.wasm_allocator;
     if (builtin.single_threaded) return std.heap.page_allocator;
     return std.heap.smp_allocator;
@@ -70,19 +74,9 @@ pub fn alloc(allocator: std.mem.Allocator, comptime T: type, count: usize) ![]T 
     return try allocator.alloc(T, count);
 }
 
-/// Free memory using the provided allocator
+/// Free a heap allocation. Zig can represent a compile-time-length slice as a pointer to an array.
 pub fn free(allocator: std.mem.Allocator, memory: anytype) void {
-    const T = @TypeOf(memory);
-    
-    const type_info = @typeInfo(T);
-    const is_slice = switch (type_info) {
-        .pointer => |ptr_info| ptr_info.size == .slice,
-        else => false,
-    };
-    
-    if (is_slice) {
-        allocator.free(memory);
-    }
+    allocator.free(memory);
 }
 
 /// Reallocate memory using the provided allocator

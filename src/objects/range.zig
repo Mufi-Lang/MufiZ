@@ -1,7 +1,6 @@
 const Tensor = object_h.Tensor;
 const std = @import("std");
 
-const reallocate = @import("../memory.zig").reallocate;
 const allocateObject = @import("../object.zig").allocateObject;
 const object_h = @import("../object.zig");
 const Obj = object_h.Obj;
@@ -25,31 +24,10 @@ pub const ObjRange = struct {
     pub fn init(start: i32, end: i32, inclusive: bool) Self {
         const obj = @as(*ObjRange, @ptrCast(@alignCast(allocateObject(@sizeOf(ObjRange), .OBJ_RANGE))));
 
-        // Ensure the object type is properly set (redundant but defensive)
-        obj.obj.type = .OBJ_RANGE;
-
-        // Additional defensive initialization to prevent first object issues
-        obj.obj.isMarked = false;
-        obj.obj.next = null;
-
-        // Initialize all range-specific fields explicitly with validation
         obj.start = start;
         obj.end = end;
         obj.inclusive = inclusive;
-        obj.current = start; // Initialize current position to start
-
-        // Ensure all fields are properly initialized to fix first-object issues
-
-        // Validate the range parameters to ensure proper initialization
-        if (start > end and !inclusive) {
-            // For exclusive ranges, start should not be greater than end
-            // But we'll allow it and handle it in length calculation
-        }
-
-        // Double-check object type after initialization (defensive fix for first object bug)
-        if (obj.obj.type != .OBJ_RANGE) {
-            obj.obj.type = .OBJ_RANGE;
-        }
+        obj.current = start;
 
         return obj;
     }

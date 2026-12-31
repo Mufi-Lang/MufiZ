@@ -81,6 +81,7 @@ pub const LinkedList = struct {
         const node_slice = mem_utils.alloc(allocator, u8, @sizeOf(Node)) catch {
             @panic("Failed to allocate memory for LinkedList node");
         };
+        @import("../memory.zig").noteAllocation(node_slice.len);
         const node: *Node = @as(*Node, @ptrCast(@alignCast(node_slice.ptr)));
         node.data = value;
         node.prev = null;
@@ -106,6 +107,7 @@ pub const LinkedList = struct {
     pub fn pushChecked(self: Self, value: Value) error{OutOfMemory}!void {
         const allocator = mem_utils.getAllocator();
         const node_slice = try mem_utils.alloc(allocator, u8, @sizeOf(Node));
+        @import("../memory.zig").noteAllocation(node_slice.len);
         const node: *Node = @as(*Node, @ptrCast(@alignCast(node_slice.ptr)));
         node.data = value;
         node.prev = self.tail;
@@ -226,6 +228,7 @@ pub const LinkedList = struct {
         const node_slice = mem_utils.alloc(allocator, u8, @sizeOf(Node)) catch {
             @panic("Failed to allocate memory for LinkedList node");
         };
+        @import("../memory.zig").noteAllocation(node_slice.len);
         const node: *Node = @as(*Node, @ptrCast(@alignCast(node_slice.ptr)));
         node.data = value;
         node.prev = current;

@@ -194,6 +194,7 @@ pub fn checkWithContext(context: *ExecutionContext, source: SourceInput) Interpr
     execution.active = context;
     defer execution.active = null;
     const compiled = @import("compiler.zig").compile(terminated.ptr, source.path) != null;
+    memory.collectIfRequested();
     context.status = if (compiled) .success else .compile_error;
     if (context.failure) |failure| return failure;
     if (!compiled) return error.CompileError;
@@ -567,4 +568,153 @@ test "typed imports distinguish missing modules, missing members, and private ex
 
     try interpretWithContext(&context, .{ .path = path, .bytes = "from math import sin; sin(0);" });
     try std.testing.expectEqual(@as(usize, 0), context.diagnostics().len);
+}
+
+test "lint checks control flow, imports and numeric expressions without executing the script" {
+    try init(.{});
+    defer deinit();
+    var context = ExecutionContext.init(std.testing.allocator);
+    defer context.deinit();
+    var warnings = ExecutionContext.init(std.testing.allocator);
+    defer warnings.deinit();
+    context.lint_warnings = &warnings;
+    const source =
+        \\import array as nd;
+        \\from math import sin;
+        \\const ready = true;
+        \\fun demo(flag) {
+        \\    var sin = 0;
+        \\    sin = 1;
+        \\    print sin;
+        \\    if (flag) print 1; else if (flag) print 2;
+        \\    if (ready == true) print 3;
+        \\    print (0.1 + 0.2) == 0.3;
+        \\    const data = nd.zeros({2, 3});
+        \\    print nd.matmul(data, nd.zeros({4, 2}));
+        \\    print nd.sum(data, 2);
+        \\    var items = nd.zeros({0});
+        \\    while (flag) { items = nd.concatenate(items, [1]); }
+        \\    if (flag) { return; } else { return; }
+        \\    print 4;
+        \\}
+    ;
+    try checkWithContext(&context, .{ .path = "main.mufi", .bytes = source });
+    for ([_][]const u8{
+        "UNUSED_ASSIGNMENT",
+        "SHADOWED_IMPORT",
+        "DUPLICATE_CONDITION",
+        "REDUNDANT_BOOLEAN_COMPARISON",
+        "UNREACHABLE_CODE",
+        "ARRAY_SHAPE_MISMATCH",
+        "AXIS_OUT_OF_BOUNDS",
+        "REPEATED_ARRAY_ALLOCATION",
+        "FLOAT_EQUALITY",
+    }) |expected| {
+        for (warnings.diagnostics()) |diagnostic| {
+            if (std.mem.eql(u8, diagnostic.code, expected)) {
+                try std.testing.expectEqual(.warning, diagnostic.severity);
+                break;
+            }
+        } else {
+            std.debug.print("Missing lint warning: {s}\n", .{expected});
+            return error.TestExpectedEqual;
+        }
+    }
+}
+
+test "garbage collector preserves heap links and sweeps unreachable cycles" {
+    try init(.{});
+    defer deinit();
+    memory.collectGarbage();
+    const baseline = vm.getVM().gc.objects;
+
+    const list = object.LinkedList.init();
+    const list_value = value.Value.init_obj(&list.obj);
+    list.push(list_value);
+    vm.push(list_value);
+    _ = object.ObjRange.init(1, 3, true);
+    try std.testing.expectEqual(baseline + 2, vm.getVM().gc.objects);
+
+    memory.collectGarbage();
+    try std.testing.expectEqual(baseline + 1, vm.getVM().gc.objects);
+    try std.testing.expectEqual(@as(i32, 1), list.count);
+    try std.testing.expect(list.head.?.data.as.obj == &list.obj);
+
+    _ = vm.pop();
+    memory.collectGarbage();
+    try std.testing.expectEqual(baseline, vm.getVM().gc.objects);
+}
+
+test "garbage collector removes unreachable interned strings" {
+    try init(.{});
+    defer deinit();
+    const text = "temporary GC test string";
+    const chars = try std.testing.allocator.dupeSentinel(u8, text, 0);
+    const string = object.ObjString.takeWithAllocator(chars[0 .. text.len + 1], text.len, std.testing.allocator);
+    vm.push(value.Value.init_obj(&string.obj));
+    memory.collectGarbage();
+    const table = @import("table.zig");
+    const hash = object.hashString(text.ptr, text.len);
+    try std.testing.expect(table.tableFindString(&vm.getVM().strings, text.ptr, text.len, hash) == string);
+
+    _ = vm.pop();
+    memory.collectGarbage();
+    try std.testing.expect(table.tableFindString(&vm.getVM().strings, text.ptr, text.len, hash) == null);
+}
+
+test "garbage collector keeps an array view owner alive" {
+    try init(.{});
+    defer deinit();
+    memory.collectGarbage();
+    const baseline = vm.getVM().gc.objects;
+    const baseline_data_bytes = memory.heapFootprint().array_data_bytes;
+
+    const owner = try object.Tensor.initChecked(&.{ 2, 2 });
+    owner.data[2] = 42;
+    const view = try owner.rowViewChecked(1);
+    vm.push(value.Value.init_obj(&view.obj));
+    memory.collectGarbage();
+    try std.testing.expectEqual(baseline + 2, vm.getVM().gc.objects);
+    try std.testing.expectEqual(@as(f64, 42), view.data[0]);
+    try std.testing.expectEqual(baseline_data_bytes + 4 * @sizeOf(f64), memory.heapFootprint().array_data_bytes);
+
+    _ = vm.pop();
+    memory.collectGarbage();
+    try std.testing.expectEqual(baseline, vm.getVM().gc.objects);
+}
+
+test "stress garbage collection runs at VM safe points" {
+    if (!debug.stress_gc) return;
+    try init(.{});
+    defer deinit();
+    var context = ExecutionContext.init(std.testing.allocator);
+    defer context.deinit();
+    const before = vm.getVM().gc.collections;
+    try interpretWithContext(&context, .{ .bytes =
+        "for (var i = 0; i < 4; i = i + 1) { var range = 1..=i; }",
+    });
+    try std.testing.expect(vm.getVM().gc.collections > before);
+    try std.testing.expect(vm.getVM().gc.reclaimed > 0);
+}
+
+test "GC pacing counts retained array storage once through a view" {
+    try init(.{});
+    defer deinit();
+    memory.setGrowthPercent(50);
+    const owner = try object.Tensor.initChecked(&.{ 512, 1024 });
+    const view = try owner.rowViewChecked(0);
+    vm.push(value.Value.init_obj(&view.obj));
+
+    try std.testing.expect(vm.getVM().gc.requested);
+    memory.collectGarbage();
+    const gc = &vm.getVM().gc;
+    try std.testing.expectEqual(memory.heapFootprint().total_bytes, gc.live_bytes);
+    try std.testing.expectEqual(@as(usize, 4 * 1024 * 1024), memory.heapFootprint().array_data_bytes);
+    try std.testing.expectEqual(gc.live_bytes / 2, gc.budget);
+    try std.testing.expectEqual(@as(usize, 0), gc.allocated_since_collection);
+
+    _ = vm.pop();
+    memory.collectGarbage();
+    try std.testing.expectEqual(@as(usize, 0), memory.heapFootprint().array_data_bytes);
+    try std.testing.expectEqual(@as(usize, 1024 * 1024), gc.budget);
 }

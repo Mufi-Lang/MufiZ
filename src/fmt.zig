@@ -34,6 +34,8 @@ pub const Formatter = struct {
 
         var previous_end: usize = 0;
         var indent_level: usize = 0;
+        var paren_depth: usize = 0;
+        var for_header_depth: ?usize = null;
         var last_token_type: ?TokenType = null;
         var at_start_of_line = true;
 
@@ -58,6 +60,11 @@ pub const Formatter = struct {
                 if (indent_level > 0) indent_level -= 1;
             }
 
+            if (!comment_gap and last_token_type == .TOKEN_RIGHT_BRACE and token.type == .TOKEN_ELSE) {
+                output.items[output.items.len - 1] = ' ';
+                at_start_of_line = false;
+            }
+
             if (at_start_of_line) {
                 var i: usize = 0;
                 while (i < indent_level) : (i += 1) {
@@ -73,7 +80,7 @@ pub const Formatter = struct {
                 };
 
                 const last_was_op = switch (last) {
-                    .TOKEN_EQUAL, .TOKEN_EQUAL_EQUAL, .TOKEN_PLUS, .TOKEN_MINUS, .TOKEN_STAR, .TOKEN_SLASH, .TOKEN_GREATER, .TOKEN_GREATER_EQUAL, .TOKEN_LESS, .TOKEN_LESS_EQUAL, .TOKEN_BANG_EQUAL, .TOKEN_PERCENT, .TOKEN_ARROW, .TOKEN_AND, .TOKEN_OR, .TOKEN_QUESTION, .TOKEN_COLON, .TOKEN_COMMA => true,
+                    .TOKEN_EQUAL, .TOKEN_EQUAL_EQUAL, .TOKEN_PLUS, .TOKEN_MINUS, .TOKEN_STAR, .TOKEN_SLASH, .TOKEN_GREATER, .TOKEN_GREATER_EQUAL, .TOKEN_LESS, .TOKEN_LESS_EQUAL, .TOKEN_BANG_EQUAL, .TOKEN_PERCENT, .TOKEN_ARROW, .TOKEN_AND, .TOKEN_OR, .TOKEN_QUESTION, .TOKEN_COLON, .TOKEN_COMMA, .TOKEN_SEMICOLON => true,
                     else => false,
                 };
 
@@ -89,7 +96,8 @@ pub const Formatter = struct {
 
                 const joins_words = output.items.len != 0 and
                     isWordByte(output.items[output.items.len - 1]) and isWordByte(token_text[0]);
-                const needs_space = joins_words or is_op or last_was_op or is_keyword or last_was_keyword or (token.type == .TOKEN_LEFT_BRACE and last != .TOKEN_LEFT_PAREN);
+                const needs_space = joins_words or is_op or last_was_op or last_was_keyword or
+                    ((is_keyword or token.type == .TOKEN_LEFT_BRACE) and last != .TOKEN_LEFT_PAREN);
 
                 if (needs_space) {
                     if (output.items.len > 0 and output.items[output.items.len - 1] != '\n' and output.items[output.items.len - 1] != ' ') {
@@ -100,11 +108,21 @@ pub const Formatter = struct {
 
             try output.appendSlice(self.allocator, token_text);
 
-            if (token.type == .TOKEN_LEFT_BRACE) {
-                indent_level += 1;
+            switch (token.type) {
+                .TOKEN_LEFT_BRACE => indent_level += 1,
+                .TOKEN_LEFT_PAREN => {
+                    paren_depth += 1;
+                    if (last_token_type == .TOKEN_FOR) for_header_depth = paren_depth;
+                },
+                .TOKEN_RIGHT_PAREN => {
+                    if (for_header_depth == paren_depth) for_header_depth = null;
+                    if (paren_depth > 0) paren_depth -= 1;
+                },
+                else => {},
             }
 
-            if (token.type == .TOKEN_SEMICOLON or token.type == .TOKEN_LEFT_BRACE or token.type == .TOKEN_RIGHT_BRACE) {
+            const statement_end = token.type == .TOKEN_SEMICOLON and for_header_depth != paren_depth;
+            if (statement_end or token.type == .TOKEN_LEFT_BRACE or token.type == .TOKEN_RIGHT_BRACE) {
                 try output.append(self.allocator, '\n');
                 at_start_of_line = true;
             }
@@ -170,6 +188,27 @@ test "basic formatting - spacing" {
     defer testing.allocator.free(result);
 
     try testing.expectEqualStrings(expected, result);
+}
+
+test "control flow formatting is idempotent" {
+    const source = "for(var i=0;i<2;i=i+1){if(i==0){print(i);}else{print(2);}}";
+    const expected =
+        \\for (var i = 0; i < 2; i = i + 1) {
+        \\    if (i == 0) {
+        \\        print(i);
+        \\    } else {
+        \\        print(2);
+        \\    }
+        \\}
+        \\
+    ;
+    const formatted = try formatSource(testing.allocator, source);
+    defer testing.allocator.free(formatted);
+    try testing.expectEqualStrings(expected, formatted);
+
+    const repeated = try formatSource(testing.allocator, formatted);
+    defer testing.allocator.free(repeated);
+    try testing.expectEqualStrings(formatted, repeated);
 }
 
 // ============================================================================

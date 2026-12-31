@@ -262,13 +262,8 @@ pub const HashTable = struct {
 
     /// Shrinks the hash table to fit its current size
     pub fn shrinkToFit(self: Self) void {
-        // std.HashMap doesn't have a direct shrink method, but we can clone to a new one
-        // This is an expensive operation and should be used sparingly
-        const newTable = self.clone();
+        const compact = self.map.clone() catch return;
         self.map.deinit();
-        self.map = newTable.map;
-        // Don't deinit newTable since we've stolen its map
-        const self_slice = @as([*]u8, @ptrCast(newTable))[0..@sizeOf(HashTable)];
-        mem_utils.free(self.allocator, self_slice);
+        self.map = compact;
     }
 };
