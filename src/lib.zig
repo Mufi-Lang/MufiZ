@@ -150,8 +150,16 @@ pub fn interpret(source: []const u8) u8 {
     return @intFromEnum(vm.interpret(source.ptr));
 }
 
+pub const ExecutionBackend = enum(u32) { stack, register };
+pub const default_execution_backend: ExecutionBackend =
+    if (@hasDecl(features, "register_vm_default") and features.register_vm_default) .register else .stack;
+pub var execution_backend: ExecutionBackend = default_execution_backend;
+
 /// Evaluate a source slice with typed failures and context-owned diagnostics.
 pub fn interpretWithContext(context: *ExecutionContext, source: SourceInput) InterpretError!void {
+    const phase_profile = @import("vm_phase_profile.zig");
+    const evaluation_start = phase_profile.start();
+    defer phase_profile.stop(.evaluation, evaluation_start);
     if (execution.active != null) return error.ReentrantExecution;
     context.reset();
     if (!is_initialized) return error.NotInitialized;
@@ -169,7 +177,10 @@ pub fn interpretWithContext(context: *ExecutionContext, source: SourceInput) Int
         machine.source_code = previous_source;
     }
     vm.setSourceFile(source.path orelse "<script>");
-    const status = vm.interpret(terminated.ptr);
+    const status = switch (execution_backend) {
+        .stack => vm.interpret(terminated.ptr),
+        .register => @import("register_vm.zig").interpret(terminated, source.path orelse "<script>", context),
+    };
     context.status = switch (status) {
         .INTERPRET_OK, .INTERPRET_FINISHED => .success,
         .INTERPRET_COMPILE_ERROR => .compile_error,

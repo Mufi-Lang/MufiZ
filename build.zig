@@ -123,6 +123,9 @@ fn setupDocs(b: *std.Build, features: *std.Build.Step.Options, debug: *std.Build
 
 fn createFeatureOptions(b: *std.Build) *std.Build.Step.Options {
     const options = b.addOptions();
+    const VmBackend = enum { stack, register };
+    const backend = b.option(VmBackend, "default-vm", "Default execution backend") orelse .stack;
+    options.addOption(bool, "register_vm_default", backend == .register);
     options.addOption(bool, "enable_net", b.option(bool, "enable_net", "Enable native HTTP requests") orelse true);
     options.addOption(bool, "enable_fs", b.option(bool, "enable_fs", "Enable File System features") orelse true);
     options.addOption(bool, "sandbox", b.option(bool, "sandbox", "Enable Sandbox Mode (REPL only)") orelse false);

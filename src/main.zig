@@ -13,6 +13,7 @@ const system = @import("system.zig");
 const output = @import("output.zig");
 const execution = @import("execution.zig");
 const gc_profile = @import("gc_profile.zig");
+const phase_profile = @import("vm_phase_profile.zig");
 
 // Interpreter exit codes (re-exported from library)
 pub const OK: u8 = mufiz.OK;
@@ -46,18 +47,51 @@ pub fn main(init: std.process.Init) !u8 {
     }
 
     if (!features.sandbox and args_list.items.len >= 2 and std.mem.eql(u8, args_list.items[1], "pm")) {
+        const project_args = args_list.items[2..];
+        if (project_args.len != 0 and std.mem.eql(u8, project_args[0], "run")) {
+            const backend: mufiz.ExecutionBackend = switch (project_args.len) {
+                1 => mufiz.default_execution_backend,
+                3 => if (std.mem.eql(u8, project_args[1], "--vm"))
+                    std.meta.stringToEnum(mufiz.ExecutionBackend, project_args[2]) orelse return error.InvalidVmMode
+                else
+                    return error.UnexpectedArgument,
+                else => return error.UnexpectedArgument,
+            };
+            mufiz.execution_backend = backend;
+            if (builtin.os.tag == .wasi) {
+                try std.Io.Dir.cwd().access(init.io, "mufi.zon", .{});
+                const entry = try pm.readEntryPoint(gpa_allocator, .cwd());
+                defer gpa_allocator.free(entry);
+                try mufiz.init(.{});
+                defer mufiz.deinit();
+                return runScript(.{ .run = entry }, init.io, gpa_allocator);
+            }
+            return handlePmCommand(project_args[0..1], gpa_allocator);
+        }
         if (builtin.os.tag == .wasi) {
-            if (args_list.items.len == 3 and std.mem.eql(u8, args_list.items[2], "docs")) {
+            if (project_args.len == 1 and std.mem.eql(u8, project_args[0], "docs")) {
                 try pm.docs(gpa_allocator);
                 return 0;
             }
-            std.debug.print("This package manager command requires native MufiZ. WASI supports 'pm docs'.\n", .{});
+            std.debug.print("This package manager command requires native MufiZ. WASI supports 'pm docs' and local 'pm run'.\n", .{});
             return 1;
         }
-        return handlePmCommand(args_list.items[2..], gpa_allocator);
+        return handlePmCommand(project_args, gpa_allocator);
     }
 
     const args = try cli_parser.parseArgs(args_list.items);
+    mufiz.execution_backend = args.backend;
+    const phase_file = if (args.vm_profile) |path| blk: {
+        const file = try std.Io.Dir.cwd().createFile(init.io, path, .{ .exclusive = true });
+        phase_profile.enable(init.io);
+        break :blk file;
+    } else null;
+    defer if (phase_file) |file| {
+        defer file.close(init.io);
+        var writer = file.writerStreaming(init.io, &.{});
+        phase_profile.write(&writer.interface) catch |err|
+            std.debug.print("Could not write VM phase profile: {s}\n", .{@errorName(err)});
+    };
     const profile_file = if (!args.help and !args.version)
         if (args.gc_stats) |path| try std.Io.Dir.cwd().createFile(init.io, path, .{ .exclusive = true }) else null
     else
@@ -70,11 +104,13 @@ pub fn main(init: std.process.Init) !u8 {
     }
     defer if (profile_file != null) gc_profile.stop();
 
+    const initialization_start = phase_profile.start();
     try mufiz.init(.{
         .enable_leak_detection = true,
         .enable_tracking = true,
         .enable_safety = true,
     });
+    phase_profile.stop(.initialization, initialization_start);
     if (args.gc_growth) |percent| mufiz.memory.setGrowthPercent(percent);
     defer {
         mufiz.memory.writeProfileSummary();
@@ -83,6 +119,10 @@ pub fn main(init: std.process.Init) !u8 {
 
     if (!features.sandbox and args.lsp and !args.help and !args.version)
         return @import("lsp.zig").serve(init.io, gpa_allocator);
+
+    if (!features.sandbox and !args.help and !args.version) {
+        if (args.vm_bench) |mode| return @import("register_vm.zig").benchmark(args.run.?, mode, init.io, gpa_allocator);
+    }
 
     if (!features.sandbox and !args.help and !args.version and args.run != null)
         return runScript(args, init.io, gpa_allocator);
@@ -124,7 +164,9 @@ fn runScript(args: cli_parser.Args, io: std.Io, allocator: std.mem.Allocator) !u
 fn evaluateScript(args: cli_parser.Args, io: std.Io, runner: *system.Runner, context: *execution.ExecutionContext) !void {
     if (features.sandbox or args.help or args.version) return error.ExpectedScriptRun;
     const path = args.run orelse return error.ExpectedScriptRun;
+    const read_start = phase_profile.start();
     try runner.setMain(@constCast(path));
+    phase_profile.stop(.source_read, read_start);
 
     const log = if (args.output_file) |destination|
         try std.Io.Dir.cwd().createFile(io, destination, .{})

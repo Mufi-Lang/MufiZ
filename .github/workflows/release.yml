@@ -26,6 +26,11 @@ jobs:
         with:
           python-version: "3.x"
 
+      - name: Set up Wasmtime
+        uses: bytecodealliance/actions/wasmtime/setup@v1
+        with:
+          version: "52.0.1"
+
       - name: Generate Metadata (Keywords & Stdlib)
         run: |
           python3 tools/generate_metadata.py
@@ -74,7 +79,12 @@ jobs:
       - name: Run test suite (REQUIRED FOR RELEASE)
         run: |
           echo "🧪 Running test suite - Release will be blocked if tests fail"
-          python3 test_suite.py
+          python3 test_suite.py --build-default-vm register
+          python3 test_suite.py --vm stack
+          python3 test_suite.py --wasm --build-default-vm register
+          python3 test_suite.py --wasm --build-default-vm register --vm stack
+          test "$(wasmtime run --invoke repl_get_backend zig-out/wasm/repl.wasm)" = "1"
+          test "$(wasmtime run --invoke repl_set_backend zig-out/wasm/repl.wasm 0)" = "0"
           echo "✅ All tests passed! Proceeding with release..."
 
       - name: Upload test artifacts on test failure
@@ -89,10 +99,10 @@ jobs:
           retention-days: 7
 
       - name: Run Build Multi
-        run: zig build -Dmulti=true -Doptimize=ReleaseFast
+        run: zig build -Dmulti=true -Doptimize=ReleaseFast -Ddefault-vm=register
 
       - name: Build WASM
-        run: zig build wasm -Doptimize=ReleaseSafe
+        run: zig build wasm -Doptimize=ReleaseSafe -Ddefault-vm=register
 
       - name: Verify release version
         id: get_version
@@ -164,6 +174,9 @@ jobs:
             📦 Generated from commit: ${{ github.sha }}
 
             **⚠️ This is a pre-release build for testing purposes**
+
+            The register VM is the default on native and WASI. Use `mufiz --vm stack script.mufi`,
+            `mufiz --vm stack repl`, or `mufiz pm run --vm stack` to select the stack VM.
 
             ### 📦 Included Artifacts
 

@@ -214,6 +214,9 @@ pub fn loadFile(path: []const u8) !void {
 }
 
 /// Load and execute a MufiZ file with a base path for relative resolution
+/// Scoped to the experimental register interpreter while it runs a script.
+pub var file_executor: ?*const fn ([:0]const u8, []const u8) anyerror!void = null;
+
 pub fn loadFileWithBase(path: []const u8, base_file: ?[]const u8) !void {
     if (!initialized) {
         std.debug.print("Error: Module registry not initialized!\n", .{});
@@ -249,30 +252,6 @@ pub fn loadFileWithBase(path: []const u8, base_file: ?[]const u8) !void {
     const Value = @import("value.zig").Value;
     const vm_module = @import("vm.zig");
 
-    const function = compiler_h.compile(@ptrCast(source_with_null.ptr), resolved_path) orelse {
-        if (execution.active == null)
-            std.debug.print("Error: Failed to compile file '{s}'\n", .{resolved_path});
-        return error.CompileError;
-    };
-
-    // Create closure and call it in the current VM context
-    // Push the function first (will be popped when creating closure)
-    vm_module.push(Value{
-        .type = .VAL_OBJ,
-        .as = .{ .obj = @ptrCast(@alignCast(function)) },
-    });
-    const closure = object_h.newClosure(@ptrCast(function));
-    _ = vm_module.pop();
-
-    // Push the closure on the stack for the call
-    vm_module.push(Value{
-        .type = .VAL_OBJ,
-        .as = .{ .obj = @ptrCast(@alignCast(closure)) },
-    });
-
-    const vm_ptr = vm_module.getVM();
-    const prev_depth = vm_ptr.frameCount;
-
     // Snapshot before execution
     const snapshot = try vm_module.snapshotGlobals(allocator);
     defer {
@@ -280,19 +259,51 @@ pub fn loadFileWithBase(path: []const u8, base_file: ?[]const u8) !void {
         vm_module.deinitGlobalSnapshot(&mut_s);
     }
 
-    // Call the closure with 0 arguments (pushes a new frame)
-    if (!vm_module.call(closure, 0)) {
-        if (execution.active == null)
-            std.debug.print("Error: Failed to execute file '{s}'\n", .{resolved_path});
-        return error.InterpretError;
-    }
+    if (file_executor) |execute_file| {
+        try execute_file(source_with_null, resolved_path);
+    } else {
+        const compiled = if (vm_module.benchmark_source_map) |map|
+            compiler_h.compileMapped(source_with_null.ptr, resolved_path, map)
+        else
+            compiler_h.compile(source_with_null.ptr, resolved_path);
+        const function = compiled orelse {
+            if (execution.active == null)
+                std.debug.print("Error: Failed to compile file '{s}'\n", .{resolved_path});
+            return error.CompileError;
+        };
 
-    // Run until the frame count returns to the previous level
-    const result = vm_module.runUntil(prev_depth);
-    if (result != .INTERPRET_OK) {
-        if (execution.active == null)
-            std.debug.print("Error: Failed to execute file '{s}': {any}\n", .{ resolved_path, result });
-        return error.InterpretError;
+        // Create closure and call it in the current VM context
+        // Push the function first (will be popped when creating closure)
+        vm_module.push(Value{
+            .type = .VAL_OBJ,
+            .as = .{ .obj = @ptrCast(@alignCast(function)) },
+        });
+        const closure = object_h.newClosure(@ptrCast(function));
+        _ = vm_module.pop();
+
+        // Push the closure on the stack for the call
+        vm_module.push(Value{
+            .type = .VAL_OBJ,
+            .as = .{ .obj = @ptrCast(@alignCast(closure)) },
+        });
+
+        const vm_ptr = vm_module.getVM();
+        const prev_depth = vm_ptr.frameCount;
+
+        // Call the closure with 0 arguments (pushes a new frame)
+        if (!vm_module.call(closure, 0)) {
+            if (execution.active == null)
+                std.debug.print("Error: Failed to execute file '{s}'\n", .{resolved_path});
+            return error.InterpretError;
+        }
+
+        // Run until the frame count returns to the previous level
+        const result = vm_module.runUntil(prev_depth);
+        if (result != .INTERPRET_OK) {
+            if (execution.active == null)
+                std.debug.print("Error: Failed to execute file '{s}': {any}\n", .{ resolved_path, result });
+            return error.InterpretError;
+        }
     }
 
     // Capture what was added

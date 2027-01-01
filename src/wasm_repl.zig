@@ -13,6 +13,15 @@ export fn repl_init() u32 {
     return 0;
 }
 
+export fn repl_get_backend() u32 {
+    return @backingInt(mufiz.execution_backend);
+}
+
+export fn repl_set_backend(value: u32) u32 {
+    mufiz.execution_backend = std.enums.fromInt(mufiz.ExecutionBackend, value) orelse return 1;
+    return 0;
+}
+
 export fn repl_alloc(length: usize) ?[*]u8 {
     const source = allocator.allocSentinel(u8, length, 0) catch return null;
     return source.ptr;

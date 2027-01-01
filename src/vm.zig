@@ -74,6 +74,7 @@ const Complex = value_h.Complex;
 var echo_enabled: bool = false; // Disable echo in REPL by default
 var suppress_output: bool = false; // Don't suppress output - we want to see results
 var repl_mode: bool = false; // Auto-detect REPL mode
+pub const frame_limit = 1024;
 pub const FRAMES_MAX = @as(i32, 64);
 pub const STACK_MAX = FRAMES_MAX * UINT8_COUNT;
 pub const UINT8_COUNT = UINT8_MAX + 1;
@@ -238,6 +239,9 @@ fn captureRuntimeDiagnosticWithSuggestions(
     return captureRuntimeDiagnosticAt(failure, code, message, suggestions, null);
 }
 
+/// Source spans for the experimental VM comparison.
+pub var benchmark_source_map: ?*compiler_h.BytecodeSourceMap = null;
+
 fn captureRuntimeDiagnosticAt(
     failure: execution.InterpretError,
     code: []const u8,
@@ -263,14 +267,23 @@ fn captureRuntimeDiagnosticAt(
         }
     }
     const primary = if (frames.len > 0) frames[0] else execution.StackFrame{};
+    const mapped = if (benchmark_source_map) |source_map| blk: {
+        if (depth == 0) break :blk null;
+        const frame = &vm.frames[depth - 1];
+        const locations = source_map.locations(frame.closure.function);
+        const ip = @intFromPtr(frame.ip);
+        const start = @intFromPtr(frame.closure.function.chunk.code);
+        if (ip <= start or ip - start > locations.len) break :blk null;
+        break :blk locations[ip - start - 1];
+    } else null;
     context.report(failure, .{
         .code = code,
         .phase = .runtime,
         .message = message,
         .path = primary.path orelse vm.source_file,
-        .line = if (hint) |location| location.line else primary.line,
-        .column = if (hint) |location| location.column else null,
-        .byte_span = if (hint) |location| location.span else null,
+        .line = if (hint) |location| location.line else if (mapped) |location| location.line else primary.line,
+        .column = if (hint) |location| location.column else if (mapped) |location| location.column else null,
+        .byte_span = if (hint) |location| location.span else if (mapped) |location| location.span else null,
         .stack = frames,
         .suggestions = suggestions,
         .stack_truncated = depth > frames.len,
@@ -550,7 +563,7 @@ pub fn resetStack() void {
 
 fn growFrameStack() error{ StackOverflow, OutOfMemory }!void {
     const newCapacity = vm.frameCapacity * 2;
-    if (newCapacity > 1024) { // Reasonable upper limit
+    if (newCapacity > frame_limit) { // Reasonable upper limit
         return error.StackOverflow;
     }
 
@@ -636,7 +649,7 @@ pub fn callValue(callee: Value, argCount: i32) bool {
     return false;
 }
 
-fn captureUpvalue(local: [*]Value) *ObjUpvalue {
+pub fn captureUpvalue(local: [*]Value) *ObjUpvalue {
     var prevUpvalue: ?*ObjUpvalue = null;
     var upvalue: ?*ObjUpvalue = vm.openUpvalues;
 
@@ -661,7 +674,7 @@ fn captureUpvalue(local: [*]Value) *ObjUpvalue {
     return createdUpvalue;
 }
 
-fn closeUpvalues(last: [*]Value) void {
+pub fn closeUpvalues(last: [*]Value) void {
     while (vm.openUpvalues != null and @intFromPtr(vm.openUpvalues.?.*.location) >= @intFromPtr(last)) {
         const upvalue: *ObjUpvalue = vm.openUpvalues.?;
         upvalue.*.closed = upvalue.*.location[0];
@@ -752,16 +765,50 @@ fn invoke(name: *ObjString, argCount: i32) bool {
     return invokeFromClass(instance.*.klass, name, argCount);
 }
 
-fn invokeFromClass(klass: ?*ObjClass, name: *ObjString, argCount: i32) bool {
+fn findClassMethod(klass: *ObjClass, name: *ObjString) ?*ObjClosure {
     var method: Value = undefined;
-    if (!tableGet(&klass.?.methods, name, &method)) {
+    if (!tableGet(&klass.methods, name, &method)) {
         typedRuntimeError(error.UndefinedMethod, "UNDEFINED_METHOD", "Undefined method '{s}'.", .{zstr(name)});
-        return false;
+        return null;
     }
-    return call(@as(*ObjClosure, @ptrCast(@alignCast(method.as.obj))), argCount);
+    return @ptrCast(@alignCast(method.as.obj));
 }
 
-fn isFalsey(value: Value) bool {
+fn invokeFromClass(klass: ?*ObjClass, name: *ObjString, argCount: i32) bool {
+    return call(findClassMethod(klass.?, name) orelse return false, argCount);
+}
+
+pub const RegisterMethod = union(enum) {
+    closure: *ObjClosure,
+    value: Value,
+    native: NativeFn,
+};
+
+pub fn resolveRegisterMethod(receiver: Value, name: *ObjString, superclass: ?*ObjClass) ?RegisterMethod {
+    if (superclass) |klass| return .{ .closure = findClassMethod(klass, name) orelse return null };
+    const member = zstr(name);
+    if (collections.supportsMethods(receiver)) {
+        if (collections.method(receiver, member)) |native| return .{ .native = native };
+        typedRuntimeError(error.UndefinedMethod, "UNDEFINED_METHOD", "Undefined collection method '{s}'.", .{member});
+        return null;
+    }
+    if (receiver.is_obj_type(.OBJ_MODULE)) {
+        const module: *object_h.ObjModule = @ptrCast(@alignCast(receiver.as.obj.?));
+        if (module.getMember(member)) |value| return .{ .value = value };
+        missingModuleMember(module, member);
+        return null;
+    }
+    if (!receiver.is_obj_type(.OBJ_INSTANCE)) {
+        typedRuntimeError(error.TypeMismatch, "TYPE_MISMATCH", "Only instances have methods.", .{});
+        return null;
+    }
+    const instance: *ObjInstance = @ptrCast(@alignCast(receiver.as.obj.?));
+    var field: Value = undefined;
+    if (tableGet(&instance.fields, name, &field)) return .{ .value = field };
+    return .{ .closure = findClassMethod(instance.klass, name) orelse return null };
+}
+
+pub fn isFalsey(value: Value) bool {
     return value.type == .VAL_NIL or (value.type == .VAL_BOOL and !value.as.boolean);
 }
 
@@ -1484,7 +1531,7 @@ fn stringify(value: Value) ?*ObjString {
     return object_h.copyString(str.ptr, str.len);
 }
 
-const ArithmeticOp = enum { Add, Sub, Mul, Div, Pow };
+pub const ArithmeticOp = enum { Add, Sub, Mul, Div, Pow };
 
 fn performAddString(a: Value, b: Value) !Value {
     const a_str_ptr = stringify(a);
@@ -1677,6 +1724,10 @@ fn performArithmetic(comptime op: ArithmeticOp, a: Value, b: Value) !Value {
         return error.TypeMismatch;
     }
 
+    return scalarArithmetic(op, a, b);
+}
+
+pub fn scalarArithmetic(comptime op: ArithmeticOp, a: Value, b: Value) error{TypeMismatch}!Value {
     if (a.is_prim_num() and b.is_prim_num()) {
         if (op == .Div or a.is_double() or b.is_double()) {
             const va = a.as_num_double();
@@ -3183,6 +3234,9 @@ fn opImportFile() InterpretResult {
         return .INTERPRET_RUNTIME_ERROR;
     };
 
+    // Stack execution leaves the imported script's implicit return value.
+    // The register executor returns through the registry callback instead.
+    if (registry.file_executor != null) push(Value.init_nil());
     return .INTERPRET_OK;
 }
 
@@ -3605,7 +3659,24 @@ fn opGetMatrixFlat() InterpretResult {
     return .INTERPRET_OK;
 }
 
+/// Reuse a verified heap primitive on a register frame's live value window.
+pub fn runRegisterPrimitive(op: OpCode, frame: *CallFrame, stack_top: usize) InterpretResult {
+    const previous = vm.currentFrame;
+    vm.currentFrame = frame;
+    defer vm.currentFrame = previous;
+    vm.stackTop = stack_top;
+    return jumpTable[@intFromEnum(op)]();
+}
+
 pub fn run() InterpretResult {
+    return runLoop(null);
+}
+
+pub fn runCounted(count: *u64) InterpretResult {
+    return runLoop(count);
+}
+
+inline fn runLoop(count: ?*u64) InterpretResult {
     vm.currentFrame = &vm.frames[@intCast(vm.frameCount - 1)];
 
     while (true) {
@@ -3632,6 +3703,7 @@ pub fn run() InterpretResult {
             vm_trace.recordQuick(instruction, vm.stackTop);
         }
 
+        if (count) |counter| counter.* += 1;
         const result = jumpTable[instruction]();
         if (result != .INTERPRET_OK) {
             if (result == .INTERPRET_FINISHED) return .INTERPRET_OK;

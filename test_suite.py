@@ -156,7 +156,7 @@ def run_tests_in_directory(directory, skipped_tests, interpreter):
     return successful_tests, failed_tests
 
 
-def check_json_diagnostics(interpreter, directory):
+def check_json_diagnostics(interpreter, directory, *, wasm=False):
     def run(path, *options, input_text="", stdin_fd=None):
         result = subprocess.run(
             [*interpreter, "--diagnostics=json", path, *options],
@@ -700,7 +700,7 @@ def check_json_diagnostics(interpreter, directory):
         ('import network; network.url_resolve("/relative", "next");', "InvalidArgument", "INVALID_URL"),
         ('import network; network.url_resolve("https://example.com", "/bad%ZZ");', "InvalidArgument", "INVALID_URL"),
     ]
-    if len(interpreter) != 1:
+    if wasm:
         stdlib_cases.append(
             ('import network; network.http_get("http://127.0.0.1/");', "NetworkUnavailable", "NETWORK_UNAVAILABLE"),
         )
@@ -874,7 +874,7 @@ def check_json_diagnostics(interpreter, directory):
     if result.returncode or result.stdout.split() != ["3", "true", "hello"] or envelope["diagnostics"]:
         raise ValueError(f"Unexpected collection or stdin result: {result}, {envelope}")
 
-    if len(interpreter) == 1 and os.name == "posix":
+    if not wasm and os.name == "posix":
         with open(script_path, "w", encoding="utf-8") as script:
             script.write("input();")
         stdin_fd = os.open(directory, os.O_RDONLY)
@@ -1056,6 +1056,8 @@ def check_json_diagnostics(interpreter, directory):
 def main():
     parser = argparse.ArgumentParser(description="Run the MufiZ integration suite")
     parser.add_argument("--wasm", action="store_true", help="build and run the WASI interpreter with Wasmtime")
+    parser.add_argument("--vm", choices=("stack", "register"), help="override the compiled backend")
+    parser.add_argument("--build-default-vm", choices=("stack", "register"), help="build and verify the selected default")
     args = parser.parse_args()
 
     test_suite_directory = "test_suite"
@@ -1075,12 +1077,18 @@ def main():
         interpreter = [wasmtime, "run", "--dir", ".", MUFIZ_WASM]
         build_command.insert(2, "wasm")
 
-    if args.wasm or not os.path.isfile(MUFIZ_BIN):
+    if args.build_default_vm:
+        build_command.append(f"-Ddefault-vm={args.build_default_vm}")
+
+    if args.wasm or args.build_default_vm or not os.path.isfile(MUFIZ_BIN):
         try:
             subprocess.run(build_command, check=True)
         except (OSError, subprocess.CalledProcessError) as error:
             logger.error("Interpreter build failed: %s", error)
             return 1
+
+    if args.vm:
+        interpreter.extend(["--vm", args.vm])
 
     logger.info("Testing basic MufiZ functionality...")
     try:
@@ -1100,7 +1108,7 @@ def main():
                     logger.error("Project scaffolding failed: %s%s", result.stdout, result.stderr)
                     return 1
                 result = subprocess.run(
-                    [executable, "pm", "run"],
+                    [executable, "pm", "run", *(["--vm", args.vm] if args.vm else [])],
                     cwd=project, capture_output=True, text=True, timeout=10,
                 )
                 if result.returncode or "Hello from MufiZ!" not in result.stdout + result.stderr:
@@ -1119,6 +1127,20 @@ def main():
             if result.returncode != 0 or result.stdout.strip() != "Basic test":
                 logger.error("Basic test failed (exit %s): %s%s", result.returncode, result.stdout, result.stderr)
                 return 1
+            expected_backend = args.vm or args.build_default_vm
+            if expected_backend:
+                profile_path = os.path.join(directory, "vm-phases.json")
+                result = subprocess.run(
+                    [*interpreter, basic_test_file, "--vm-profile", profile_path],
+                    capture_output=True, text=True, timeout=10,
+                )
+                if result.returncode != 0 or result.stdout.strip() != "Basic test":
+                    raise ValueError(f"Backend verification failed: {result}")
+                with open(profile_path, encoding="utf-8") as profile:
+                    observed_backend = "register" if json.load(profile)["lowering"]["count"] else "stack"
+                if observed_backend != expected_backend:
+                    raise ValueError(f"Expected {expected_backend} execution, observed {observed_backend}")
+
             log_file = os.path.join(directory, "log.txt")
             result = subprocess.run(
                 [*interpreter, basic_test_file, "--output-file", log_file],
@@ -1246,7 +1268,7 @@ def main():
             if result.returncode or result.stdout.strip() != "first":
                 raise ValueError(f"Bound list method failed: {result}")
 
-            check_json_diagnostics(interpreter, directory)
+            check_json_diagnostics(interpreter, directory, wasm=args.wasm)
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError) as error:
         logger.error("Basic test failed: %s", error)
         return 1

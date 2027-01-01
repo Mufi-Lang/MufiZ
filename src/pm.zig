@@ -313,7 +313,7 @@ pub fn run(allocator: std.mem.Allocator) !void {
 }
 
 /// Read the entry point from mufi.zon
-fn readEntryPoint(allocator: std.mem.Allocator, dir: std.Io.Dir) ![]const u8 {
+pub fn readEntryPoint(allocator: std.mem.Allocator, dir: std.Io.Dir) ![]const u8 {
     const zon_bytes = dir.readFileAlloc(system.global_io, "mufi.zon", allocator, std.Io.Limit.limited(1024 * 1024)) catch |err| {
         if (err == error.FileNotFound) {
             return try allocator.dupe(u8, "src/main.mufi"); // Default

@@ -2,7 +2,15 @@ const std = @import("std");
 const mem = std.mem;
 const builtin = @import("builtin");
 
+pub const VmMode = enum { stack, register, dump };
+
+const mufiz = @import("lib.zig");
+pub const Backend = mufiz.ExecutionBackend;
+
 pub const Args = struct {
+    backend: Backend = mufiz.default_execution_backend,
+    vm_bench: ?VmMode = null,
+    vm_profile: ?[]const u8 = null,
     help: bool = false,
     version: bool = false,
     run: ?[]const u8 = null,
@@ -47,6 +55,18 @@ pub fn parseArgs(argv: []const []const u8) !Args {
             i += 1;
             if (i == argv.len) return error.MissingOutputPath;
             args.output_file = argv[i];
+        } else if (options and mem.eql(u8, arg, "--vm")) {
+            i += 1;
+            if (i == argv.len) return error.MissingVmMode;
+            args.backend = std.meta.stringToEnum(Backend, argv[i]) orelse return error.InvalidVmMode;
+        } else if (options and mem.eql(u8, arg, "--vm-profile")) {
+            i += 1;
+            if (i == argv.len) return error.MissingOutputPath;
+            args.vm_profile = argv[i];
+        } else if (options and mem.eql(u8, arg, "--vm-bench")) {
+            i += 1;
+            if (i == argv.len) return error.MissingVmMode;
+            args.vm_bench = std.meta.stringToEnum(VmMode, argv[i]) orelse return error.InvalidVmMode;
         } else if (options and mem.eql(u8, arg, "--gc-growth")) {
             i += 1;
             if (i == argv.len) return error.MissingGcGrowth;
@@ -100,6 +120,7 @@ pub fn parseArgs(argv: []const []const u8) !Args {
     if (args.gc_stats != null and args.output_file != null and mem.eql(u8, args.gc_stats.?, args.output_file.?)) return error.ConflictingOutputPaths;
     if ((args.gc_stats != null or args.gc_growth != null) and args.run == null and !args.repl and !args.lsp) return error.ExpectedGcProfileCommand;
     if (args.lsp and args.output_file != null) return error.UnexpectedOutputFile;
+    if (args.vm_bench != null and (args.run == null or args.diagnostics_json or args.output_file != null)) return error.ExpectedVmBenchmarkScript;
     if (args.fix and !args.lint) return error.ExpectedLintCommand;
     if (args.lint and args.output_file != null) return error.UnexpectedOutputFile;
     if (args.diagnostics_json and args.run == null and !args.lint) return error.ExpectedScriptRun;
@@ -123,10 +144,13 @@ pub fn printHelp() void {
         \\    --trace-sequences <str>      Trace instruction sequences for optimization analysis
         \\    --diagnostics=json          Write structured script diagnostics to stderr
         \\    --gc-growth <percent>        Allocation allowance as a percentage of live heap (0–1000)
+        \\    --vm <stack|register>     Select the execution backend for scripts and REPL
+        \\    --vm-bench <stack|register|dump> Benchmark a scalar script or dump its register bytecode
+        \\    --vm-profile <path>         Write startup and execution phase timings to a new JSON file
         \\    --gc-stats <path>            Write a JSON Lines GC profile for a script, REPL, or language-server session
         \\    --output-file <path>         Write script output and opcode traces to a file
     ;
-    std.debug.print("{s}\n", .{help_text});
+    std.debug.print("{s}\nDefault execution backend: {s}\n", .{ help_text, @tagName(mufiz.default_execution_backend) });
     if (builtin.os.tag == .wasi) {
         std.debug.print(
             \\
